@@ -516,9 +516,12 @@ async def attach_and_sync_resume(
                 "id": str(uuid.uuid4()),
                 "pre_assessment_id": pa_id,
                 "name": filename,
+                "file_name": filename,
                 "doc_type": "resume",
+                "document_type": "resume",
                 "file_url": resume_url,
                 "file_id": file_id_str,
+                "file_size": len(file_bytes) if file_bytes else 0,
                 "status": "uploaded",
                 "uploaded_at": now,
             })

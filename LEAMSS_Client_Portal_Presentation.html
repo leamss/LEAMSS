@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LEAMSS Client Portal Complete Workflow — Presentation Deck</title>
+<style>
+  :root {
+    --teal: #2a777a;
+    --teal-dark: #1b4d4f;
+    --teal-light: #e6f2f2;
+    --coral: #f7620b;
+    --coral-light: #fef0e7;
+    --slate-dark: #1e293b;
+    --slate-med: #475569;
+    --slate-light: #f8fafc;
+    --border: #cbd5e1;
+    --white: #ffffff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: #0f172a;
+    color: var(--slate-dark);
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+  header {
+    background: #1e293b;
+    color: var(--white);
+    padding: 12px 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 2px solid var(--teal);
+  }
+  .header-title { font-size: 15px; font-weight: 700; letter-spacing: 0.5px; }
+  .header-actions { display: flex; gap: 12px; align-items: center; }
+  .btn {
+    background: var(--teal);
+    color: white;
+    border: none;
+    padding: 6px 14px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn:hover { background: var(--teal-dark); }
+  .btn-coral { background: var(--coral); }
+  .btn-coral:hover { background: #d95306; }
+  main {
+    flex: 1;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 24px;
+    position: relative;
+  }
+  .slide-container {
+    width: 100%;
+    max-width: 1100px;
+    aspect-ratio: 16 / 9;
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+  .slide-topbar {
+    height: 6px;
+    background: linear-gradient(90deg, var(--teal) 0%, var(--coral) 100%);
+  }
+  .slide-body {
+    flex: 1;
+    padding: 36px 48px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    overflow-y: auto;
+  }
+  .kicker {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--coral);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 6px;
+  }
+  .slide-title {
+    font-size: 24px;
+    font-weight: 800;
+    color: var(--teal-dark);
+    margin-bottom: 20px;
+    line-height: 1.3;
+  }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .card {
+    background: var(--slate-light);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 18px;
+  }
+  .card-teal { background: var(--teal-light); border-color: var(--teal); }
+  .card-coral { background: var(--coral-light); border-color: var(--coral); }
+  .card h3 { font-size: 15px; font-weight: 700; color: var(--teal-dark); margin-bottom: 8px; }
+  .card p { font-size: 13px; line-height: 1.5; color: var(--slate-dark); margin-bottom: 8px; }
+  .card ul { margin-left: 18px; font-size: 12.5px; line-height: 1.5; color: var(--slate-dark); }
+  .card li { margin-bottom: 4px; }
+  .code-block {
+    font-family: monospace;
+    background: #0f172a;
+    color: #38bdf8;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 12px;
+    margin-top: 10px;
+    line-height: 1.4;
+  }
+  table.deck-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-top: 8px;
+  }
+  table.deck-table th {
+    background: var(--teal);
+    color: white;
+    text-align: left;
+    padding: 8px 12px;
+    font-weight: 700;
+  }
+  table.deck-table td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    color: var(--slate-dark);
+  }
+  table.deck-table tr:nth-child(even) td { background: var(--slate-light); }
+  .slide-footer {
+    padding: 12px 48px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--slate-med);
+    border-top: 1px solid var(--border);
+    background: white;
+  }
+  .nav-controls {
+    display: flex;
+    justify-content: center;
+    gap: 16px;
+    padding: 14px;
+    background: #1e293b;
+    align-items: center;
+  }
+  .slide-indicator { color: white; font-size: 14px; font-weight: 600; min-width: 120px; text-align: center; }
+  .slide { display: none; }
+  .slide.active { display: flex; flex-direction: column; flex: 1; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-title">LEAMSS Immigration Management System | Client Portal Complete Workflow</div>
+  <div class="header-actions">
+    <a href="LEAMSS_Client_Portal_Complete_Workflow.pdf" download class="btn">📄 Download PDF Manual</a>
+    <a href="LEAMSS_Client_Portal_Presentation_Slides.pdf" download class="btn btn-coral">📊 Download Slides PDF</a>
+    <a href="LEAMSS_Client_Portal_Complete_Workflow.docx" download class="btn">📝 Download DOCX</a>
+  </div>
+</header>
+
+<main>
+  <div class="slide-container">
+    <div class="slide-topbar"></div>
+    
+    <!-- SLIDE 1 -->
+    <div class="slide active" id="slide-1">
+      <div class="slide-body" style="text-align: center; justify-content: center;">
+        <div class="kicker">Executive Architectural & Operational Deck</div>
+        <h1 class="slide-title" style="font-size: 32px; margin-bottom: 12px;">LEAMSS Client Portal Complete Workflow</h1>
+        <p style="font-size: 16px; color: var(--slate-med); max-width: 800px; margin: 0 auto 24px auto;">
+          The Complete Client Lifecycle: Sandboxed Mini Portal Pre-Qualification to Enterprise Full Portal Onboarding
+        </p>
+        <div class="grid-4" style="text-align: left; margin-top: 16px;">
+          <div class="card card-teal">
+            <h3>Sandboxed Mini Portal</h3>
+            <p>6-stage qualification funnel, deposit ledger, structured document locker & proposal review.</p>
+          </div>
+          <div class="card">
+            <h3>Strict Security Gate</h3>
+            <p>Service fee payment alone does NOT activate Full Portal. Requires Admin Final Approval & Case Creation.</p>
+          </div>
+          <div class="card card-coral">
+            <h3>Enterprise Full Portal</h3>
+            <p>Post-onboarding hub with 8 operational modules, stage checklists & direct Case Manager chat.</p>
+          </div>
+          <div class="card">
+            <h3>Multi-Portal Integrity</h3>
+            <p>Immutable audit trail across Client, Partner, Admin, and Case Manager portals.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Confidential — Internal Operations & Client Management Reference</span>
+        <span>Slide 1 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 2 -->
+    <div class="slide" id="slide-2">
+      <div class="slide-body">
+        <div class="kicker">System Architecture Overview</div>
+        <h2 class="slide-title">The Dual-Phase Client Experience: Mini Portal vs. Enterprise Full Portal</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Phase 1: Sandboxed Mini Portal (Pre-Qualification)</h3>
+            <p>Active while <code>isMiniMode === true</code> (pre-assessment stages).</p>
+            <ul>
+              <li>Activated upon initial intake (Standard Deposit or Express Sale).</li>
+              <li>Sandboxed container with zero visibility into full case filing operations.</li>
+              <li>Structured 6-stage funnel driven by <code>PreAssessmentMiniPortal.jsx</code>.</li>
+              <li>Upload lockers strictly scoped to initial pre-qualification documents.</li>
+              <li>Multi-tier commercial proposal comparison with official scope PDFs.</li>
+              <li>Embedded digital signature canvas and proof-of-payment submission.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Phase 2: Enterprise Full Portal (Active Case Filing)</h3>
+            <p>Active when <code>isMiniMode === false</code> and <code>caseData</code> is loaded.</p>
+            <ul>
+              <li>Activated ONLY when <code>activePA.stage === 'case_created'</code>.</li>
+              <li>Unlocks 8 enterprise operational modules in <code>ClientDashboard.jsx</code>.</li>
+              <li>Dedicated assigned Case Manager with direct messaging & SLA tracking.</li>
+              <li>Multi-stage document checklists with Admin approval / rejection loops.</li>
+              <li>Real-time milestone tracker (WES, Express Entry, PNP, ITA, eAPR, CoPR).</li>
+              <li>Invoice ledger, payment receipts, support ticketing, and profile management.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 2 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 3 -->
+    <div class="slide" id="slide-3">
+      <div class="slide-body">
+        <div class="kicker">Onboarding & Authentication</div>
+        <h2 class="slide-title">Client Intake, Welcome Notification & Magic Link Access</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Intake Trigger</h3>
+            <p>Partner initiates Standard Sale (₹5,100 deposit) or Express Sale (Token/Waiver).</p>
+            <ul>
+              <li>Auto-generates user account with role <code>client</code>.</li>
+              <li>Generates cryptographically random temporary password.</li>
+              <li>Stores hashed credentials securely in DB.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>2. Notification Dispatch</h3>
+            <p>Automated pipeline via <code>backend/routers/pre_assess_portal.py</code>.</p>
+            <ul>
+              <li>Email & SMS notifications dispatched with direct Magic Link.</li>
+              <li>Magic Link: <code>/client/pa-portal/{pa_id}?token=...</code></li>
+              <li>Tamper-evident cryptographic token valid for 72 hours.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>3. Zero-Friction Access</h3>
+            <p>Immediate sandbox entry upon 1-click token validation.</p>
+            <ul>
+              <li>Bypasses standard login friction for high conversion.</li>
+              <li>Fallback to Mobile/Email + OTP or password authentication.</li>
+              <li>Endpoint <code>/client/portal-access/{pa_id}</code> returns <code>access_level: 'mini'</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 3 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 4 -->
+    <div class="slide" id="slide-4">
+      <div class="slide-body">
+        <div class="kicker">Sandbox Container Specifications</div>
+        <h2 class="slide-title">Mini Portal User Interface & Strict Security Boundaries</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Sandboxed Interface Features</h3>
+            <p>Driven by <code>PreAssessmentMiniPortal.jsx</code>:</p>
+            <ul>
+              <li><b>Funnel Tracker:</b> 6-stage visual pipeline with live status badges.</li>
+              <li><b>Financial Summary:</b> Intake deposit record, invoice ID, and payment status.</li>
+              <li><b>Structured Locker:</b> Categorized document upload buckets (Passport, CV, Degrees).</li>
+              <li><b>Proposal Viewer:</b> Side-by-side package cards with scope PDF downloads.</li>
+              <li><b>Signing Canvas:</b> Embedded touch/mouse digital contract signing pad.</li>
+            </ul>
+          </div>
+          <div class="card card-coral">
+            <h3>Zero-Trust Security Controls</h3>
+            <p>Enforced by <code>backend/routers/pre_assess_portal.py</code>:</p>
+            <ul>
+              <li><b>Case API Isolation:</b> All calls to <code>/api/cases/*</code> return 403 Forbidden.</li>
+              <li><b>Data Scoping:</b> All queries strictly scoped to client's own <code>pre_assessment_id</code>.</li>
+              <li><b>Case Manager Masking:</b> No Case Manager assigned; chat module disabled.</li>
+              <li><b>Milestone Masking:</b> Government submission logs and filings completely hidden.</li>
+              <li><b>Nav Suppression:</b> Full enterprise sidebar navigation hidden in Mini Mode.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 4 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 5 -->
+    <div class="slide" id="slide-5">
+      <div class="slide-body">
+        <div class="kicker">Pre-Assessment Intake Vault</div>
+        <h2 class="slide-title">Client Document Submission: Categories, Validation & Evaluation Purpose</h2>
+        <table class="deck-table">
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Required Document Type</th>
+              <th>Validation & Format Rules</th>
+              <th>Evaluation Purpose in Pre-Assessment</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Identity</b></td>
+              <td>Passport (Front & Back bio-pages)</td>
+              <td>PDF / JPG / PNG, Max 15MB, validity &gt; 6 months</td>
+              <td>Verifies nationality, age, travel history & eligibility</td>
+            </tr>
+            <tr>
+              <td><b>Education</b></td>
+              <td>Degree Certificates & Marksheets</td>
+              <td>Consolidated transcripts, official university seals</td>
+              <td>Evaluates ECA / WES equivalency points</td>
+            </tr>
+            <tr>
+              <td><b>Experience</b></td>
+              <td>Experience Letters & Pay Slips</td>
+              <td>Company letterhead, roles, hours, duration, pay</td>
+              <td>NOC code mapping and skilled work points</td>
+            </tr>
+            <tr>
+              <td><b>Language</b></td>
+              <td>IELTS / PTE / CELPIP Scorecard</td>
+              <td>Official scorecard with TRF number, validity &lt; 2 yrs</td>
+              <td>CLB score calculation for language CRS points</td>
+            </tr>
+            <tr>
+              <td><b>Resume</b></td>
+              <td>Comprehensive Updated CV</td>
+              <td>Chronological employment & educational history</td>
+              <td>Holistic eligibility profiling & pathway recommendation</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 5 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 6 -->
+    <div class="slide" id="slide-6">
+      <div class="slide-body">
+        <div class="kicker">Evaluation & Qualification</div>
+        <h2 class="slide-title">Partner Technical Review, NOC Code Assignment & Admin Escalation</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Technical Evaluation</h3>
+            <p>Partner inspects client dossier in Partner Portal.</p>
+            <ul>
+              <li>Checks degrees against Canadian equivalency benchmarks.</li>
+              <li>Calculates cumulative skilled work experience years.</li>
+              <li>Computes initial CRS points across core human capital factors.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>2. NOC Code Mapping</h3>
+            <p>Accurate occupation code identification.</p>
+            <ul>
+              <li>Maps job descriptions to official NOC TEER categories (0, 1, 2, 3).</li>
+              <li>Determines Federal Skilled Worker vs. Provincial Nominee pathways.</li>
+              <li>Compiles preliminary eligibility assessment report.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>3. Escalation to Admin</h3>
+            <p>Submission to Central Compliance for First Approval.</p>
+            <ul>
+              <li>Partner forwards dossier via Partner Portal.</li>
+              <li>Stage updates from <code>submitted</code> to <code>in_review</code>.</li>
+              <li>Triggers automated notification to Admin Compliance desk.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 6 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 7 -->
+    <div class="slide" id="slide-7">
+      <div class="slide-body">
+        <div class="kicker">Compliance Gateway & Commercial Offer</div>
+        <h2 class="slide-title">Admin First Approval & Multi-Tier Proposal Generation</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Admin First Approval Governance</h3>
+            <p>Endpoint: <code>/api/pre-assessment/{pa_id}/admin-approval</code></p>
+            <ul>
+              <li>Central Admin audits partner assessment and client credentials.</li>
+              <li>Confirms legal viability and absence of immigration inadmissibility flags.</li>
+              <li>Grants First Approval; stage mutates to <code>approved</code>.</li>
+              <li>Unlocks the Commercial Proposal Generator in Partner Portal.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Multi-Tier Proposal Generation</h3>
+            <p>Configured in Partner Portal via <code>CommercialProposal.jsx</code>:</p>
+            <ul>
+              <li><b>Standard Tier:</b> Core government application & documentation guidance.</li>
+              <li><b>Smart Tier:</b> Adds interview preparation, ECA processing & priority support.</li>
+              <li><b>Premium Tier:</b> Adds dedicated senior legal counsel & job search tools.</li>
+              <li><b>Custom Tier:</b> Bespoke pricing, payment milestones, and refund covenants.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 7 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 8 -->
+    <div class="slide" id="slide-8">
+      <div class="slide-body">
+        <div class="kicker">Client Contract Execution</div>
+        <h2 class="slide-title">Interactive Proposal Review, Package Selection & Digital Agreement Signing</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Side-by-Side Review</h3>
+            <p>Client logs into Mini Portal to inspect proposed tiers.</p>
+            <ul>
+              <li>Comparative grid showing inclusions, service SLAs, and fees.</li>
+              <li>One-click download of official legal scope PDF documents.</li>
+              <li>Full transparency on government vs. professional fee splits.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>2. Package Selection</h3>
+            <p>Client confirms preferred engagement level.</p>
+            <ul>
+              <li>Client selects tier (e.g., Premium Package).</li>
+              <li>System mutates stage to <code>package_selected</code>.</li>
+              <li>Generates legally binding bilateral Retainer Agreement.</li>
+            </ul>
+          </div>
+          <div class="card card-coral">
+            <h3>3. Digital Signature Pad</h3>
+            <p>Embedded electronic contract execution.</p>
+            <ul>
+              <li>Client reviews terms, refund rules, and legal covenants.</li>
+              <li>Signs using interactive mouse/touch canvas on screen.</li>
+              <li>Records legal timestamp, IP address, and browser signature metadata.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 8 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 9 -->
+    <div class="slide" id="slide-9">
+      <div class="slide-body">
+        <div class="kicker">Financial Compliance & Gateway</div>
+        <h2 class="slide-title">Main Service Payment Ingestion, Proof Verification & Audit Controls</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Payment Channels & Proof Submission</h3>
+            <p>Client and Partner Execution:</p>
+            <ul>
+              <li><b>Online Gateway (Razorpay/Stripe):</b> Instant automated webhook confirmation.</li>
+              <li><b>Bank Transfer (NEFT/RTGS):</b> Client uploads wire receipt / UTR transaction code.</li>
+              <li><b>Deposit Credit:</b> ₹5,100 pre-assessment deposit deducted from package total.</li>
+              <li><b>Stage Update:</b> Status advances to <code>proposal_paid</code>.</li>
+              <li><b>Partner Countersign:</b> Partner uploads countersigned agreement (<code>awaiting_final_approval</code>).</li>
+            </ul>
+          </div>
+          <div class="card card-coral">
+            <h3>Admin Financial Audit & Verification</h3>
+            <p>Mandatory Central Governance:</p>
+            <ul>
+              <li>Admin audits bank statement to ensure irrevocable receipt of funds.</li>
+              <li>Validates GST calculation (18% CGST/SGST or IGST) and tax invoicing.</li>
+              <li>Confirms bilateral execution of signed legal agreements.</li>
+              <li><b>Critical Security Rule:</b> Payment alone NEVER unlocks Full Portal access.</li>
+              <li>Access unlock requires explicit Admin Final Approval & Case Creation.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 9 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 10 -->
+    <div class="slide" id="slide-10">
+      <div class="slide-body">
+        <div class="kicker">The Critical System Transition</div>
+        <h2 class="slide-title">How Mini Portal Converts into Full Portal: Verified Code Mechanics</h2>
+        <div class="card card-coral" style="margin-bottom: 16px;">
+          <h3>The Exact Frontend Logic Gate (ClientDashboard.jsx Lines 586-587)</h3>
+          <div class="code-block">
+const activePA = preAssessments.find(p =&gt; ['payment_received', ..., 'proposal_paid', 'awaiting_final_approval', ...].includes(p.stage));
+const isMiniMode = !!activePA &amp;&amp; activePA.stage !== 'case_created';
+          </div>
+          <p style="margin-top: 8px; font-size: 13px;">
+            <b>Evaluation Truth:</b> Even after service fee payment (<code>proposal_paid</code>) and agreement submission (<code>awaiting_final_approval</code>), <code>isMiniMode === true</code>. The user remains locked in the Mini Portal sandbox.
+          </p>
+        </div>
+        <div class="grid-2">
+          <div class="card card-teal">
+            <h3>Admin Atomic Backend Activation</h3>
+            <p><code>POST /api/pre-assessment/{pa_id}/approve-installment-and-activate-case</code></p>
+            <ul>
+              <li>Generates permanent Case ID: <code>CASE-YYYYMMDD-XXXX</code>.</li>
+              <li>Clones standardized workflow steps into <code>case_steps</code>.</li>
+              <li>Mutates Pre-Assessment stage to <code>case_created</code>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Frontend Transition Execution</h3>
+            <p><code>activePA.stage === 'case_created' ==&gt; isMiniMode = false</code></p>
+            <ul>
+              <li>Mini Portal sandbox unmounts from DOM.</li>
+              <li>Client dashboard loads active case from <code>/api/cases/my-cases</code>.</li>
+              <li>Full 8-module enterprise dashboard immediately renders.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 10 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 11 -->
+    <div class="slide" id="slide-11">
+      <div class="slide-body">
+        <div class="kicker">Post-Onboarding Enterprise Environment</div>
+        <h2 class="slide-title">Full Portal Dashboard Architecture & Enterprise Navigation Modules</h2>
+        <table class="deck-table">
+          <thead>
+            <tr>
+              <th>Module / Tab</th>
+              <th>Nav Key</th>
+              <th>Core Functionality & Operational Capabilities</th>
+              <th>Data Source & Component</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Dashboard</b></td>
+              <td><code>overview</code></td>
+              <td>Case status banner, progress bar, current step, next action callout & milestones</td>
+              <td><code>caseData</code>, <code>CaseManagerCard</code></td>
+            </tr>
+            <tr>
+              <td><b>Process Steps</b></td>
+              <td><code>steps</code></td>
+              <td>Step-by-step immigration workflow, milestone dates, task checklists & completion states</td>
+              <td><code>case_steps</code>, <code>StepTimeline</code></td>
+            </tr>
+            <tr>
+              <td><b>Document Vault</b></td>
+              <td><code>documents</code></td>
+              <td>Master repository of personal, legal & filing documents with verification badges</td>
+              <td><code>case_documents</code>, <code>DocUploadModal</code></td>
+            </tr>
+            <tr>
+              <td><b>Messages & Chat</b></td>
+              <td><code>messages</code></td>
+              <td>Direct encrypted communication channel with assigned Case Manager, file sharing</td>
+              <td><code>/api/messages</code>, <code>ChatWindow</code></td>
+            </tr>
+            <tr>
+              <td><b>Financials</b></td>
+              <td><code>payments</code></td>
+              <td>Official payment receipts, installment due dates, GST breakdown & invoice downloads</td>
+              <td><code>invoices</code>, <code>ReceiptViewer</code></td>
+            </tr>
+            <tr>
+              <td><b>Support Tickets</b></td>
+              <td><code>support</code></td>
+              <td>Formal escalation ticketing system for urgent grievances with SLA response tracking</td>
+              <td><code>support_tickets</code>, <code>TicketForm</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 11 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 12 -->
+    <div class="slide" id="slide-12">
+      <div class="slide-body">
+        <div class="kicker">Security & RBAC Governance</div>
+        <h2 class="slide-title">Stage-by-Stage Client Capability & Feature Entitlement Matrix</h2>
+        <table class="deck-table">
+          <thead>
+            <tr>
+              <th>Stage Name</th>
+              <th>Portal Mode</th>
+              <th>Client View / Screen Access</th>
+              <th>Allowed Actions</th>
+              <th>Locked Features</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>payment_received</code></td>
+              <td>Mini Portal</td>
+              <td>Deposit receipt, 6-stage funnel, initial upload buckets</td>
+              <td>Upload CV, Passport, Degree, Transcripts</td>
+              <td>Full dashboard, case steps, chat</td>
+            </tr>
+            <tr>
+              <td><code>submitted</code></td>
+              <td>Mini Portal</td>
+              <td>Document submission confirmed; 'Under Review' badge</td>
+              <td>View uploaded files, request swap</td>
+              <td>Package selection, agreement signing</td>
+            </tr>
+            <tr>
+              <td><code>approved</code></td>
+              <td>Expanded Mini</td>
+              <td>Eligibility report, NOC evaluation & points breakdown</td>
+              <td>Acknowledge assessment findings</td>
+              <td>Payment of main service fee</td>
+            </tr>
+            <tr>
+              <td><code>proposal_sent</code></td>
+              <td>Expanded Mini</td>
+              <td>Tier comparison cards (Standard, Smart, Premium)</td>
+              <td>Select tier, sign agreement, submit fee</td>
+              <td>Full dashboard, case manager chat</td>
+            </tr>
+            <tr>
+              <td><code>awaiting_final_approval</code></td>
+              <td>Expanded Mini</td>
+              <td>Fee receipt verified; 'Pending Final Approval' banner</td>
+              <td>Download countersigned agreement</td>
+              <td>Full portal tabs, filing steps</td>
+            </tr>
+            <tr>
+              <td><code>case_created</code></td>
+              <td>Full Portal</td>
+              <td>Full enterprise dashboard with 8 operational modules</td>
+              <td>Direct chat, step checklists, re-uploads</td>
+              <td>Pre-assessment edits (immutable)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 12 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 13 -->
+    <div class="slide" id="slide-13">
+      <div class="slide-body">
+        <div class="kicker">Full Portal Immigration Workflow</div>
+        <h2 class="slide-title">Step-Wise Immigration Milestones, Checklists & Progress Tracking</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Phase 1: Profile & Credentials</h3>
+            <ul>
+              <li><b>Step 1: Document Gathering</b> — Identification, employment proofs, police clearances.</li>
+              <li><b>Step 2: Credential Assessment</b> — WES/IQAS evaluation submission and tracking.</li>
+              <li><b>Step 3: Language Testing</b> — IELTS/CELPIP score validation and CLB benchmark audit.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Phase 2: Pool Entry & Nomination</h3>
+            <ul>
+              <li><b>Step 4: Express Entry Pool</b> — Federal profile creation, Job Bank registration.</li>
+              <li><b>Step 5: PNP Selection</b> — Provincial Expression of Interest submission.</li>
+              <li><b>Step 6: Provincial Nomination</b> — Official nomination certificate & +600 points.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Phase 3: ITA & Visa Filing</h3>
+            <ul>
+              <li><b>Step 7: Invitation to Apply (ITA)</b> — Formal draw notification and document audit.</li>
+              <li><b>Step 8: eAPR Application</b> — Final PR application filing & upfront medicals.</li>
+              <li><b>Step 9: Biometrics & CoPR</b> — Visa stamping & Confirmation of Permanent Residence.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 13 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 14 -->
+    <div class="slide" id="slide-14">
+      <div class="slide-body">
+        <div class="kicker">Two-Way Document Lifecycle</div>
+        <h2 class="slide-title">Document Verification, Re-Upload Loops & MongoDB GridFS Vault</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Status Taxonomy & Review Workflow</h3>
+            <ul>
+              <li><b>Pending Upload:</b> Required document slot empty, highlighted on client checklist.</li>
+              <li><b>Under Review:</b> Document uploaded; Case Manager reviewing quality and accuracy.</li>
+              <li><b>Approved (Green Badge):</b> Document verified against official immigration rules.</li>
+              <li><b>Needs Re-upload (Red Badge):</b> Document rejected; specific rejection reason displayed.</li>
+              <li><b>Instant Client Alerts:</b> Notification prompts immediate replacement upload.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Enterprise Storage Architecture</h3>
+            <ul>
+              <li><b>Storage Engine:</b> MongoDB GridFS chunked binary storage architecture.</li>
+              <li><b>Encryption:</b> AES-256 server-side encryption at rest.</li>
+              <li><b>Validation:</b> MIME-type validation, SHA-256 checksums, and 15MB file cap.</li>
+              <li><b>Access Control:</b> Signed temporary download URLs generated via secure API endpoints.</li>
+              <li><b>Audit Trail:</b> Full historical log of upload timestamps, file sizes, and review decisions.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 14 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 15 -->
+    <div class="slide" id="slide-15">
+      <div class="slide-body">
+        <div class="kicker">Operational Handover & Collaboration</div>
+        <h2 class="slide-title">Case Manager Assignment, Dedicated Contact Card & Secure Messaging</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Smart Assignment</h3>
+            <p>Admin assigns Case Manager upon case creation.</p>
+            <ul>
+              <li>Matched based on destination country and specialization.</li>
+              <li>Caseload balance monitored across operations team.</li>
+              <li>Assigned Case Manager receives instant onboarding dossier.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Dedicated Contact Card</h3>
+            <p>Prominently featured in client dashboard.</p>
+            <ul>
+              <li>Displays Case Manager photo, full name, and professional title.</li>
+              <li>Lists direct email address, official phone, and office hours.</li>
+              <li>Establishes immediate personal rapport and accountability.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. Secure Messaging Hub</h3>
+            <p>Direct 1-on-1 encrypted communication channel.</p>
+            <ul>
+              <li>Instant messaging with file attachment capability.</li>
+              <li>Real-time message read receipts and delivery statuses.</li>
+              <li>Formal 24-48 business hour response SLA commitment.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 15 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 16 -->
+    <div class="slide" id="slide-16">
+      <div class="slide-body">
+        <div class="kicker">Supporting Enterprise Utilities</div>
+        <h2 class="slide-title">Financial Ledger, PDF Tax Invoices, Support Ticketing & Profile Controls</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Financial Ledger & Tax Invoices</h3>
+            <ul>
+              <li>Comprehensive ledger of all historical payments (Deposit + Installments).</li>
+              <li>Transparent itemization of base price, GST breakdown (18%), and credits.</li>
+              <li>Instant generation and download of official PDF Tax Invoices.</li>
+              <li>Upcoming installment milestones with due dates and direct payment links.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Support Ticketing & Profile Security</h3>
+            <ul>
+              <li>Dedicated ticketing module for formal operational and legal escalations.</li>
+              <li>Priority levels (Urgent, High, Normal) with guaranteed response times.</li>
+              <li>Profile management: Contact details, address updates, and password changes.</li>
+              <li>Security center: Multi-factor authentication (MFA) and active session management.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 16 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 17 -->
+    <div class="slide" id="slide-17">
+      <div class="slide-body">
+        <div class="kicker">Enterprise Ecosystem RACI Matrix</div>
+        <h2 class="slide-title">Cross-Portal Interconnectivity: Client, Partner, Admin & Case Manager</h2>
+        <table class="deck-table">
+          <thead>
+            <tr>
+              <th>Lifecycle Phase</th>
+              <th>Client Portal Role</th>
+              <th>Partner Portal Role</th>
+              <th>Admin Portal Role</th>
+              <th>Case Manager Role</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>1. Intake & Deposit</b></td>
+              <td>Deposits ₹5,100, accesses Mini Portal</td>
+              <td>Creates Pre-Assessment, generates payment link</td>
+              <td>Monitors pipeline, audits gateway credits</td>
+              <td>No visibility (unassigned)</td>
+            </tr>
+            <tr>
+              <td><b>2. Assessment & NOC</b></td>
+              <td>Uploads CV, passport, degrees & scores</td>
+              <td>Reviews documents, maps NOC, sets score</td>
+              <td>Conducts First Approval compliance review</td>
+              <td>No visibility (unassigned)</td>
+            </tr>
+            <tr>
+              <td><b>3. Proposal & Sign</b></td>
+              <td>Selects tier, signs agreement digitally</td>
+              <td>Generates commercial proposal & terms</td>
+              <td>Audits proposal terms & package pricing</td>
+              <td>No visibility (unassigned)</td>
+            </tr>
+            <tr>
+              <td><b>4. Main Fee Payment</b></td>
+              <td>Pays main service fee installment</td>
+              <td>Uploads wire receipt & countersigned contract</td>
+              <td>Verifies funds; triggers Final Approval</td>
+              <td>Notified of impending case assignment</td>
+            </tr>
+            <tr>
+              <td><b>5. Full Processing</b></td>
+              <td>Uses Full Portal, tracks steps, chats</td>
+              <td>Receives commission; read-only tracking</td>
+              <td>Oversees case SLAs, audits document vaults</td>
+              <td>Drives filings, verifies docs, guides client</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 17 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 18 -->
+    <div class="slide" id="slide-18">
+      <div class="slide-body">
+        <div class="kicker">Real-World Execution Benchmark</div>
+        <h2 class="slide-title">Complete Practical Case Study: Ananya Sen (Canada Federal Skilled Worker)</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Intake to Proposal</h3>
+            <p>Lead: Software Engineer (NOC 21231).</p>
+            <ul>
+              <li>Standard Pre-Assessment; Ananya pays ₹5,100 via UPI.</li>
+              <li>Accesses Mini Portal via SMS Magic Link; uploads B.Tech, IELTS 8.0 & pay slips.</li>
+              <li>Partner reviews profile, assigns NOC 21231 (CRS 478); Admin grants First Approval.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Selection to Activation</h3>
+            <p>Contract execution and payment.</p>
+            <ul>
+              <li>Selects Premium Tier (₹1,50,000 + GST; ₹5,100 deposit credited; net ₹1,71,900).</li>
+              <li>Signs Retainer Agreement on screen; pays Installment 1 (₹85,950).</li>
+              <li>Admin verifies transaction; executes <code>/approve-installment-and-activate-case</code>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. Full Portal to CoPR</h3>
+            <p>Onboarding and immigration success.</p>
+            <ul>
+              <li>Case ID <code>CASE-20261130-9821</code> created; Full Portal unlocks instantly.</li>
+              <li>Case Manager Sarah Jenkins assigned; WES ECA completed in 3 weeks.</li>
+              <li>Express Entry profile created; ITA received; PR application filed; CoPR approved.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Client Portal Complete Workflow</span>
+        <span>Slide 18 of 18</span>
+      </div>
+    </div>
+
+  </div>
+</main>
+
+<div class="nav-controls">
+  <button class="btn" id="prev-btn" onclick="prevSlide()">◀ Previous</button>
+  <span class="slide-indicator" id="slide-num">Slide 1 of 18</span>
+  <button class="btn" id="next-btn" onclick="nextSlide()">Next ▶</button>
+  <button class="btn btn-coral" onclick="toggleFullScreen()">⛶ Fullscreen</button>
+</div>
+
+<script>
+  let currentSlide = 1;
+  const totalSlides = 18;
+
+  function showSlide(n) {
+    document.querySelectorAll('.slide').forEach(s => s.classList.remove('active'));
+    currentSlide = ((n - 1 + totalSlides) % totalSlides) + 1;
+    const target = document.getElementById('slide-' + currentSlide);
+    if (target) target.classList.add('active');
+    document.getElementById('slide-num').innerText = `Slide ${currentSlide} of ${totalSlides}`;
+  }
+
+  function nextSlide() { showSlide(currentSlide + 1); }
+  function prevSlide() { showSlide(currentSlide - 1); }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') nextSlide();
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') prevSlide();
+  });
+
+  function toggleFullScreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(err => alert(err.message));
+    } else {
+      document.exitFullscreen();
+    }
+  }
+</script>
+</body>
+</html>

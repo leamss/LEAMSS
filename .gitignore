@@ -226,3 +226,9 @@ uploads/
 *.pdf
 backend/test_output_report.pdf
 backend/perplexity_invalid_output.json
+*.log
+backend.log
+frontend.log
+scratch/
+backend/scratch/
+

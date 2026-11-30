@@ -678,8 +678,11 @@ useEffect(() => {
                   <div key={d.id} className="flex items-center gap-3 p-2.5 bg-emerald-50 border border-emerald-100 rounded">
                     <FileCheck className="h-4 w-4 text-emerald-600" />
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-slate-700 truncate">{d.file_name}</p>
-                      <p className="text-xs text-slate-500">{d.document_type} · {(d.file_size / 1024).toFixed(1)} KB</p>
+                      <p className="text-sm font-medium text-slate-700 truncate">{d.file_name || d.name || 'Document'}</p>
+                      <p className="text-xs text-slate-500 capitalize">
+                        {(d.document_type || d.doc_type || 'document').replace(/_/g, ' ')}
+                        {d.file_size ? ` · ${(d.file_size / 1024).toFixed(1)} KB` : ''}
+                      </p>
                     </div>
                     <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200">Uploaded</Badge>
                   </div>

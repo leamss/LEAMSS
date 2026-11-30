@@ -679,9 +679,11 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
                 wf_steps = await workflow_steps_col.find({"product_id": first_step["product_id"]}, {"_id": 0}).sort("step_order", 1).to_list(50)
         
         if wf_steps:
+            eff_cid = case.get("id") or case_id
             steps = [
                 {
-                    "case_id": case.get("id") or case_id,
+                    "id": str(uuid.uuid4()),
+                    "case_id": eff_cid,
                     "step_name": ws.get("step_name") or ws.get("name", f"Step {i + 1}"),
                     "name": ws.get("name") or ws.get("step_name", f"Step {i + 1}"),
                     "step_order": ws.get("step_order", i + 1) or ws.get("order", i + 1),
@@ -690,11 +692,18 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
                     "status": "in_progress" if i == 0 else "pending",
                     "required_documents": ws.get("required_documents", []),
                     "sections": ws.get("sections", []),
-                    "is_locked": bool(ws.get("is_locked") or ws.get("is_locked_for_client")),
-                    "is_locked_for_client": bool(ws.get("is_locked") or ws.get("is_locked_for_client")),
+                    "is_locked": False if i == 0 else True,
+                    "is_locked_for_client": False if i == 0 else True,
                 }
                 for i, ws in enumerate(wf_steps)
             ]
+            for s in steps:
+                s_copy = dict(s)
+                await case_steps_col.update_one(
+                    {"case_id": eff_cid, "step_order": s_copy.get("step_order", 1)},
+                    {"$setOnInsert": s_copy},
+                    upsert=True
+                )
 
     current_order = case.get("current_step_order") or 1
     
@@ -759,13 +768,103 @@ async def update_step(request: StepUpdate, current_user: dict = Depends(get_curr
     if current_user["role"] not in ["admin", "case_manager"]:
         raise HTTPException(status_code=403, detail="Only admin or case manager can update steps")
 
-    case = await cases_col.find_one({"id": request.case_id}, {"_id": 0})
+    case = await cases_col.find_one({"$or": [{"id": request.case_id}, {"case_id": request.case_id}]}, {"_id": 0})
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
+    effective_case_id = case.get("id") or request.case_id
+    case_number = case.get("case_id")
+    case_id_list = list({c for c in [request.case_id, effective_case_id, case_number] if c})
+
     # Get all steps for this case
-    steps = await case_steps_col.find({"case_id": request.case_id}, {"_id": 0}).sort("step_order", 1).to_list(100)
-    current_step = next((s for s in steps if s["step_name"] == request.step_name), None)
+    steps = await case_steps_col.find({"case_id": {"$in": case_id_list}}, {"_id": 0}).sort("step_order", 1).to_list(100)
+    if not steps and case.get("steps"):
+        steps = list(case["steps"])
+
+    if not steps:
+        product_id = case.get("product_id")
+        wf_steps = []
+        if product_id:
+            wf_steps = await workflow_steps_col.find({"product_id": product_id}, {"_id": 0}).sort("step_order", 1).to_list(50)
+        if not wf_steps and case.get("pre_assessment_id"):
+            pa_obj = await pre_assessments_col.find_one({"id": case["pre_assessment_id"]}, {"_id": 0})
+            if pa_obj and pa_obj.get("product_id"):
+                wf_steps = await workflow_steps_col.find({"product_id": pa_obj["product_id"]}, {"_id": 0}).sort("step_order", 1).to_list(50)
+        if not wf_steps and case.get("sale_id"):
+            sa_obj = await db["sales"].find_one({"id": case["sale_id"]}, {"_id": 0})
+            if sa_obj and sa_obj.get("product_id"):
+                wf_steps = await workflow_steps_col.find({"product_id": sa_obj["product_id"]}, {"_id": 0}).sort("step_order", 1).to_list(50)
+        if not wf_steps:
+            first_step = await workflow_steps_col.find_one({}, {"_id": 0})
+            if first_step and first_step.get("product_id"):
+                wf_steps = await workflow_steps_col.find({"product_id": first_step["product_id"]}, {"_id": 0}).sort("step_order", 1).to_list(50)
+
+        if wf_steps:
+            steps = [
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": effective_case_id,
+                    "step_name": ws.get("step_name") or ws.get("name", f"Step {i + 1}"),
+                    "name": ws.get("name") or ws.get("step_name", f"Step {i + 1}"),
+                    "step_order": ws.get("step_order", i + 1) or ws.get("order", i + 1),
+                    "order": ws.get("order", i + 1) or ws.get("step_order", i + 1),
+                    "description": ws.get("description", ""),
+                    "status": "in_progress" if i == 0 else "pending",
+                    "required_documents": ws.get("required_documents", []),
+                    "sections": ws.get("sections", []),
+                    "is_locked": False if i == 0 else True,
+                    "is_locked_for_client": False if i == 0 else True,
+                }
+                for i, ws in enumerate(wf_steps)
+            ]
+            for s in steps:
+                s_copy = dict(s)
+                await case_steps_col.update_one(
+                    {"case_id": effective_case_id, "step_order": s_copy.get("step_order", 1)},
+                    {"$setOnInsert": s_copy},
+                    upsert=True
+                )
+            steps = await case_steps_col.find({"case_id": {"$in": case_id_list}}, {"_id": 0}).sort("step_order", 1).to_list(100)
+
+    def _norm_step(name: str) -> str:
+        if not name:
+            return ""
+        return re.sub(r'^(?:step\s*)?\d+[\.\:\-\s]+', '', str(name), flags=re.IGNORECASE).strip().lower()
+
+    req_step_raw = (request.step_name or "").strip()
+    req_step_norm = _norm_step(req_step_raw)
+    req_order_match = re.match(r'^(?:step\s*)?(\d+)', req_step_raw, flags=re.IGNORECASE)
+    req_order = int(req_order_match.group(1)) if req_order_match else None
+
+    current_step = None
+    for s in steps:
+        if s.get("step_name") == req_step_raw or s.get("name") == req_step_raw:
+            current_step = s
+            break
+    if not current_step:
+        for s in steps:
+            if (s.get("step_name") or "").strip().lower() == req_step_raw.lower() or (s.get("name") or "").strip().lower() == req_step_raw.lower():
+                current_step = s
+                break
+    if not current_step:
+        for s in steps:
+            if _norm_step(s.get("step_name")) == req_step_norm or _norm_step(s.get("name")) == req_step_norm:
+                current_step = s
+                break
+    if not current_step and req_order is not None:
+        for s in steps:
+            if s.get("step_order") == req_order or s.get("order") == req_order:
+                current_step = s
+                break
+    if not current_step and req_step_norm:
+        for s in steps:
+            s_norm = _norm_step(s.get("step_name")) or _norm_step(s.get("name"))
+            if s_norm and (req_step_norm in s_norm or s_norm in req_step_norm):
+                current_step = s
+                break
+    if not current_step:
+        current_step = next((s for s in steps if s.get("status") in ["in_progress", "pending"]), steps[0] if steps else None)
+
     if not current_step:
         raise HTTPException(status_code=404, detail="Step not found")
 
@@ -773,10 +872,10 @@ async def update_step(request: StepUpdate, current_user: dict = Depends(get_curr
 
     # ENFORCEMENT: Cannot update a step if previous steps are not completed
     for s in steps:
-        if s["step_order"] < target_order and s.get("status") != "completed":
+        if s.get("step_order", 0) < target_order and s.get("status") != "completed":
             raise HTTPException(
                 status_code=400,
-                detail=f"Cannot update step '{request.step_name}' — previous step '{s['step_name']}' (Step {s['step_order']}) is not completed yet."
+                detail=f"Cannot update step '{request.step_name}' — previous step '{s.get('step_name')}' (Step {s.get('step_order')}) is not completed yet."
             )
 
     # ENFORCEMENT: If attempting to start or update a step at or beyond target_unlock_step, ensure 2nd installment is paid
@@ -792,12 +891,22 @@ async def update_step(request: StepUpdate, current_user: dict = Depends(get_curr
 
     # ENFORCEMENT: If marking as completed, check required documents for this step
     if request.status == "completed":
-        workflow_steps = await workflow_steps_col.find(
-            {"product_id": case.get("product_id"), "step_name": request.step_name}, {"_id": 0}
-        ).to_list(1)
-        if workflow_steps:
-            ws = workflow_steps[0]
-            # Check if workflow has active sections/fields configured
+        ws = None
+        if case.get("product_id"):
+            ws_candidates = await workflow_steps_col.find(
+                {"product_id": case.get("product_id")}, {"_id": 0}
+            ).to_list(50)
+            ws = next((w for w in ws_candidates if w.get("step_order") == target_order or _norm_step(w.get("step_name")) == req_step_norm), None)
+        if not ws and case.get("pre_assessment_id"):
+            pa_obj = await pre_assessments_col.find_one({"id": case["pre_assessment_id"]}, {"_id": 0})
+            if pa_obj and pa_obj.get("product_id"):
+                ws_candidates = await workflow_steps_col.find(
+                    {"product_id": pa_obj["product_id"]}, {"_id": 0}
+                ).to_list(50)
+                ws = next((w for w in ws_candidates if w.get("step_order") == target_order or _norm_step(w.get("step_name")) == req_step_norm), None)
+
+        mandatory_docs = []
+        if ws:
             intake_file_fields = [
                 f for s in ws.get("sections", [])
                 for f in s.get("fields", [])
@@ -813,53 +922,140 @@ async def update_step(request: StepUpdate, current_user: dict = Depends(get_curr
                 required_docs = ws.get("required_documents", [])
                 mandatory_docs = [d for d in required_docs if d.get("is_mandatory", True)]
 
-            if mandatory_docs:
-                case_docs = await documents_col.find({"case_id": request.case_id}, {"_id": 0}).to_list(200)
-                uploaded_names = [d.get("document_type", "").lower().strip() for d in case_docs]
-                for req in mandatory_docs:
-                    doc_name = req.get("doc_name", "").lower().strip()
-                    if not doc_name:
-                        continue
-                    found = any(doc_name in ut or ut in doc_name for ut in uploaded_names)
-                    if not found:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Cannot complete step '{request.step_name}' — required document '{req.get('doc_name')}' is missing. Please ensure all required documents are uploaded."
-                        )
+        if not mandatory_docs and current_step.get("required_documents"):
+            mandatory_docs = [d for d in current_step.get("required_documents", []) if d.get("is_mandatory", True)]
 
-    await case_steps_col.update_one(
-        {"case_id": request.case_id, "step_name": request.step_name},
-        {"$set": {"status": request.status, "notes": request.notes, "updated_at": datetime.now(timezone.utc)}}
+        if mandatory_docs:
+            doc_query_or = [{"case_id": {"$in": case_id_list}}]
+            if case.get("client_id"):
+                doc_query_or.append({"client_id": case["client_id"]})
+                doc_query_or.append({"user_id": case["client_id"]})
+            if case.get("client_email"):
+                doc_query_or.append({"client_email": {"$regex": f"^{re.escape(case['client_email'])}$", "$options": "i"}})
+
+            case_docs = await documents_col.find({"$or": doc_query_or}, {"_id": 0}).to_list(500)
+            uploaded_names = [
+                (d.get("document_type") or d.get("filename") or d.get("doc_name") or d.get("name") or "").lower().strip()
+                for d in case_docs
+            ]
+
+            case_info_sheet = None
+            if any("information sheet" in (req.get("doc_name") or "").lower() for req in mandatory_docs):
+                info_sheet_query_or = [{"case_id": {"$in": case_id_list}}]
+                if case.get("client_id"):
+                    info_sheet_query_or.append({"client_id": case["client_id"]})
+                case_info_sheet = await information_sheets_col.find_one({"$or": info_sheet_query_or}, {"_id": 0})
+
+            for req in mandatory_docs:
+                doc_name = req.get("doc_name", "").lower().strip()
+                if not doc_name:
+                    continue
+                if "information sheet" in doc_name:
+                    if case_info_sheet and (case_info_sheet.get("is_submitted") or case_info_sheet.get("status") in ("submitted", "completed")):
+                        continue
+                    if case_info_sheet:
+                        ignored_keys = {"_id", "id", "case_id", "case_number", "client_id", "created_at", "updated_at", "change_history", "updated_by", "updated_by_role", "required_fields", "status", "is_submitted", "auto_filled_at", "auto_filled_by", "auto_filled_data"}
+                        filled_count = sum(1 for k, v in case_info_sheet.items() if k not in ignored_keys and v and str(v).strip() and str(v).strip() not in ("null", "None"))
+                        if filled_count >= 1:
+                            continue
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Cannot complete step '{request.step_name}' — Client Information Sheet has not been completed by the client yet."
+                    )
+
+                found = any(doc_name in ut or ut in doc_name for ut in uploaded_names)
+                if not found:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Cannot complete step '{request.step_name}' — required document '{req.get('doc_name')}' is missing. Please ensure all required documents are uploaded."
+                    )
+
+    step_id = current_step.get("id")
+    step_filter_list = []
+    if step_id:
+        step_filter_list.append({"id": step_id})
+    step_filter_list.append({"case_id": {"$in": case_id_list}, "step_order": target_order})
+    if current_step.get("step_name"):
+        step_filter_list.append({"case_id": {"$in": case_id_list}, "step_name": current_step.get("step_name")})
+
+    await case_steps_col.update_many(
+        {"$or": step_filter_list},
+        {"$set": {
+            "status": request.status,
+            "notes": request.notes,
+            "is_locked": False,
+            "is_locked_for_client": False,
+            "completed_at": datetime.now(timezone.utc).isoformat() if request.status == "completed" else None,
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }}
     )
 
     next_step = None
     if request.status == "completed":
         current_order = target_order
-        next_step = next((s for s in steps if s["step_order"] > current_order), None)
+        next_step = next((s for s in steps if s.get("step_order", 0) > current_order), None)
 
         if next_step:
-            await cases_col.update_one({"id": request.case_id}, {"$set": {
-                "current_step": next_step["step_name"],
-                "current_step_order": next_step["step_order"]
-            }})
-            
-            next_order = next_step.get("step_order", 1)
+            next_order = next_step.get("step_order", current_order + 1)
             next_gate = await _unlock_and_check_installment_gate(case, current_user, target_step_order=next_order)
             next_unlock_step = next_gate.get("target_unlock_step", 4)
-            if next_order >= next_unlock_step and next_gate["has_installment_plan"] and not next_gate["is_paid"]:
-                # Installment is unlocked for client, but not paid yet. Keep next step pending until payment is made!
-                pass
-            else:
-                # Paid or no installment plan — automatically start next step
-                if next_step.get("status") == "pending":
-                    await case_steps_col.update_one(
-                        {"case_id": request.case_id, "step_name": next_step["step_name"]},
-                        {"$set": {"status": "in_progress", "started_at": datetime.now(timezone.utc)}}
-                    )
+            is_gated = (next_order >= next_unlock_step and next_gate["has_installment_plan"] and not next_gate["is_paid"])
+
+            next_status = "pending" if is_gated else "in_progress"
+            is_next_locked = True if is_gated else False
+
+            next_step_id = next_step.get("id")
+            next_filter_list = []
+            if next_step_id:
+                next_filter_list.append({"id": next_step_id})
+            next_filter_list.append({"case_id": {"$in": case_id_list}, "step_order": next_order})
+            if next_step.get("step_name"):
+                next_filter_list.append({"case_id": {"$in": case_id_list}, "step_name": next_step.get("step_name")})
+
+            await case_steps_col.update_many(
+                {"$or": next_filter_list},
+                {"$set": {
+                    "status": next_status,
+                    "is_locked": is_next_locked,
+                    "is_locked_for_client": is_next_locked,
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                    "updated_at": datetime.now(timezone.utc).isoformat()
+                }}
+            )
+
+            await cases_col.update_many(
+                {"$or": [{"id": {"$in": case_id_list}}, {"case_id": {"$in": case_id_list}}]},
+                {"$set": {
+                    "current_step": next_step.get("step_name"),
+                    "current_step_order": next_order,
+                    "updated_at": datetime.now(timezone.utc).isoformat()
+                }}
+            )
         else:
-            all_completed = all(s["status"] == "completed" for s in steps if s["step_name"] != request.step_name)
+            all_completed = all(s.get("status") == "completed" for s in steps if s.get("step_name") != current_step.get("step_name"))
             if all_completed:
-                await cases_col.update_one({"id": request.case_id}, {"$set": {"status": "completed"}})
+                await cases_col.update_many(
+                    {"$or": [{"id": {"$in": case_id_list}}, {"case_id": {"$in": case_id_list}}]},
+                    {"$set": {"status": "completed", "updated_at": datetime.now(timezone.utc).isoformat()}}
+                )
+
+        # Update embedded steps list in cases_col if present
+        embedded_steps = case.get("steps") or []
+        if embedded_steps:
+            for es in embedded_steps:
+                es_order = es.get("step_order") or es.get("order")
+                if es_order == target_order or _norm_step(es.get("step_name")) == req_step_norm:
+                    es["status"] = "completed"
+                    es["is_locked"] = False
+                    es["is_locked_for_client"] = False
+                elif next_step and (es_order == next_step.get("step_order") or _norm_step(es.get("step_name")) == _norm_step(next_step.get("step_name"))):
+                    es["status"] = next_status
+                    es["is_locked"] = is_next_locked
+                    es["is_locked_for_client"] = is_next_locked
+            await cases_col.update_many(
+                {"$or": [{"id": {"$in": case_id_list}}, {"case_id": {"$in": case_id_list}}]},
+                {"$set": {"steps": embedded_steps}}
+            )
 
     await _log(current_user["id"], "update_step", "case", request.case_id, {"step_name": request.step_name, "status": request.status})
 
@@ -868,11 +1064,11 @@ async def update_step(request: StepUpdate, current_user: dict = Depends(get_curr
         client = await users_col.find_one({"id": case["client_id"]}, {"_id": 0})
         if client:
             if request.status == "completed" and next_step:
-                milestone_msg = f"🎉 Milestone achieved! Step '{request.step_name}' is complete. Step '{next_step['step_name']}' is now unlocked for you!"
+                milestone_msg = f"🎉 Milestone achieved! Step '{current_step.get('step_name', request.step_name)}' is complete. Step '{next_step.get('step_name')}' is now unlocked for you!"
             elif request.status == "completed":
-                milestone_msg = f"🎉 Final milestone achieved! Step '{request.step_name}' is complete."
+                milestone_msg = f"🎉 Final milestone achieved! Step '{current_step.get('step_name', request.step_name)}' is complete."
             else:
-                milestone_msg = f"Step '{request.step_name}' has been updated to {request.status.replace('_', ' ')}."
+                milestone_msg = f"Step '{current_step.get('step_name', request.step_name)}' has been updated to {request.status.replace('_', ' ')}."
 
             await create_notification(
                 case["client_id"],
@@ -883,10 +1079,15 @@ async def update_step(request: StepUpdate, current_user: dict = Depends(get_curr
             )
             await send_case_step_update_email(
                 client.get("email", ""), client.get("name", ""),
-                case.get("case_id", request.case_id), request.step_name, request.status
+                case.get("case_id", request.case_id), current_step.get("step_name", request.step_name), request.status
             )
 
-    return {"message": "Step updated successfully"}
+    return {
+        "message": "Step updated successfully",
+        "step_name": current_step.get("step_name"),
+        "status": request.status,
+        "next_step": next_step.get("step_name") if next_step else None
+    }
 
 
 @router.put("/{case_id}/assign-manager")
@@ -962,7 +1163,21 @@ async def custom_document_request(case_id: str, request: DocRequest, current_use
 
 @router.get("/{case_id}/information-sheet")
 async def get_information_sheet(case_id: str, current_user: dict = Depends(get_current_user)):
-    sheet = await information_sheets_col.find_one({"case_id": case_id}, {"_id": 0})
+    case = await cases_col.find_one({
+        "$or": [{"id": case_id}, {"case_id": case_id}, {"client_id": case_id}]
+    }, {"_id": 0})
+    effective_ids = [case_id]
+    if case:
+        if case.get("id"): effective_ids.append(case["id"])
+        if case.get("case_id"): effective_ids.append(case["case_id"])
+        if case.get("client_id"): effective_ids.append(case["client_id"])
+
+    sheet = await information_sheets_col.find_one({
+        "$or": [
+            {"case_id": {"$in": effective_ids}},
+            {"client_id": {"$in": effective_ids}}
+        ]
+    }, {"_id": 0})
     if not sheet:
         return {"exists": False, "data": {}, "required_fields": [], "completion": {}}
 
@@ -1111,17 +1326,33 @@ INFO_SHEET_SCHEMA = {
 
 @router.post("/{case_id}/information-sheet")
 async def save_information_sheet(case_id: str, data: dict, current_user: dict = Depends(get_current_user)):
-    case = await cases_col.find_one({"id": case_id})
+    case = await cases_col.find_one({
+        "$or": [{"id": case_id}, {"case_id": case_id}, {"client_id": case_id}]
+    })
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
     
-    data["case_id"] = case_id
-    data["client_id"] = case.get("client_id")
+    target_case_id = case.get("id") or case_id
+    client_id = case.get("client_id")
+    case_number = case.get("case_id")
+    
+    data["case_id"] = target_case_id
+    data["case_number"] = case_number
+    data["client_id"] = client_id
+    data["status"] = data.get("status") or "submitted"
+    data["is_submitted"] = True
     data["updated_at"] = datetime.now(timezone.utc)
     data["updated_by"] = current_user["id"]
     data["updated_by_role"] = current_user["role"]
     
-    existing = await information_sheets_col.find_one({"case_id": case_id})
+    existing = await information_sheets_col.find_one({
+        "$or": [
+            {"case_id": target_case_id},
+            {"case_id": case_id},
+            {"case_id": case_number} if case_number else {"_id": None},
+            {"client_id": client_id} if client_id else {"_id": None}
+        ]
+    })
     if existing:
         # Track change history
         history_entry = {
@@ -1131,7 +1362,7 @@ async def save_information_sheet(case_id: str, data: dict, current_user: dict = 
             "changed_at": datetime.now(timezone.utc).isoformat(),
             "changes_summary": data.get("changes_summary", "Updated information sheet")
         }
-        await information_sheets_col.update_one({"case_id": case_id}, {
+        await information_sheets_col.update_one({"_id": existing["_id"]}, {
             "$set": data,
             "$push": {"change_history": history_entry}
         })
@@ -1140,6 +1371,16 @@ async def save_information_sheet(case_id: str, data: dict, current_user: dict = 
         data["created_at"] = datetime.now(timezone.utc)
         data["change_history"] = []
         await information_sheets_col.insert_one(data)
+    
+    # Mark information sheet status on case
+    await cases_col.update_one(
+        {"id": target_case_id},
+        {"$set": {
+            "has_information_sheet": True,
+            "info_sheet_status": "submitted",
+            "info_sheet_updated_at": datetime.now(timezone.utc).isoformat()
+        }}
+    )
     
     return {"message": "Information sheet saved successfully"}
 

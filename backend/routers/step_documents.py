@@ -12,7 +12,8 @@ from pydantic import BaseModel
 from typing import Optional, List
 from core.database import (
     db, cases_col, users_col, products_col, documents_col, notifications_col,
-    audit_logs_col, workflow_steps_col, case_steps_col, additional_doc_requests_col, pre_assessments_col, sales_col
+    audit_logs_col, workflow_steps_col, case_steps_col, additional_doc_requests_col, pre_assessments_col, sales_col,
+    information_sheets_col
 )
 from core.auth import get_current_user
 
@@ -576,7 +577,8 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
         elif admin_wf_steps:
             case_steps = [
                 {
-                    "case_id": case_id,
+                    "id": str(uuid.uuid4()),
+                    "case_id": effective_case_id,
                     "step_name": aws.get("step_name") or aws.get("name", f"Step {i + 1}"),
                     "name": aws.get("name") or aws.get("step_name", f"Step {i + 1}"),
                     "step_order": aws.get("step_order", i + 1) or aws.get("order", i + 1),
@@ -585,11 +587,18 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
                     "status": "in_progress" if i == 0 else "pending",
                     "required_documents": aws.get("required_documents", []),
                     "sections": aws.get("sections", []),
-                    "is_locked": bool(aws.get("is_locked") or aws.get("is_locked_for_client")),
-                    "is_locked_for_client": bool(aws.get("is_locked") or aws.get("is_locked_for_client")),
+                    "is_locked": False if i == 0 else True,
+                    "is_locked_for_client": False if i == 0 else True,
                 }
                 for i, aws in enumerate(admin_wf_steps)
             ]
+            for s in case_steps:
+                s_copy = dict(s)
+                await case_steps_col.update_one(
+                    {"case_id": effective_case_id, "step_order": s_copy.get("step_order", 1)},
+                    {"$setOnInsert": s_copy},
+                    upsert=True
+                )
 
     # Build lookup: step_name -> admin default required_documents
     admin_docs_by_step = {}
@@ -788,6 +797,37 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
         else:
             is_case_fully_paid = True
             pending_payment_amount = 0.0
+
+    # Query client information sheet status for this case
+    info_sheet_query_ids = [case_id, effective_case_id]
+    if case.get("id"):
+        info_sheet_query_ids.append(case["id"])
+    if case.get("case_id"):
+        info_sheet_query_ids.append(case["case_id"])
+
+    info_sheet_or = [{"case_id": {"$in": info_sheet_query_ids}}]
+    if case.get("client_id"):
+        info_sheet_or.append({"client_id": case["client_id"]})
+
+    case_info_sheet = await information_sheets_col.find_one({"$or": info_sheet_or}, {"_id": 0})
+
+    is_info_sheet_submitted = False
+    info_sheet_completion = {"percentage": 0, "filled_count": 0, "total_fields": 0}
+    if case_info_sheet:
+        ignored_keys = {
+            "_id", "id", "case_id", "case_number", "client_id", "created_at",
+            "updated_at", "change_history", "updated_by", "updated_by_role",
+            "required_fields", "status", "is_submitted", "auto_filled_at", "auto_filled_by", "auto_filled_data"
+        }
+        filled_count = sum(1 for k, v in case_info_sheet.items() if k not in ignored_keys and v and str(v).strip() and str(v).strip() not in ("null", "None"))
+        is_submitted_flag = bool(case_info_sheet.get("is_submitted") or case_info_sheet.get("status") in ("submitted", "completed"))
+        is_info_sheet_submitted = is_submitted_flag or filled_count >= 1
+        info_sheet_completion = {
+            "percentage": 100 if (is_submitted_flag and filled_count > 0) else min(100, round((filled_count / 15) * 100)),
+            "filled_count": filled_count,
+            "total_fields": 15,
+            "is_complete": is_info_sheet_submitted
+        }
 
     step_docs = []
     for cs in sorted_case_steps:
@@ -1094,13 +1134,72 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
                     "locked_reason": doc_payment_locked_reason or locked_reason,
                 })
 
-        # Sort doc_items so that locked documents (especially those uploaded by CM or marked locked) are at the TOP of the step
-        doc_items.sort(key=lambda d: (
-            0 if (d.get("is_locked_until_paid") and d.get("uploaded")) else
-            1 if d.get("is_locked_until_paid") else
-            2 if (d.get("source") == "cm_upload" and d.get("uploaded")) else
-            3 if d.get("uploaded") else 4
-        ))
+        is_step_1 = (step_order == 1) or (sorted_case_steps.index(cs) == 0)
+        if is_step_1:
+            # Ensure any duplicate placeholder for information sheet is removed
+            doc_items = [d for d in doc_items if "information sheet" not in (d.get("doc_name") or "").lower()]
+            info_sheet_id = (case_info_sheet and (case_info_sheet.get("id") or str(case_info_sheet.get("_id", "info_sheet")))) or "client_info_sheet"
+            info_sheet_doc = {
+                "key": "client_information_sheet",
+                "doc_name": "Client Information Sheet",
+                "label": "Client Information Sheet",
+                "field_type": "info_sheet",
+                "options": [],
+                "placeholder": "",
+                "help_text": "Mandatory Client Information Sheet covering personal details, family chart, qualifications, and employment history.",
+                "filled_by": "client",
+                "is_mandatory": True,
+                "mandatory": True,
+                "required": True,
+                "tag": "mandatory",
+                "notes": "Mandatory Client Information Sheet required for Step 1. Please complete and submit.",
+                "source": "system_mandatory",
+                "added_by_name": "System",
+                "is_locked_until_paid": False,
+                "is_payment_locked": False,
+                "payment_pending_amount": 0,
+                "sale_id": sale_id_for_pay,
+                "uploaded": is_info_sheet_submitted,
+                "uploaded_count": 1 if is_info_sheet_submitted else 0,
+                "uploaded_doc": {
+                    "id": info_sheet_id,
+                    "filename": "Client_Information_Sheet",
+                    "document_type": "Client Information Sheet",
+                    "status": "approved" if is_info_sheet_submitted else "pending",
+                    "uploaded_at": (case_info_sheet and (case_info_sheet.get("updated_at") or case_info_sheet.get("created_at"))) or None,
+                    "uploader_name": (case_info_sheet and case_info_sheet.get("updated_by_name")) or "Client"
+                } if is_info_sheet_submitted else None,
+                "uploaded_docs": [{
+                    "id": info_sheet_id,
+                    "filename": "Client_Information_Sheet",
+                    "document_type": "Client Information Sheet",
+                    "status": "approved" if is_info_sheet_submitted else "pending",
+                    "uploaded_at": (case_info_sheet and (case_info_sheet.get("updated_at") or case_info_sheet.get("created_at"))) or None,
+                    "uploader_name": (case_info_sheet and case_info_sheet.get("updated_by_name")) or "Client"
+                }] if is_info_sheet_submitted else [],
+                "status": "approved" if is_info_sheet_submitted else "not_uploaded",
+                "is_locked": False,
+                "locked_reason": None,
+                "info_sheet_completion": info_sheet_completion,
+            }
+            doc_items.insert(0, info_sheet_doc)
+
+        # Sort doc_items: in Step 1, Client Information Sheet stays at index 0
+        if is_step_1:
+            doc_items.sort(key=lambda d: (
+                -1 if (d.get("field_type") == "info_sheet" or d.get("doc_name") == "Client Information Sheet") else
+                0 if (d.get("is_locked_until_paid") and d.get("uploaded")) else
+                1 if d.get("is_locked_until_paid") else
+                2 if (d.get("source") == "cm_upload" and d.get("uploaded")) else
+                3 if d.get("uploaded") else 4
+            ))
+        else:
+            doc_items.sort(key=lambda d: (
+                0 if (d.get("is_locked_until_paid") and d.get("uploaded")) else
+                1 if d.get("is_locked_until_paid") else
+                2 if (d.get("source") == "cm_upload" and d.get("uploaded")) else
+                3 if d.get("uploaded") else 4
+            ))
 
         step_docs.append({
             "step_name": step_name,

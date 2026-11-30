@@ -12,6 +12,7 @@ import {
   AlertTriangle, Calendar, Eye, FileUp, Info, Lock, CreditCard
 } from 'lucide-react';
 import ClientPaymentModal from './ClientPaymentModal';
+import InfoSheetEditor from './InfoSheetEditor';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
@@ -26,6 +27,8 @@ const UnifiedDocumentView = ({ token, caseId, caseData, onDocumentUploaded }) =>
   const [submittingField, setSubmittingField] = useState(null);
   const [submittedFields, setSubmittedFields] = useState({});
   const [stepPaymentModalData, setStepPaymentModalData] = useState({ open: false, data: null });
+  const [infoSheetOpen, setInfoSheetOpen] = useState(false);
+  const [extractingResume, setExtractingResume] = useState(false);
 
   const headers = { Authorization: `Bearer ${token}` };
 
@@ -848,6 +851,10 @@ const renderIntakeField = (field, step) => {
                   </div>
                 ) : (
                   [...step.documents].sort((a, b) => {
+                    const isAInfo = a.field_type === 'info_sheet' || a.doc_name === 'Client Information Sheet';
+                    const isBInfo = b.field_type === 'info_sheet' || b.doc_name === 'Client Information Sheet';
+                    if (isAInfo && !isBInfo) return -1;
+                    if (!isAInfo && isBInfo) return 1;
                     const aRank = (a.is_locked_until_paid && a.uploaded) ? 0 : a.is_locked_until_paid ? 1 : a.uploaded ? 2 : 3;
                     const bRank = (b.is_locked_until_paid && b.uploaded) ? 0 : b.is_locked_until_paid ? 1 : b.uploaded ? 2 : 3;
                     return aRank - bRank;
@@ -921,6 +928,17 @@ const renderIntakeField = (field, step) => {
                                     <Badge className="text-[9px] bg-leamss-orange-100 text-leamss-orange-700">
                                       CM Requested
                                     </Badge>
+                                  )}
+                                  {(doc.field_type === 'info_sheet' || doc.doc_name === 'Client Information Sheet') && (
+                                    doc.uploaded ? (
+                                      <Badge className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold flex items-center gap-1">
+                                        ✓ Completed & Saved
+                                      </Badge>
+                                    ) : (
+                                      <Badge className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 font-semibold flex items-center gap-1">
+                                        Action Required · Pending
+                                      </Badge>
+                                    )
                                   )}
                                   {doc.is_payment_locked ? (
                                     <Badge className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 font-semibold flex items-center gap-1">
@@ -1092,6 +1110,22 @@ const renderIntakeField = (field, step) => {
                                 >
                                   <Lock className="h-3.5 w-3.5 mr-1 text-slate-400" /> Locked
                                 </Button>
+                              ) : (doc.field_type === 'info_sheet' || doc.doc_name === 'Client Information Sheet') ? (
+                                <Button
+                                  size="sm"
+                                  onClick={() => setInfoSheetOpen(prev => !prev)}
+                                  className={doc.uploaded
+                                    ? "bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5 font-semibold flex items-center gap-1.5 rounded-md shadow-xs cursor-pointer"
+                                    : "bg-[#2a777a] hover:bg-[#236466] text-white text-xs h-8 px-3.5 font-semibold flex items-center gap-1.5 rounded-md shadow-xs cursor-pointer"}
+                                  data-testid="toggle-info-sheet-btn"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                  {infoSheetOpen
+                                    ? 'Hide Information Sheet'
+                                    : doc.uploaded
+                                    ? 'View / Edit Information Sheet'
+                                    : 'Fill Information Sheet'}
+                                </Button>
                               ) : !doc.field_type || doc.field_type === 'file' ? (
                                 <label
                                   className="cursor-pointer flex items-center"
@@ -1129,6 +1163,42 @@ const renderIntakeField = (field, step) => {
                                 )}
                               </div>
                             </div>
+
+                            {/* Embedded InfoSheetEditor for Client Information Sheet in Step 1 */}
+                            {(doc.field_type === 'info_sheet' || doc.doc_name === 'Client Information Sheet') && infoSheetOpen && (
+                              <div className="mt-4 pt-4 border-t border-teal-200/60 bg-gradient-to-b from-teal-50/20 via-white to-slate-50/30 rounded-xl p-3 sm:p-5 shadow-xs w-full" data-testid="embedded-info-sheet">
+                                <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-200">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <FileText className="h-4 w-4 text-[#2a777a]" />
+                                    <span className="text-sm font-bold text-slate-800">
+                                      Client Information Sheet — Step 1 Intake
+                                    </span>
+                                    <Badge className={doc.uploaded ? "bg-emerald-100 text-emerald-800 text-[10px]" : "bg-amber-100 text-amber-800 text-[10px]"}>
+                                      {doc.uploaded ? '✓ Completed & Submitted' : 'Action Required · Mandatory'}
+                                    </Badge>
+                                  </div>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setInfoSheetOpen(false)}
+                                    className="h-7 text-xs border-slate-300 text-slate-600 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    Close Form ✕
+                                  </Button>
+                                </div>
+                                <InfoSheetEditor
+                                  caseData={caseData?.id ? caseData : { id: targetCaseId, case_id: data?.case_id || targetCaseId, product_name: caseData?.product_name || data?.case?.product_name }}
+                                  API={API}
+                                  getAuthHeader={() => ({ headers })}
+                                  onRefresh={async () => {
+                                    await loadData();
+                                    onDocumentUploaded?.();
+                                  }}
+                                  extractingResume={extractingResume}
+                                  setExtractingResume={setExtractingResume}
+                                />
+                              </div>
+                            )}
                           </div>
                         );
                       })

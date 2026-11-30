@@ -716,6 +716,18 @@ async def upload_pa_document(
     await pre_assessment_docs_col.insert_one(doc)
     doc.pop("_id", None)
 
+    # If this is an assessment report, sync filename and id to parent PA
+    if document_type in ("pre_assessment_report", "assessment_report"):
+        await pre_assessments_col.update_one(
+            {"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]},
+            {"$set": {
+                "assessment_report_filename": file.filename,
+                "assessment_report_file_id": doc["id"],
+                "has_report": True,
+                "updated_at": datetime.now(timezone.utc)
+            }}
+        )
+
     #  NEW — Notify partner when ADMIN uploads a document
     if current_user.get("role") == "admin" and pa.get("partner_id"):
         await notifications_col.insert_one({
@@ -795,28 +807,58 @@ async def set_pa_occupation(
     }
 
 
+async def _get_normalized_pa_docs(pa_or_item: dict, limit: int = 50) -> list:
+    """Safely fetch, normalize, and deduplicate documents for a pre-assessment.
+    Guarantees no 'None' values are queried against MongoDB and normalizes field names.
+    """
+    valid_ids = [
+        str(pa_or_item[k]).strip()
+        for k in ("id", "pre_assessment_number", "custom_id", "pa_number")
+        if pa_or_item.get(k) and str(pa_or_item[k]).strip()
+    ]
+    if not valid_ids:
+        return []
+
+    docs = await pre_assessment_docs_col.find(
+        {"pre_assessment_id": {"$in": valid_ids}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(limit)
+
+    norm_docs = []
+    seen = set()
+    for d in docs:
+        fname = d.get("file_name") or d.get("name") or d.get("filename") or "Document"
+        dtype = d.get("document_type") or d.get("doc_type") or "other"
+        d["file_name"] = fname
+        d["document_type"] = dtype
+        if not d.get("file_size") and d.get("size"):
+            d["file_size"] = d.get("size")
+
+        key = d.get("id") or d.get("file_id") or f"{fname}_{dtype}"
+        if key in seen:
+            continue
+        seen.add(key)
+
+        for dt_field in ("created_at", "uploaded_at"):
+            if hasattr(d.get(dt_field), "isoformat"):
+                d[dt_field] = d[dt_field].isoformat()
+        norm_docs.append(d)
+
+    return norm_docs
+
+
 @router.get("/{pa_id}/documents")
 async def get_pa_documents(pa_id: str, current_user: dict = Depends(get_current_user)):
     """Get all documents for a pre-assessment"""
     pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
-    real_pa_id = pa.get("id") if pa else pa_id
-
-    docs = await pre_assessment_docs_col.find(
-        {"$or": [{"pre_assessment_id": real_pa_id}, {"pre_assessment_id": pa_id}]}, {"_id": 0}
-    ).sort("created_at", -1).to_list(100)
-    for d in docs:
-        if hasattr(d.get("created_at"), "isoformat"):
-            d["created_at"] = d["created_at"].isoformat()
-    return docs
+    ref = pa if pa else {"id": pa_id}
+    return await _get_normalized_pa_docs(ref, limit=100)
 
 @router.get("/{pa_id}/document/{doc_id}/download")
 async def download_pa_document(pa_id: str, doc_id: str, inline: bool = False, current_user: dict = Depends(get_current_user)):
     """Serve a specific PA document file. Use ?inline=true to view in browser, else download."""
-    from fastapi.responses import FileResponse
+    from fastapi.responses import FileResponse, Response
     import mimetypes
-    doc = await pre_assessment_docs_col.find_one({"id": doc_id, "pre_assessment_id": pa_id}, {"_id": 0})
-    if not doc:
-        doc = await pre_assessment_docs_col.find_one({"id": doc_id}, {"_id": 0})
+    doc = await pre_assessment_docs_col.find_one({"id": doc_id}, {"_id": 0})
     if not doc:
         doc = await db["documents"].find_one({"$or": [{"id": doc_id}, {"file_id": doc_id}]}, {"_id": 0})
     if not doc:
@@ -831,8 +873,25 @@ async def download_pa_document(pa_id: str, doc_id: str, inline: bool = False, cu
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    fname = doc.get("file_name") or doc.get("filename", "Pre-Assessment-Report.pdf")
+    fname = doc.get("file_name") or doc.get("name") or doc.get("filename", "Pre-Assessment-Report.pdf")
     raw_path = doc.get("file_path")
+    file_id = doc.get("file_id")
+
+    # If document references a GridFS file_id, check GridFS first
+    if file_id:
+        try:
+            from core.resume_service import get_resume_file
+            res = await get_resume_file(str(file_id))
+            if res and res.get("bytes"):
+                disp = "inline" if inline else "attachment"
+                mime = res.get("content_type") or mimetypes.guess_type(fname)[0] or "application/pdf"
+                return Response(
+                    content=res["bytes"],
+                    media_type=mime,
+                    headers={"Content-Disposition": f'{disp}; filename="{fname}"'}
+                )
+        except Exception:
+            pass
 
     # Search disk candidates
     disk_path = None
@@ -942,18 +1001,67 @@ async def admin_queue(current_user: dict = Depends(get_current_user)):
     ).sort("submitted_at", -1).to_list(200)
 
     for item in items:
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": item["id"]}, {"_id": 0}
-        ).to_list(50)
-        item["documents"] = docs
+        item["documents"] = await _get_normalized_pa_docs(item, limit=50)
         for field in ["created_at", "updated_at", "submitted_at", "admin_reviewed_at"]:
             if field in item and item[field] and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-        for d in docs:
-            if hasattr(d.get("created_at"), "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return items
+
+def _filter_standard_approval_docs(item: dict, docs: list) -> list:
+    """For Admin Standard Approval queue, only return:
+    1. Client-uploaded documents (uploaded by client / non-reports)
+    2. The pre-assessment report attached by the partner (single latest/attached report, no duplicates/old reports)
+    """
+    if not docs:
+        return []
+
+    def is_report(d):
+        dt = (d.get("document_type") or d.get("doc_type") or "").lower()
+        return dt in ("pre_assessment_report", "assessment_report") or d.get("uploaded_by_role") == "admin"
+
+    client_docs = [d for d in docs if not is_report(d)]
+    report_docs = [d for d in docs if is_report(d)]
+
+    attached_report = None
+    rep_fn = item.get("assessment_report_filename")
+    rep_fid = item.get("assessment_report_file_id")
+
+    if rep_fn:
+        for d in report_docs:
+            if (d.get("file_name") or d.get("name")) == rep_fn:
+                attached_report = d
+                break
+    if not attached_report and rep_fid:
+        for d in report_docs:
+            if d.get("id") == rep_fid or d.get("file_id") == rep_fid:
+                attached_report = d
+                break
+    if not attached_report:
+        cname = (item.get("client_name") or "").lower().replace(" ", "_")
+        if cname and len(cname) > 2:
+            for d in report_docs:
+                fname = (d.get("file_name") or d.get("name") or "").lower()
+                if cname in fname:
+                    attached_report = d
+                    break
+    if not attached_report:
+        partner_id = item.get("partner_id")
+        partner_reports = [
+            d for d in report_docs
+            if d.get("uploaded_by_role") in ("partner", "sales_executive", "sr_sales_executive")
+            or (partner_id and d.get("uploaded_by") == partner_id)
+        ]
+        if partner_reports:
+            attached_report = partner_reports[-1]
+    if not attached_report and report_docs:
+        attached_report = report_docs[-1]
+
+    filtered = list(client_docs)
+    if attached_report and not any(d.get("id") == attached_report.get("id") for d in filtered):
+        filtered.append(attached_report)
+
+    return filtered
 
 @router.get("/admin/standard-queue")
 async def admin_standard_queue(current_user: dict = Depends(get_current_user)):
@@ -972,17 +1080,12 @@ async def admin_standard_queue(current_user: dict = Depends(get_current_user)):
     for item in items:
         if not item.get("id"):
             item["id"] = item.get("pre_assessment_number") or item.get("custom_id") or ""
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": {"$in": [item.get("id"), item.get("pre_assessment_number"), item.get("custom_id")]}}, {"_id": 0}
-        ).to_list(50)
-        item["documents"] = docs
+        all_docs = await _get_normalized_pa_docs(item, limit=50)
+        item["documents"] = _filter_standard_approval_docs(item, all_docs)
         for field in ["created_at", "updated_at", "standard_sale_requested_at",
                     "standard_sale_approved_at", "submitted_at"]:
             if item.get(field) and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-        for d in docs:
-            if hasattr(d.get("created_at"), "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return {"items": items}
 
@@ -1001,18 +1104,13 @@ async def admin_standard_history(current_user: dict = Depends(get_current_user))
     for item in items:
         if not item.get("id"):
             item["id"] = item.get("pre_assessment_number") or item.get("custom_id") or ""
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": {"$in": [item.get("id"), item.get("pre_assessment_number"), item.get("custom_id")]}}, {"_id": 0}
-        ).to_list(50)
-        item["documents"] = docs
+        all_docs = await _get_normalized_pa_docs(item, limit=50)
+        item["documents"] = _filter_standard_approval_docs(item, all_docs)
 
         for field in ["created_at", "updated_at", "standard_sale_requested_at",
                     "standard_sale_approved_at"]:
             if field in item and item[field] and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-        for d in docs:
-            if hasattr(d.get("created_at"), "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return {"items": items}
 class PADetailsUpdate(BaseModel):
@@ -2766,17 +2864,11 @@ async def get_pre_assessment(pa_id: str, current_user: dict = Depends(get_curren
     # Phase 4A — fix critical scope leak: was previously unrestricted
     _assert_pa_owner(pa, current_user)
 
-    docs = await pre_assessment_docs_col.find(
-        {"pre_assessment_id": pa_id}, {"_id": 0}
-    ).to_list(100)
-    pa["documents"] = docs
+    pa["documents"] = await _get_normalized_pa_docs(pa, limit=100)
 
     for field in ["created_at", "updated_at", "submitted_at", "admin_reviewed_at"]:
         if field in pa and pa[field] and hasattr(pa[field], "isoformat"):
             pa[field] = pa[field].isoformat()
-    for d in docs:
-        if hasattr(d.get("created_at"), "isoformat"):
-            d["created_at"] = d["created_at"].isoformat()
     return pa
 
 
@@ -2834,13 +2926,7 @@ async def standard_approvals(current_user: dict = Depends(get_current_user)):
     ).sort("submitted_at", -1).to_list(200)
 
     for item in items:
-
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": item["id"]},
-            {"_id": 0}
-        ).to_list(50)
-
-        item["documents"] = docs
+        item["documents"] = await _get_normalized_pa_docs(item, limit=50)
 
         for field in [
             "created_at",
@@ -2850,10 +2936,6 @@ async def standard_approvals(current_user: dict = Depends(get_current_user)):
         ]:
             if item.get(field) and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-
-        for d in docs:
-            if d.get("created_at") and hasattr(d["created_at"], "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return {
         "items": items,
@@ -2878,7 +2960,7 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
             raise HTTPException(status_code=403, detail="Not your pre-assessment")
 
     # Run all independent queries in parallel
-    docs_task = pre_assessment_docs_col.find({"pre_assessment_id": pa_id}, {"_id": 0}).to_list(100)
+    docs_task = _get_normalized_pa_docs(pa, limit=100)
     activity_task = db["activity_log"].find({"entity_id": pa_id}, {"_id": 0}).sort("created_at", -1).to_list(30)
     invoices_task = db["pa_invoices"].find({"pre_assessment_id": pa_id}, {"_id": 0}).to_list(50)
 

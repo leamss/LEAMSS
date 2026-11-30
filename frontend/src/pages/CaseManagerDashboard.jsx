@@ -250,8 +250,9 @@ const loadCaseDetails = async (caseId) => {
 
   const handleUpdateStep = async (stepName, status, notes = '') => {
     try {
+      const targetCaseId = selectedCase?.id || selectedCase?.case_id;
       await axios.post(`${API}/cases/update-step`, {
-        case_id: selectedCase.id,
+        case_id: targetCaseId,
         step_name: stepName,
         status,
         notes
@@ -261,7 +262,7 @@ const loadCaseDetails = async (caseId) => {
       } else {
         toast.success('Step updated!');
       }
-      loadCaseDetails(selectedCase.id);
+      await loadCaseDetails(targetCaseId);
       loadData();
     } catch (error) {
       const msg = error.response?.data?.detail || 'Failed to update step';
@@ -1004,6 +1005,17 @@ const workflowDocuments = stepDocData?.documents || [];
                       Required
                     </Badge>
                   )}
+                  {(fieldType === 'info_sheet' || docName.toLowerCase().includes('information sheet')) && (
+                    doc.uploaded ? (
+                      <Badge className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold">
+                        ✓ Completed by Client
+                      </Badge>
+                    ) : (
+                      <Badge className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                        Pending Client Submission
+                      </Badge>
+                    )
+                  )}
                   {hasUploaded && (
                     <Badge className="text-[10px] bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
                       📄 {matchingDocs.length} {matchingDocs.length === 1 ? 'File' : 'Files'} Uploaded
@@ -1112,8 +1124,23 @@ const workflowDocuments = stepDocData?.documents || [];
                 )}
               </div>
 
-              {/* CM Upload Button (single or multiple files) */}
-              {(canCMFill || fieldType === 'file' || fieldType === 'file_upload') ? (
+              {/* CM Upload Button or Info Sheet View Button */}
+              {(fieldType === 'info_sheet' || docName.toLowerCase().includes('information sheet')) ? (
+                <div className="shrink-0 flex items-center justify-end">
+                  <Button
+                    size="sm"
+                    className="h-8 text-xs bg-[#2a777a] hover:bg-[#236466] text-white flex items-center gap-1.5 px-3 font-semibold shadow-xs cursor-pointer"
+                    onClick={() => {
+                      setInfoSheetCaseId(selectedCase.id);
+                      setActiveTab('info-sheets');
+                    }}
+                    data-testid="cm-view-info-sheet-btn"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    View Information Sheet
+                  </Button>
+                </div>
+              ) : (canCMFill || fieldType === 'file' || fieldType === 'file_upload') ? (
                 <div className="shrink-0 flex items-center justify-end">
                   {(fieldType === 'file' || fieldType === 'file_upload') && (
                     <label className="cursor-pointer">

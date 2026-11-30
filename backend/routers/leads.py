@@ -2152,21 +2152,26 @@ async def upload_lead_pre_assessment_report(
         }}
     )
 
-    # Insert into pre_assessment_documents
-    await db["pre_assessment_documents"].insert_one({
-        "id": str(uuid.uuid4()),
-        "lead_id": actual_lead_id,
-        "document_type": "pre_assessment_report",
-        "file_name": file.filename or "Pre_Assessment_Report.pdf",
-        "file_id": file_id_str,
-        "file_path": download_url,
-        "file_size": len(content),
-        "status": "approved",
-        "uploaded_by": current_user.get("id"),
-        "uploaded_by_name": current_user.get("name"),
-        "created_at": now_iso,
-        "is_pre_assessment_report": True,
-    })
+    # Synchronize with linked pre_assessments if any
+    linked_pas = await db["pre_assessments"].find({"$or": pa_query}, {"_id": 0, "id": 1}).to_list(20)
+    for p in linked_pas:
+        await db["pre_assessment_documents"].insert_one({
+            "id": str(uuid.uuid4()),
+            "pre_assessment_id": p["id"],
+            "lead_id": actual_lead_id,
+            "document_type": "pre_assessment_report",
+            "doc_type": "pre_assessment_report",
+            "file_name": file.filename or "Pre_Assessment_Report.pdf",
+            "name": file.filename or "Pre_Assessment_Report.pdf",
+            "file_id": file_id_str,
+            "file_path": download_url,
+            "file_size": len(content),
+            "status": "approved",
+            "uploaded_by": current_user.get("id"),
+            "uploaded_by_name": current_user.get("name"),
+            "created_at": now_iso,
+            "is_pre_assessment_report": True,
+        })
 
     # Central audit log
     from services.audit_service import log_legacy_event
@@ -2657,15 +2662,18 @@ async def convert_lead_to_pa(lead_id: str, payload: dict = None, current_user: d
 
     resume_url = pa_doc.get("resume_url")
     if resume_url:
-        doc_id = str(uuid.uuid4())
+        r_fname = pa_doc.get("resume_filename") or f"Resume - {lead.get('name', 'Lead')}.pdf"
         await db["pre_assessment_documents"].insert_one({
             "id": doc_id,
             "pre_assessment_id": pa_id,
-            "name": pa_doc.get("resume_filename") or f"Resume - {lead.get('name', 'Lead')}",
+            "name": r_fname,
+            "file_name": r_fname,
             "doc_type": "resume",
+            "document_type": "resume",
             "file_url": resume_url,
             "file_path": lead.get("resume_path", ""),
             "file_id": lead.get("resume_file_id"),
+            "file_size": 0,
             "status": "uploaded",
             "uploaded_at": datetime.now(timezone.utc),
         })
@@ -2758,13 +2766,17 @@ async def bulk_create_pa(payload: dict, current_user: dict = Depends(get_current
 
         resume_url = pa_doc.get("resume_url")
         if resume_url:
+            r_fname = pa_doc.get("resume_filename") or f"Resume - {lead.get('name', 'Lead')}.pdf"
             await db["pre_assessment_documents"].insert_one({
                 "id": str(uuid.uuid4()),
                 "pre_assessment_id": pa_id,
-                "name": pa_doc.get("resume_filename") or f"Resume - {lead.get('name', 'Lead')}",
+                "name": r_fname,
+                "file_name": r_fname,
                 "doc_type": "resume",
+                "document_type": "resume",
                 "file_url": resume_url,
                 "file_id": lead.get("resume_file_id"),
+                "file_size": 0,
                 "status": "uploaded",
                 "uploaded_at": datetime.now(timezone.utc),
             })
