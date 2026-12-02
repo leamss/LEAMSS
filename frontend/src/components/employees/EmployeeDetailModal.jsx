@@ -32,6 +32,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
   const [activeTab, setActiveTab] = useState('profile');
   const [editing, setEditing] = useState(false);
   const [editForm, setEditForm] = useState({});
+  const [managerOptions, setManagerOptions] = useState([]);
   const [roleChange, setRoleChange] = useState({ open: false, new_role: '', new_designation: '', effective_date: '', reason: '' });
   const [resetPwdDialog, setResetPwdDialog] = useState({ open: false, delivery: 'show_once', reason: '' });
   const [resetPwdResult, setResetPwdResult] = useState(null);
@@ -39,34 +40,51 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
   const token = localStorage.getItem('token');
 
   // Permission check helpers — same logic as backend
-  const myPerms = useMemo(() => {
-    try { return JSON.parse(localStorage.getItem('user') || '{}').permissions || []; }
-    catch { return []; }
+  const myUser = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem('user') || '{}'); }
+    catch { return {}; }
   }, []);
+  const myPerms = useMemo(() => myUser.permissions || [], [myUser]);
+  const myRole = String(myUser.rbac_role || myUser.role || '').toLowerCase();
   const canManage = myPerms.includes('*') ||
     myPerms.includes('user.update.any') ||
     myPerms.includes('employee.update.all') ||
     myPerms.includes('employee.terminate.any') ||
     myPerms.includes('system.update.any');
+  const myEmailLower = String(myUser.email || '').trim().toLowerCase();
+  const reportsToLower = String(user?.reports_to || user?.reporting_manager_id || '').trim().toLowerCase();
+  const canManageMfa = Boolean(
+    user && (
+      ['admin', 'superadmin', 'super_admin', 'admin_owner', 'hr_head'].includes(myRole) ||
+      myPerms.includes('*') ||
+      (myUser.id && (user.reports_to === myUser.id || user.reporting_manager_id === myUser.id)) ||
+      (myUser.employee_id && (user.reports_to === myUser.employee_id || user.reporting_manager_id === myUser.employee_id)) ||
+      (myEmailLower && reportsToLower === myEmailLower)
+    )
+  );
+  const [mfaBusy, setMfaBusy] = useState(false);
 
   const load = async () => {
     try {
-      const [u, h, a, r] = await Promise.all([
+      const [u, h, a, r, empsRes] = await Promise.all([
         axios.get(`${API}/employees/${employeeId}`, { headers: { Authorization: `Bearer ${token}` } }),
         axios.get(`${API}/employees/${employeeId}/history`, { headers: { Authorization: `Bearer ${token}` } }),
         axios.get(`${API}/employees/${employeeId}/activity?limit=30`, { headers: { Authorization: `Bearer ${token}` } }),
         axios.get(`${API}/departments/_meta/roles`, { headers: { Authorization: `Bearer ${token}` } }),
+        axios.get(`${API}/employees?limit=250`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => ({ data: { items: [] } })),
       ]);
       setUser(u.data);
       setHistory(h.data);
       setActivity(a.data);
       setRoles(r.data);
+      setManagerOptions((empsRes.data?.items || []).filter(m => m.id !== employeeId));
       setEditForm({
         name: u.data.name || '',
         mobile: u.data.mobile || '',
         designation: u.data.designation || '',
         work_location: u.data.work_location || '',
         work_mode: u.data.work_mode || 'onsite',
+        reports_to: u.data.reports_to || u.data.reporting_manager_id || '__none__',
       });
     } catch (err) {
       console.error(err);
@@ -78,7 +96,11 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
 
   const saveProfile = async () => {
     try {
-      await axios.patch(`${API}/employees/${employeeId}`, editForm, { headers: { Authorization: `Bearer ${token}` } });
+      const payload = {
+        ...editForm,
+        reports_to: editForm.reports_to === '__none__' ? '' : editForm.reports_to,
+      };
+      await axios.patch(`${API}/employees/${employeeId}`, payload, { headers: { Authorization: `Bearer ${token}` } });
       toast.success('Profile updated');
       setEditing(false);
       load();
@@ -86,6 +108,23 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
     } catch (err) {
       const msg = err?.response?.data?.detail || 'Update failed';
       toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    }
+  };
+
+  const handleManageMfa = async (action, mfaEnabledVal = null) => {
+    setMfaBusy(true);
+    try {
+      const res = await axios.post(`${API}/totp/employee/${employeeId}/manage`, {
+        action,
+        mfa_enabled: mfaEnabledVal,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success(res.data?.message || 'Employee MFA updated');
+      load();
+      onUpdated && onUpdated();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || 'Failed to update MFA');
+    } finally {
+      setMfaBusy(false);
     }
   };
 
@@ -222,10 +261,23 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                   <div><Label>Mobile</Label><Input value={editForm.mobile} onChange={e => setEditForm({...editForm, mobile: e.target.value})} data-testid="edit-mobile" /></div>
                   <div><Label>Designation</Label><Input value={editForm.designation} onChange={e => setEditForm({...editForm, designation: e.target.value})} data-testid="edit-designation" /></div>
                   <div><Label>Work Location</Label><Input value={editForm.work_location} onChange={e => setEditForm({...editForm, work_location: e.target.value})} data-testid="edit-location" /></div>
-                  <div className="col-span-2"><Label>Work Mode</Label>
+                  <div><Label>Work Mode</Label>
                     <Select value={editForm.work_mode} onValueChange={v => setEditForm({...editForm, work_mode: v})}>
                       <SelectTrigger data-testid="edit-work-mode"><SelectValue /></SelectTrigger>
                       <SelectContent>{['onsite', 'remote', 'hybrid'].map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  <div><Label>Reporting Manager</Label>
+                    <Select value={editForm.reports_to || '__none__'} onValueChange={v => setEditForm({...editForm, reports_to: v})}>
+                      <SelectTrigger data-testid="edit-reports-to"><SelectValue placeholder="Select manager" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">— None / Admin Fallback —</SelectItem>
+                        {managerOptions.map(m => (
+                          <SelectItem key={m.id} value={m.id}>
+                            {m.name} ({m.employee_id || m.email})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
                 </div>
@@ -240,7 +292,8 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                     ['Work Mode', user.work_mode || '—'],
                     ['Work Location', user.work_location || '—'],
                     ['Reports To', user.manager?.name || '—'],
-                    ['2FA Enabled', user.two_fa_enabled ? 'Yes' : 'No'],
+                    ['MFA Required', user.two_fa_required !== false ? 'Enabled' : 'Disabled'],
+                    ['Authenticator Paired', user.two_fa_enabled ? 'Yes' : 'No'],
                     ['User Type', user.user_type],
                   ].map(([k, v]) => (
                     <div key={k} className="border-b border-slate-100 pb-2">
@@ -249,6 +302,58 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                     </div>
                   ))}
                 </div>
+              )}
+
+              {canManageMfa && (
+                <Card className="p-4 bg-slate-50 border-slate-200 flex items-center justify-between flex-wrap gap-3" data-testid="employee-mfa-controls">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800 uppercase tracking-wider">MFA Security Control (Admin / HR Head / Reporting Manager)</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      MFA is currently <strong>{user.two_fa_required !== false ? 'Enabled' : 'Disabled'}</strong> • Authenticator <strong>{user.two_fa_enabled ? 'Paired' : 'Not Paired'}</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={mfaBusy}
+                      onClick={() => handleManageMfa('toggle', user.two_fa_required === false)}
+                      data-testid="toggle-employee-mfa-btn"
+                    >
+                      {user.two_fa_required !== false ? 'Disable MFA' : 'Enable MFA'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={mfaBusy}
+                      onClick={() => handleManageMfa('reset')}
+                      className="text-amber-700 border-amber-300 hover:bg-amber-50"
+                      data-testid="reset-employee-mfa-btn"
+                    >
+                      Reset Authenticator QR
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={mfaBusy}
+                      onClick={() => handleManageMfa('reset_device')}
+                      className="text-sky-700 border-sky-300 hover:bg-sky-50"
+                      data-testid="reset-employee-device-mfa-btn"
+                    >
+                      Reset Device Trust
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={mfaBusy}
+                      onClick={() => handleManageMfa('reset_all')}
+                      className="text-rose-700 border-rose-300 hover:bg-rose-50"
+                      data-testid="reset-employee-all-mfa-btn"
+                    >
+                      Reset All MFA
+                    </Button>
+                  </div>
+                </Card>
               )}
 
               {user.direct_reports && user.direct_reports.length > 0 && (

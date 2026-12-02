@@ -4,15 +4,38 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
-import { Clock, LogIn, LogOut, MapPin, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
+import {
+  Clock, LogIn, LogOut, AlertTriangle, CheckCircle2,
+  Loader2, Calendar, Check, Send, Info, MapPin,
+  ExternalLink, Globe, Building, Laptop, Users, MessageSquare,
+  PhoneCall, Coffee, Utensils, BookOpen, Sparkles, History,
+  ChevronDown, ChevronUp, Plus
+} from 'lucide-react';
+import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../../utils/officeLocation';
+import ActivityAuditModal from './ActivityAuditModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
 
 const fmtTime = (iso) => {
   if (!iso) return '—';
-  const d = new Date(iso);
-  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+  try {
+    let s = String(iso);
+    // Legacy normalization: if server stored IST hours with +00:00 or Z offset,
+    // convert offset to +05:30 to preserve the exact recorded IST clock time.
+    if (s.includes('+00:00')) s = s.replace('+00:00', '+05:30');
+    else if (s.endsWith('Z')) s = s.replace(/Z$/, '+05:30');
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return '—';
+    return d.toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: 'Asia/Kolkata',
+    });
+  } catch (e) {
+    return '—';
+  }
 };
 
 const fmtDuration = (mins) => {
@@ -20,11 +43,64 @@ const fmtDuration = (mins) => {
   return `${Math.floor(mins / 60)}h ${mins % 60}m`;
 };
 
-export default function PunchWidget() {
+// High-precision street/building level reverse geocoding via OpenStreetMap Nominatim zoom=18
+const reverseGeocode = async (lat, lng) => {
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`, {
+      headers: { 'Accept-Language': 'en' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      const addr = d.address || {};
+      const street = [addr.house_number, addr.road || addr.pedestrian || addr.street].filter(Boolean).join(' ');
+      const locality = addr.suburb || addr.neighbourhood || addr.city_district || addr.residential || '';
+      const city = addr.city || addr.town || addr.village || addr.county || addr.state_district || '';
+      const state = addr.state || '';
+      const pin = addr.postcode ? `(${addr.postcode})` : '';
+      const parts = [street, locality, city, state, pin].filter(Boolean);
+      if (parts.length > 0) return parts.join(', ');
+      if (d.display_name) return d.display_name.split(',').slice(0, 3).join(', ').trim();
+    }
+  } catch (_) {}
+  return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+};
+
+// Client public IP fetcher (fallback if backend receives local loopback)
+const getPublicIp = async () => {
+  try {
+    const res = await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(2500) });
+    if (res.ok) {
+      const d = await res.json();
+      return d.ip;
+    }
+  } catch (_) {}
+  return null;
+};
+
+export default function PunchWidget({ onOpenShiftSchedule }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [punching, setPunching] = useState(false);
-  const [tick, setTick] = useState(0);
+  const [, setTick] = useState(0);
+  const [showShiftModal, setShowShiftModal] = useState(false);
+  const [selectedShiftId, setSelectedShiftId] = useState('shift_standard');
+  const [shiftNotes, setShiftNotes] = useState('');
+  const [savingShift, setSavingShift] = useState(false);
+
+  // Location state
+  const [detectedLocation, setDetectedLocation] = useState(null);
+  const [locating, setLocating] = useState(false);
+
+  // Activity tracking & AI state
+  const [changingActivity, setChangingActivity] = useState(false);
+  const [showAuditModal, setShowAuditModal] = useState(false);
+  const [showAiAdvisor, setShowAiAdvisor] = useState(true);
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [aiData, setAiData] = useState(null);
+  const [showNoteModal, setShowNoteModal] = useState(false);
+  const [pendingActivity, setPendingActivity] = useState(null);
+  const [activityNoteInput, setActivityNoteInput] = useState('');
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -33,33 +109,86 @@ export default function PunchWidget() {
         headers: { Authorization: `Bearer ${token}` },
       });
       setData(r.data);
+      if (r.data?.next_week_shift?.id) {
+        setSelectedShiftId(r.data.next_week_shift.id);
+      }
+      const nextWeekStart = r.data?.next_week_range?.start;
+      const isMonday = Boolean(r.data?.is_monday) || new Date().getDay() === 1;
+      const hasSelectedNext = Boolean(r.data?.has_selected_next_week);
+      const localConfirmed = nextWeekStart ? localStorage.getItem(`shift_confirmed_${nextWeekStart}`) === 'true' : false;
+      const sessionDismissed = nextWeekStart ? sessionStorage.getItem(`shift_prompt_dismissed_${nextWeekStart}`) === 'true' : false;
+      if (isMonday && !hasSelectedNext && !localConfirmed && !sessionDismissed && !onOpenShiftSchedule) {
+        setShowShiftModal(true);
+      }
     } catch (e) {
       // silent — punch widget is optional
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onOpenShiftSchedule]);
+
+  const getLocation = useCallback(() => new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve({});
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const accuracy = Math.round(pos.coords.accuracy || 0);
+        let label = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+        try {
+          label = await reverseGeocode(lat, lng);
+        } catch (_) {}
+        const ip = await getPublicIp();
+        resolve({
+          latitude: lat,
+          longitude: lng,
+          accuracy: accuracy,
+          location_label: label,
+          ip_address: ip,
+          maps_url: `https://www.google.com/maps?q=${lat},${lng}`,
+        });
+      },
+      (err) => {
+        console.warn('Geolocation error / permission:', err?.message);
+        resolve({});
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 } // Force live GPS triangulation
+    );
+  }), []);
 
   useEffect(() => {
     fetchStatus();
     const interval = setInterval(() => setTick((t) => t + 1), 60000); // refresh time every min
-    return () => clearInterval(interval);
-  }, [fetchStatus]);
+    const onShiftUpdate = () => fetchStatus();
+    window.addEventListener('shift_updated', onShiftUpdate);
 
-  const getLocation = () => new Promise((resolve) => {
-    if (!navigator.geolocation) return resolve({});
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
-      () => resolve({}),
-      { timeout: 3000 },
-    );
-  });
+    // Pre-warm location on load
+    let mounted = true;
+    setLocating(true);
+    getLocation().then((loc) => {
+      if (mounted && loc && loc.latitude) {
+        setDetectedLocation(loc);
+      }
+      if (mounted) setLocating(false);
+    });
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('shift_updated', onShiftUpdate);
+      mounted = false;
+    };
+  }, [fetchStatus, getLocation]);
 
   const handlePunchIn = async (workMode = 'office') => {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
-      const loc = await getLocation();
+      let loc = detectedLocation;
+      if (!loc || !loc.latitude) {
+        loc = await getLocation();
+        if (loc && loc.latitude) setDetectedLocation(loc);
+      }
+
       const r = await axios.post(`${API}/attendance/punch-in`, {
         work_mode: workMode,
         ...loc,
@@ -67,14 +196,26 @@ export default function PunchWidget() {
 
       if (r.data.is_late) {
         const lm = r.data.late_marks_this_month;
-        let msg = `⚠️ Late by ${r.data.late_by_minutes} mins. Stay till ${fmtTime(r.data.expected_clock_out_at)} for 9h.`;
-        if (lm) msg += ` Late mark ${lm.count_after}/${lm.threshold} this month.`;
-        if (lm?.deduction_applied) msg += ` ❌ 1 CL auto-deducted!`;
-        toast.warning(msg, { duration: 8000 });
+        let msg = `⚠️ Late by ${r.data.late_by_minutes} mins. Stay till ${fmtTime(r.data.expected_clock_out_at)} for 8h work (+1h meal break).`;
+        if (lm) {
+          msg += ` Applicable late arrivals: ${lm.count_after} (every ${lm.every_n || 3} = 0.5 CL/unpaid).`;
+          if (lm.deduction_applied) {
+            if (lm.deduction_type === 'half_day_cl') {
+              msg += ` ❌ 0.5 Casual Leave adjusted.`;
+            } else if (lm.deduction_type === 'unpaid_absence') {
+              msg += ` ❌ No CL balance: treated as 0.5 day unpaid absence (LWP).`;
+            }
+          }
+        }
+        toast.warning(msg, { duration: 9000 });
+      } else if (r.data.within_grace) {
+        const lm = r.data.late_marks_this_month;
+        toast.info(`⏱️ Punched in within 15-min grace period (+${r.data.raw_delay_minutes}m). Grace used: ${lm?.grace_used_after || 1}/${lm?.allowed_grace || 3} this month.`, { duration: 7000 });
       } else {
-        toast.success('✅ Punched in on time. Have a productive day!');
+        toast.success('✅ Punched in on time. Have a productive 8 working hours!');
       }
       await fetchStatus();
+      window.dispatchEvent(new Event('attendance_updated'));
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Punch-in failed');
     } finally {
@@ -86,8 +227,14 @@ export default function PunchWidget() {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
+      let loc = detectedLocation;
+      if (!loc || !loc.latitude) {
+        loc = await getLocation();
+      }
+
       const r = await axios.post(`${API}/attendance/punch-out`, {
         confirm_short_hours: confirmShort,
+        ...loc,
       }, { headers: { Authorization: `Bearer ${token}` } });
 
       if (r.data.requires_confirmation && r.data.short_hours) {
@@ -101,12 +248,84 @@ export default function PunchWidget() {
         return;
       }
 
-      toast.success(`✅ Punched out. Total: ${r.data.total_hours_str}${r.data.short_hours ? ' (short hours)' : ''}`);
+      const otLabel = r.data.is_overtime && r.data.overtime_str ? ` (+${r.data.overtime_str} Overtime)` : '';
+      toast.success(`✅ Punched out. Total: ${r.data.total_hours_str}${r.data.short_hours ? ' (short hours)' : otLabel}`);
       await fetchStatus();
+      window.dispatchEvent(new Event('attendance_updated'));
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Punch-out failed');
     } finally {
       setPunching(false);
+    }
+  };
+
+  const handleSwitchActivity = async (activityId, note = null) => {
+    setChangingActivity(true);
+    try {
+      const token = localStorage.getItem('token');
+      const r = await axios.post(`${API}/attendance/activity/change`, {
+        activity: activityId,
+        notes: note,
+        ip_address: detectedLocation?.ip_address,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+
+      const meta = r.data.current_activity_meta || {};
+      toast.success(`Switched to: ${meta.label || activityId}!`, {
+        description: r.data.previous_activity ? `Previous: ${r.data.previous_activity} (${r.data.previous_duration_str})` : 'Time is being calculated & audit logged.',
+      });
+      await fetchStatus();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to switch activity');
+    } finally {
+      setChangingActivity(false);
+      setShowNoteModal(false);
+      setActivityNoteInput('');
+      setPendingActivity(null);
+    }
+  };
+
+  const handleGenerateAiAdvice = async () => {
+    setGeneratingAi(true);
+    try {
+      const token = localStorage.getItem('token');
+      const r = await axios.post(`${API}/attendance/activity/ai-insights`, {}, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setAiData(r.data?.insights);
+      toast.success('✨ AI Efficiency insights updated!');
+      await fetchStatus();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to generate AI advice');
+    } finally {
+      setGeneratingAi(false);
+    }
+  };
+
+  const handleSaveShift = async () => {
+    setSavingShift(true);
+    try {
+      const token = localStorage.getItem('token');
+      const r = await axios.post(
+        `${API}/attendance/shifts/select`,
+        { shift_id: selectedShiftId, target_week: 'next', notes: shiftNotes },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      toast.success(r.data.message || 'Shift preference updated for next week!');
+      if (r.data.manager_notified) {
+        toast.info(`📢 Reporting manager (${r.data.manager_notified.name}) has been notified.`);
+      }
+      const nextWeekStart = r.data?.week_range?.start || data?.next_week_range?.start;
+      if (nextWeekStart) {
+        localStorage.setItem(`shift_confirmed_${nextWeekStart}`, 'true');
+        sessionStorage.removeItem(`shift_prompt_dismissed_${nextWeekStart}`);
+      }
+      setShowShiftModal(false);
+      window.dispatchEvent(new Event('shift_updated'));
+      await fetchStatus();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to select shift');
+    } finally {
+      setSavingShift(false);
     }
   };
 
@@ -122,142 +341,1223 @@ export default function PunchWidget() {
 
   const status = data.status;
   const log = data.log || {};
-  const lateMarks = data.late_marks || { count: 0, deductions: 0 };
-  const threshold = data.late_threshold || 3;
-  const warningAtLateMarks = (lateMarks.count + 1) % threshold === 0 && lateMarks.count > 0;
+  const lateMarks = data.late_marks || { count: 0, deductions: 0, cl_half_days: 0, unpaid_half_days: 0 };
+  const allowedGrace = 3; // 3 times a month is ok
 
-  // ────────────────── Not punched ──────────────────
-  if (status === 'not_punched') {
-    const isHoliday = data.is_holiday;
+  const officeInfo = data?.office_info || LEAMSS_OFFICE;
+  const liveOfficeDistance = detectedLocation?.latitude
+    ? getOfficeDistanceStatus(detectedLocation.latitude, detectedLocation.longitude, officeInfo)
+    : null;
+
+  const punchInOfficeDistance = log?.punch_in_lat
+    ? getOfficeDistanceStatus(log.punch_in_lat, log.punch_in_lng, officeInfo)
+    : (log?.punch_in_distance_label ? { label: log.punch_in_distance_label, isAtOffice: log.punch_in_is_at_office } : null);
+
+  const punchOutOfficeDistance = log?.punch_out_lat
+    ? getOfficeDistanceStatus(log.punch_out_lat, log.punch_out_lng, officeInfo)
+    : (log?.punch_out_distance_label ? { label: log.punch_out_distance_label, isAtOffice: log.punch_out_is_at_office } : null);
+
+  const activeShift = data.active_shift || {
+    name: 'Standard Shift',
+    start_time: '10:00',
+    end_time: '19:00',
+    work_hours: 8,
+    total_span_hours: 8.0,
+    lunch_break_hours: 1,
+    late_threshold_minutes: 15,
+  };
+  const nextShift = data.next_week_shift || {
+    name: 'Standard Shift',
+    start_time: '10:00',
+    end_time: '19:00',
+  };
+  const saturdayPolicy = data.saturday_policy || 'alternate_saturdays_off';
+  const isSatOff = data.is_sat_off_this_week;
+  const weeklySummary = data.weekly_summary || null;
+  const isMondayPrompt = (Boolean(data.is_monday) || new Date().getDay() === 1) && !data.has_selected_next_week;
+
+  const dismissShiftModal = () => {
+    const nextWeekStart = data?.next_week_range?.start;
+    if (nextWeekStart) {
+      sessionStorage.setItem(`shift_prompt_dismissed_${nextWeekStart}`, 'true');
+    }
+    setShowShiftModal(false);
+  };
+
+  const renderWeeklyBar = () => {
+    if (!weeklySummary) return null;
+    const weeklyTarget = weeklySummary.weekly_target_hours || 48;
+    const pct = Math.min(100, weeklySummary.progress_pct || 0);
     return (
-      <Card className="p-5 border-l-4 border-l-emerald-500 bg-gradient-to-r from-emerald-50 to-white" data-testid="punch-widget-not-punched">
-        <div className="flex items-center justify-between flex-wrap gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center">
-              <Clock className="h-6 w-6 text-emerald-600" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-slate-700">Ready to start your day?</p>
-              <p className="text-xs text-slate-500">
-                Office hours: {data.office_start_time} — {data.office_end_time} ({data.min_work_hours}h)
-              </p>
-              {lateMarks.count > 0 && (
-                <p className="text-xs text-amber-600 mt-1">
-                  ⚠️ {lateMarks.count} late mark{lateMarks.count > 1 ? 's' : ''} this month
-                  {lateMarks.deductions > 0 && ` · ${lateMarks.deductions} CL deducted`}
-                </p>
-              )}
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <Button onClick={() => handlePunchIn('office')} disabled={punching} className="bg-emerald-600 hover:bg-emerald-700" data-testid="punch-in-office-btn">
-              <LogIn className="h-4 w-4 mr-1.5" /> Punch In (Office)
-            </Button>
-            <Button onClick={() => handlePunchIn('wfh')} disabled={punching} variant="outline" data-testid="punch-in-wfh-btn">
-              <LogIn className="h-4 w-4 mr-1.5" /> WFH
-            </Button>
+      <div className="mt-3 pt-2.5 border-t border-slate-200/70">
+        <div className="flex items-center justify-between text-[11px] flex-wrap gap-1.5 mb-1">
+          <span className="text-slate-600 font-medium flex items-center gap-1.5">
+            <Clock className="h-3 w-3 text-teal-600" />
+            Weekly Progress ({weeklySummary.week_start} — {weeklySummary.week_end}):
+            <strong className="text-slate-900 font-mono">{weeklySummary.worked_str} / {weeklyTarget}h 0m</strong>
+          </span>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {weeklySummary.is_weekly_overtime ? (
+              <Badge className="bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px]">
+                +{weeklySummary.weekly_overtime_str} Weekly OT
+              </Badge>
+            ) : (
+              <span className="text-[11px] text-slate-500 font-mono">
+                Remaining: {weeklySummary.remaining_str}
+              </span>
+            )}
+            {weeklySummary.daily_overtime_total_minutes > 0 && (
+              <Badge className="bg-violet-100 text-violet-800 border border-violet-300 text-[10px]">
+                Daily OT Sum: +{weeklySummary.daily_overtime_total_str}
+              </Badge>
+            )}
           </div>
         </div>
-      </Card>
+        <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+          <div
+            className={`h-full transition-all ${weeklySummary.is_weekly_overtime ? 'bg-indigo-600' : weeklySummary.is_weekly_target_met ? 'bg-emerald-500' : 'bg-teal-500'}`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </div>
     );
-  }
+  };
 
-  // ────────────────── In progress ──────────────────
-  if (status === 'in_progress') {
-    const elapsed = data.elapsed_minutes || 0;
-    const minRequired = data.min_required_minutes || 540;
-    const progress = Math.min(100, (elapsed / minRequired) * 100);
-    const isLate = log.is_late;
-    const expectedOut = data.expected_clock_out_at;
-    const canPunchOut = elapsed >= minRequired;
+  const availableShifts = (data?.available_shifts && data.available_shifts.length > 0)
+    ? data.available_shifts
+    : [
+        {
+          id: 'shift_standard',
+          name: 'Standard Shift',
+          start_time: '10:00',
+          end_time: '19:00',
+          late_threshold_minutes: 15,
+          grace_cutoff_time: '10:15',
+          total_span_hours: 8.0,
+          lunch_break_hours: 1.0,
+        },
+        {
+          id: 'shift_late',
+          name: 'Second Shift',
+          start_time: '11:00',
+          end_time: '20:00',
+          late_threshold_minutes: 15,
+          grace_cutoff_time: '11:15',
+          total_span_hours: 8.0,
+          lunch_break_hours: 1.0,
+        },
+      ];
 
-    return (
-      <Card className={`p-5 border-l-4 ${isLate ? 'border-l-amber-500 bg-gradient-to-r from-amber-50 to-white' : 'border-l-emerald-500 bg-gradient-to-r from-emerald-50 to-white'}`} data-testid="punch-widget-in-progress">
-        <div className="flex items-start justify-between flex-wrap gap-4">
-          <div className="flex-1 min-w-[280px]">
-            <div className="flex items-center gap-2 mb-2">
-              <div className={`w-2 h-2 rounded-full ${isLate ? 'bg-amber-500' : 'bg-emerald-500'} animate-pulse`} />
-              <p className="text-sm font-semibold text-slate-800">
-                {isLate ? `Punched in late at ${fmtTime(log.punch_in_at)}` : `Punched in at ${fmtTime(log.punch_in_at)}`}
-              </p>
-              {log.work_mode && <Badge variant="outline" className="text-xs uppercase">{log.work_mode}</Badge>}
-            </div>
+  const renderShiftBanner = () => (
+    <>
+      {data.last_missed_checkout_date && (
+        <div className="mt-2.5 p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-800 flex items-center justify-between gap-2">
+          <span>
+            <strong>Missed Check-Out Flagged ({data.last_missed_checkout_date}):</strong> You forgot to punch out on that day. Hours were not credited—please submit an attendance regularization.
+          </span>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-3 border-t border-slate-200/80 text-xs">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-slate-500 font-medium">Active Shift:</span>
+        <Badge variant="outline" className="bg-white border-slate-300 text-slate-800 font-medium flex items-center gap-1">
+          <Clock className="h-3 w-3 text-emerald-600" />
+          {activeShift.name || `${activeShift.start_time} — ${activeShift.end_time}`}
+        </Badge>
+        <span className="text-slate-500 font-medium text-[11px] bg-slate-100 px-2 py-0.5 rounded">
+          8 hours (1h lunch included) · 15m grace
+        </span>
+        {isSatOff ? (
+          <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-300 text-[11px]">
+            ✨ Sat Off This Week (Paid)
+          </Badge>
+        ) : saturdayPolicy === 'all_saturdays_off' ? (
+          <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-300 text-[11px]">
+            5-Day Week (Sat/Sun Paid Off)
+          </Badge>
+        ) : (
+          <Badge variant="secondary" className="text-[11px] text-slate-600">
+            Sunday Weekly Off (Paid)
+          </Badge>
+        )}
+      </div>
 
-            {isLate && (
-              <div className="bg-amber-100 border border-amber-300 rounded p-2 mb-3" data-testid="late-banner">
-                <p className="text-xs text-amber-800 font-semibold flex items-center gap-1.5">
-                  <AlertTriangle className="h-3.5 w-3.5" /> Late by {log.late_by_minutes} mins
+      <div className="flex items-center gap-2">
+        {isMondayPrompt && (
+          <Badge className="bg-indigo-100 text-indigo-800 border border-indigo-300 text-[11px] animate-pulse">
+            Monday: Select Next Week Shift
+          </Badge>
+        )}
+        <span className="text-slate-500 hidden sm:inline">Next Week:</span>
+        <Badge variant="outline" className="bg-white text-slate-700 text-xs font-normal">
+          {nextShift.start_time && nextShift.end_time ? `${nextShift.start_time} — ${nextShift.end_time}` : (nextShift.name || 'Standard Shift')}
+        </Badge>
+        <Button
+          size="sm"
+          variant={isMondayPrompt ? 'default' : 'outline'}
+          className={isMondayPrompt
+            ? 'h-7 text-xs px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1'
+            : 'h-7 text-xs px-2.5 bg-white hover:bg-slate-50 border-slate-300 text-slate-700 flex items-center gap-1'}
+          onClick={() => {
+            if (onOpenShiftSchedule) {
+              onOpenShiftSchedule();
+            } else {
+              setShowShiftModal(true);
+            }
+          }}
+          data-testid="select-next-shift-btn"
+        >
+          <Calendar className={`h-3 w-3 ${isMondayPrompt ? 'text-white' : 'text-leamss-teal-600'}`} />
+          {isMondayPrompt ? 'Select Next Week Shift' : 'Change Shift'}
+        </Button>
+      </div>
+    </div>
+    </>
+  );
+
+  return (
+    <>
+      {/* ────────────────── Not punched ────────────────── */}
+      {status === 'not_punched' && (
+        <Card className="p-5 border-l-4 border-l-emerald-500 bg-gradient-to-r from-emerald-50 to-white" data-testid="punch-widget-not-punched">
+          <div className="flex items-center justify-between flex-wrap gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center flex-shrink-0">
+                <Clock className="h-6 w-6 text-emerald-600" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-slate-700">Ready to start your day?</p>
+                <p className="text-xs text-slate-500">
+                  Shift: <strong>{activeShift.name ? `${activeShift.name} (${activeShift.start_time} — ${activeShift.end_time})` : `${activeShift.start_time} — ${activeShift.end_time}`}</strong> · {activeShift.total_span_hours || activeShift.work_hours || 8} hours daily ({activeShift.lunch_break_hours || 1}h lunch break included) · Grace: {activeShift.late_threshold_minutes || 15} min
                 </p>
-                <p className="text-xs text-amber-700 mt-0.5">
-                  Stay until <strong>{fmtTime(expectedOut)}</strong> to complete 9 hours.
-                </p>
-                {warningAtLateMarks && (
-                  <p className="text-xs text-rose-700 mt-1 font-semibold">
-                    🚨 1 more late = 1 CL auto-deduction!
+
+                {/* Location & Office Distance detection indicator */}
+                <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 text-slate-600">
+                    <MapPin className="h-3.5 w-3.5 text-rose-500 flex-shrink-0" />
+                    {locating ? (
+                      <span className="flex items-center gap-1 text-slate-400">
+                        <Loader2 className="h-3 w-3 animate-spin text-slate-400" /> Detecting location GPS...
+                      </span>
+                    ) : detectedLocation?.location_label ? (
+                      <span className="text-slate-800 font-medium">
+                        {liveOfficeDistance?.isAtOffice
+                          ? 'Ladhani Education & Migration Services (Thane HQ)'
+                          : detectedLocation.location_label}
+                        {detectedLocation.accuracy ? ` (±${detectedLocation.accuracy}m)` : ''}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">GPS location will be captured automatically</span>
+                    )}
+                  </div>
+
+                  {liveOfficeDistance && (
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] font-semibold px-2 py-0.5 flex items-center gap-1 ${
+                        liveOfficeDistance.isAtOffice
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          : liveOfficeDistance.badgeType === 'near'
+                          ? 'bg-amber-100 text-amber-800 border-amber-300'
+                          : 'bg-slate-100 text-slate-700 border-slate-300'
+                      }`}
+                      title={`Target Office: ${officeInfo.name}\n${officeInfo.address}`}
+                    >
+                      <Building className="h-3 w-3 text-emerald-700" />
+                      {liveOfficeDistance.isAtOffice ? '🟢 At Office' : `📍 ${liveOfficeDistance.label}`}
+                    </Badge>
+                  )}
+                  {detectedLocation?.maps_url && (
+                    <a
+                      href={detectedLocation.maps_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 hover:text-blue-800 underline text-[10px] flex items-center gap-0.5 font-medium"
+                    >
+                      <ExternalLink className="h-2.5 w-2.5" /> Map Pin
+                    </a>
+                  )}
+                </div>
+
+                {lateMarks.count > 0 && (
+                  <p className="text-xs text-amber-600 mt-1">
+                    ⚠️ {lateMarks.count}/3 late arrivals this month (3 allowed).
+                    {lateMarks.count > 3 && ` ${lateMarks.count - 3} arrival(s) beyond 3 adjusted as 0.5 CL / unpaid absence.`}
                   </p>
                 )}
               </div>
-            )}
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-600">Hours worked</span>
-                <span className="font-bold tabular-nums">{fmtDuration(elapsed)} / {fmtDuration(minRequired)}</span>
-              </div>
-              <div className="h-2 bg-slate-200 rounded overflow-hidden">
-                <div className={`h-full transition-all ${canPunchOut ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${progress}%` }} />
-              </div>
-              <p className="text-xs text-slate-500">
-                {canPunchOut ? '✅ 9 hours complete — you can punch out!' : `${fmtDuration(data.remaining_minutes)} remaining`}
-              </p>
             </div>
-
-            <div className="mt-2 flex gap-3 text-xs">
-              <span className="text-slate-500">
-                Late marks this month: <strong className={lateMarks.count >= threshold - 1 ? 'text-rose-600' : 'text-slate-700'}>{lateMarks.count}/{threshold}</strong>
-              </span>
-              {lateMarks.deductions > 0 && (
-                <span className="text-rose-600">CL deducted: {lateMarks.deductions}</span>
-              )}
+            <div className="flex gap-2">
+              <Button onClick={() => handlePunchIn('office')} disabled={punching} className="bg-emerald-600 hover:bg-emerald-700" data-testid="punch-in-office-btn">
+                <LogIn className="h-4 w-4 mr-1.5" /> Punch In (Office)
+              </Button>
+              <Button onClick={() => handlePunchIn('wfh')} disabled={punching} variant="outline" data-testid="punch-in-wfh-btn">
+                <LogIn className="h-4 w-4 mr-1.5" /> WFH
+              </Button>
             </div>
           </div>
+          {renderWeeklyBar()}
+          {renderShiftBanner()}
+        </Card>
+      )}
 
-          <Button onClick={() => handlePunchOut(false)} disabled={punching} className={canPunchOut ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-600 hover:bg-slate-700'} data-testid="punch-out-btn">
-            <LogOut className="h-4 w-4 mr-1.5" /> Punch Out
-          </Button>
-        </div>
-      </Card>
-    );
-  }
+      {/* ────────────────── In progress ────────────────── */}
+      {status === 'in_progress' && (() => {
+        const elapsed = data.elapsed_minutes || 0;
+        const totalSpan = activeShift.total_span_hours || activeShift.work_hours || data.min_work_hours || 8;
+        const minRequired = totalSpan * 60; // total shift span mins (lunch break included)
+        const progress = Math.min(100, (elapsed / minRequired) * 100);
+        const isLate = log.is_late;
+        const expectedOut = data.expected_clock_out_at;
+        const canPunchOut = elapsed >= minRequired;
+        const liveOtMinutes = data.overtime_minutes !== undefined
+          ? data.overtime_minutes
+          : (data.overtime_enabled !== false ? Math.max(0, elapsed - minRequired) : 0);
+        const isLiveOvertime = liveOtMinutes > 0;
 
-  // ────────────────── Completed ──────────────────
-  if (status === 'completed') {
-    const totalMins = log.total_minutes || 0;
-    const wasLate = log.is_late;
-    return (
-      <Card className="p-5 border-l-4 border-l-slate-400 bg-gradient-to-r from-slate-50 to-white" data-testid="punch-widget-completed">
-        <div className="flex items-start justify-between flex-wrap gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center">
-              <CheckCircle2 className="h-6 w-6 text-emerald-600" />
+        return (
+          <Card className={`p-5 border-l-4 ${isLate ? 'border-l-amber-500 bg-gradient-to-r from-amber-50 to-white' : 'border-l-emerald-500 bg-gradient-to-r from-emerald-50 to-white'}`} data-testid="punch-widget-in-progress">
+            <div className="flex items-start justify-between flex-wrap gap-4">
+              <div className="flex-1 min-w-[280px]">
+                <div className="flex items-center gap-2 mb-2 flex-wrap">
+                  <div className={`w-2 h-2 rounded-full ${isLate ? 'bg-amber-500' : 'bg-emerald-500'} animate-pulse`} />
+                  <p className="text-sm font-semibold text-slate-800">
+                    {isLate ? `Punched in late at ${fmtTime(log.punch_in_at)}` : `Punched in at ${fmtTime(log.punch_in_at)}`}
+                  </p>
+                  {log.work_mode && <Badge variant="outline" className="text-xs uppercase">{log.work_mode}</Badge>}
+                  {(log.punch_in_location || log.punch_in_lat) && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Badge variant="outline" className="text-xs bg-white text-slate-700 font-medium flex items-center gap-1 shadow-xs">
+                        <MapPin className="h-3 w-3 text-rose-500" />
+                        <span>{punchInOfficeDistance?.isAtOffice ? 'Ladhani Education & Migration Services (Thane HQ)' : (log.punch_in_location || `${Number(log.punch_in_lat).toFixed(4)}, ${Number(log.punch_in_lng).toFixed(4)}`)}</span>
+                        {log.punch_in_accuracy ? <span className="text-[10px] text-slate-400 font-normal">(±{log.punch_in_accuracy}m)</span> : null}
+                      </Badge>
+                      {(log.punch_in_maps_url || (log.punch_in_lat && log.punch_in_lng)) && (
+                        <a
+                          href={log.punch_in_maps_url || `https://www.google.com/maps?q=${log.punch_in_lat},${log.punch_in_lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-blue-600 hover:text-blue-800 underline flex items-center gap-0.5"
+                          title="Open exact location in Google Maps"
+                        >
+                          <ExternalLink className="h-3 w-3" /> Maps
+                        </a>
+                      )}
+                      {log.punch_in_ip && log.punch_in_ip !== '—' && (
+                        <Badge variant="secondary" className="text-[10px] font-mono text-slate-500 bg-slate-100 flex items-center gap-1">
+                          <Globe className="h-2.5 w-2.5 text-slate-400" />
+                          IP: {log.punch_in_ip}
+                        </Badge>
+                      )}
+                      {punchInOfficeDistance && (
+                        <Badge
+                          variant="outline"
+                          className={`text-xs font-semibold px-2 py-0.5 flex items-center gap-1 shadow-xs ${
+                            punchInOfficeDistance.isAtOffice
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-amber-50 text-amber-800 border-amber-300'
+                          }`}
+                          title={`Registered Office: ${officeInfo.name}\n${officeInfo.address}`}
+                        >
+                          <Building className="h-3 w-3 text-emerald-600" />
+                          <span>{punchInOfficeDistance.isAtOffice ? '🟢 At Office' : `📍 ${punchInOfficeDistance.label}`}</span>
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+                  <Badge variant="outline" className="text-xs bg-white text-slate-700 font-medium">
+                    {activeShift.name || `${activeShift.start_time} — ${activeShift.end_time}`}
+                  </Badge>
+                </div>
+
+                {isLate && (
+                  <div className="bg-amber-100 border border-amber-300 rounded p-2.5 mb-3" data-testid="late-banner">
+                    <p className="text-xs text-amber-900 font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-700" /> Late by {log.late_by_minutes} mins (Grace: {activeShift.late_threshold_minutes || 15} min)
+                    </p>
+                    <p className="text-xs text-amber-800 mt-0.5">
+                      Stay until <strong>{fmtTime(expectedOut)}</strong> to complete {totalSpan} hours ({activeShift.lunch_break_hours || 1}h lunch break included).
+                    </p>
+                    {lateMarks.count === 3 && (
+                      <p className="text-xs text-rose-700 mt-1 font-semibold">
+                        🚨 3/3 late marks used! Next late arrival will adjust 0.5 day Casual Leave or be treated as unpaid absence.
+                      </p>
+                    )}
+                    {lateMarks.count > 3 && (
+                      <p className="text-xs text-rose-700 mt-1 font-semibold">
+                        🚨 Arrival #{lateMarks.count} (beyond 3 allowed) was adjusted as half-day (0.5) Casual Leave / unpaid absence.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600">Hours worked ({activeShift.lunch_break_hours || 1}h lunch break included)</span>
+                    <div className="flex items-center gap-2">
+                      {isLiveOvertime && (
+                        <Badge className="bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px]">
+                          +{fmtDuration(liveOtMinutes)} Overtime
+                        </Badge>
+                      )}
+                      <span className="font-bold tabular-nums">{fmtDuration(elapsed)} / {fmtDuration(minRequired)}</span>
+                    </div>
+                  </div>
+                  <div className="h-2 bg-slate-200 rounded overflow-hidden">
+                    <div className={`h-full transition-all ${isLiveOvertime ? 'bg-indigo-600' : canPunchOut ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${progress}%` }} />
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {isLiveOvertime
+                      ? `⏱️ ${totalSpan}h complete · Working overtime: +${fmtDuration(liveOtMinutes)}`
+                      : canPunchOut
+                      ? `✅ ${totalSpan} hours complete (${activeShift.lunch_break_hours || 1}h lunch included) — you can punch out!`
+                      : `${fmtDuration(data.remaining_minutes)} remaining`}
+                  </p>
+                </div>
+
+                <div className="mt-2 flex gap-3 text-xs flex-wrap">
+                  <span className="text-slate-500">
+                    Late marks this month: <strong className={lateMarks.count >= allowedGrace ? 'text-rose-600' : 'text-slate-700'}>{lateMarks.count}/{allowedGrace}</strong>
+                    <span className="text-slate-400 text-[11px] ml-1">(3 allowed per month)</span>
+                  </span>
+                  {lateMarks.cl_half_days > 0 && (
+                    <span className="text-amber-700 font-medium">CL adjusted: {lateMarks.cl_half_days * 0.5} day</span>
+                  )}
+                  {lateMarks.unpaid_half_days > 0 && (
+                    <span className="text-rose-700 font-medium">Unpaid absence: {lateMarks.unpaid_half_days * 0.5} day</span>
+                  )}
+                </div>
+
+                {/* ── REAL-TIME ACTIVITY / STATUS TRACKER & AUDIT BAR ── */}
+                {(() => {
+                  const currAct = data.current_activity || 'working';
+                  const currActStarted = data.current_activity_started_at || log.punch_in_at;
+                  let actMins = 0;
+                  if (currActStarted) {
+                    try {
+                      const s = new Date(currActStarted);
+                      actMins = Math.max(0, Math.floor((new Date() - s) / 60000));
+                    } catch (_) {}
+                  }
+                  const actSummary = data.activity_summary || {};
+                  const actFmt = actSummary.formatted || {};
+                  const ai = aiData || data.ai_efficiency;
+
+                  return (
+                    <div className="mt-3.5 pt-3.5 border-t border-slate-200/80 space-y-3">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping inline-block" />
+                            Active Status:
+                          </span>
+                          <Badge className="bg-emerald-600 text-white font-bold text-xs px-2.5 py-0.5 shadow-2xs flex items-center gap-1.5">
+                            <Laptop className="h-3.5 w-3.5" />
+                            {data.current_activity_meta?.label || (currAct === 'working' ? 'Desk Work / General' : currAct)}
+                            <span className="font-normal text-emerald-200 ml-1 font-mono">
+                              (active {actMins > 0 ? `${actMins}m` : '<1m'})
+                            </span>
+                          </Badge>
+                          {data.current_activity_notes && (
+                            <span className="text-[11px] text-slate-500 italic max-w-xs truncate" title={data.current_activity_notes}>
+                              “{data.current_activity_notes}”
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setShowAuditModal(true)}
+                            className="h-7 text-[11px] bg-white hover:bg-slate-50 border-slate-300 text-slate-700 flex items-center gap-1"
+                            data-testid="view-activity-audit-btn"
+                          >
+                            <History className="h-3 w-3 text-slate-600" />
+                            Activity Audit Log ({data.activity_timeline?.length || 0})
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setShowAiAdvisor(!showAiAdvisor)}
+                            className="h-7 text-[11px] bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800 font-medium flex items-center gap-1"
+                            data-testid="toggle-ai-advisor-btn"
+                          >
+                            <Sparkles className="h-3 w-3 text-emerald-600" />
+                            {showAiAdvisor ? 'Hide AI Advice' : 'AI Advisor'}
+                            {ai?.score && (
+                              <span className="px-1.5 py-0.2 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
+                                {ai.score}
+                              </span>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Quick Switch Buttons */}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] text-slate-500 font-medium mr-1">Switch to:</span>
+                        {[
+                          { id: 'working', label: 'Desk Work', icon: Laptop, activeColor: 'bg-emerald-600 text-white border-emerald-600', hoverColor: 'hover:bg-emerald-50 hover:border-emerald-300 text-emerald-800' },
+                          { id: 'meeting', label: 'In Meeting', icon: Users, activeColor: 'bg-blue-600 text-white border-blue-600', hoverColor: 'hover:bg-blue-50 hover:border-blue-300 text-blue-800' },
+                          { id: 'discussion', label: 'Discussion', icon: MessageSquare, activeColor: 'bg-indigo-600 text-white border-indigo-600', hoverColor: 'hover:bg-indigo-50 hover:border-indigo-300 text-indigo-800' },
+                          { id: 'break', label: 'Short Break', icon: Coffee, activeColor: 'bg-slate-700 text-white border-slate-700', hoverColor: 'hover:bg-slate-100 hover:border-slate-300 text-slate-700' },
+                          { id: 'long_break', label: 'Lunch Break', icon: Utensils, activeColor: 'bg-orange-600 text-white border-orange-600', hoverColor: 'hover:bg-orange-50 hover:border-orange-300 text-orange-800' },
+                          { id: 'client_call', label: 'Client Call', icon: PhoneCall, activeColor: 'bg-amber-600 text-white border-amber-600', hoverColor: 'hover:bg-amber-50 hover:border-amber-300 text-amber-800' },
+                          { id: 'training', label: 'Training', icon: BookOpen, activeColor: 'bg-cyan-600 text-white border-cyan-600', hoverColor: 'hover:bg-cyan-50 hover:border-cyan-300 text-cyan-800' },
+                          { id: 'other', label: 'Other Work', icon: Clock, activeColor: 'bg-purple-600 text-white border-purple-600', hoverColor: 'hover:bg-purple-50 hover:border-purple-300 text-purple-800' },
+                        ].map(act => {
+                          const Icon = act.icon;
+                          const isSelected = currAct === act.id;
+                          return (
+                            <button
+                              key={act.id}
+                              disabled={changingActivity || isSelected}
+                              onClick={() => handleSwitchActivity(act.id, null)}
+                              className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border flex items-center gap-1.5 transition-all shadow-2xs ${
+                                isSelected
+                                  ? `${act.activeColor} ring-2 ring-offset-1 ring-slate-400 font-semibold cursor-default scale-102`
+                                  : `bg-white text-slate-700 border-slate-200 ${act.hoverColor} active:scale-95 cursor-pointer`
+                              }`}
+                              title={isSelected ? `Currently in ${act.label}` : `Click to switch immediately to ${act.label}`}
+                              data-testid={`activity-btn-${act.id}`}
+                            >
+                              <Icon className="h-3 w-3" />
+                              {act.label}
+                              {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+                            </button>
+                          );
+                        })}
+
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setPendingActivity(currAct);
+                            setShowNoteModal(true);
+                          }}
+                          className="h-7 px-2 text-[10px] text-slate-500 hover:text-slate-800 hover:bg-slate-100 flex items-center gap-1 border border-dashed border-slate-300 rounded-lg"
+                          title="Add an optional note / subject to current status"
+                          data-testid="add-note-to-activity-btn"
+                        >
+                          <Plus className="h-3 w-3 text-slate-400" /> Note
+                        </Button>
+                      </div>
+
+                      {/* Time breakdown summary */}
+                      <div className="flex items-center gap-2 flex-wrap text-[11px] bg-slate-50/80 p-2 rounded-lg border border-slate-200/70">
+                        <span className="font-semibold text-slate-600">Tracked Time:</span>
+                        <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                          💼 Desk: <strong>{actFmt.working || '0m'}</strong>
+                        </span>
+                        <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                          👥 Meeting: <strong>{actFmt.meeting || '0m'}</strong>
+                        </span>
+                        <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                          💬 Discussion: <strong>{actFmt.discussion || '0m'}</strong>
+                        </span>
+                        <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                          📞 Calls: <strong>{actFmt.client_call || '0m'}</strong>
+                        </span>
+                        <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                          ☕ Breaks: <strong>{actFmt.total_break || '0m'}</strong>
+                        </span>
+                      </div>
+
+                      {/* ── AI EFFICIENCY ADVISOR BANNER ── */}
+                      {showAiAdvisor && (
+                        <div className={`p-4 rounded-xl border transition-all ${
+                          ai?.is_good
+                            ? 'bg-gradient-to-r from-emerald-50/70 via-white to-emerald-50/40 border-emerald-300'
+                            : 'bg-gradient-to-r from-amber-50/70 via-white to-amber-50/40 border-amber-300'
+                        }`} data-testid="ai-efficiency-advisor-banner">
+                          <div className="flex items-start justify-between flex-wrap gap-2">
+                            <div className="flex items-center gap-2">
+                              <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${ai?.is_good ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                                <Sparkles className="h-4 w-4" />
+                              </div>
+                              <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-bold text-slate-900">
+                                    AI Workforce Efficiency Advisor
+                                  </span>
+                                  {ai?.performance_rate ? (
+                                    <Badge className={`font-bold text-[10px] px-2 py-0.5 border ${
+                                      ai.performance_rate === 'good' ? 'bg-emerald-600 text-white border-emerald-700' :
+                                      ai.performance_rate === 'fair' ? 'bg-sky-600 text-white border-sky-700' :
+                                      ai.performance_rate === 'needs_improvement' ? 'bg-amber-600 text-white border-amber-700' :
+                                      'bg-rose-600 text-white border-rose-700'
+                                    }`}>
+                                      {ai.performance_rate === 'good' ? `🌟 Performance Rate: Good (${ai.score}/100)` :
+                                       ai.performance_rate === 'fair' ? `⚖️ Performance Rate: Fair (${ai.score}/100)` :
+                                       ai.performance_rate === 'needs_improvement' ? `⚠️ Performance Rate: Needs Improvement (${ai.score}/100)` :
+                                       `🚨 Performance Rate: Poor (${ai.score}/100)`}
+                                    </Badge>
+                                  ) : ai?.score ? (
+                                    <Badge className={ai.is_good ? 'bg-emerald-600 text-white font-bold text-[10px]' : 'bg-amber-600 text-white font-bold text-[10px]'}>
+                                      {ai.is_good ? `🌟 Performance Rate: Good (${ai.score}/100)` : `⚠️ Performance Rate: Needs Adjustment (${ai.score}/100)`}
+                                    </Badge>
+                                  ) : null}
+                                </div>
+                                <p className="text-[11px] text-slate-600 font-medium mt-0.5">
+                                  {ai?.headline || 'Workforce efficiency analysis based on your live activity breakdown'}
+                                </p>
+                              </div>
+                            </div>
+
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={handleGenerateAiAdvice}
+                              disabled={generatingAi}
+                              className="h-7 text-[11px] bg-white border-slate-300 text-slate-700 hover:bg-slate-50 shadow-2xs"
+                            >
+                              <Sparkles className={`h-3 w-3 mr-1 ${generatingAi ? 'animate-spin text-emerald-600' : 'text-emerald-600'}`} />
+                              {generatingAi ? 'Analyzing...' : 'Refresh AI Advice'}
+                            </Button>
+                          </div>
+
+                          {ai ? (
+                            <div className="mt-3 pt-3 border-t border-slate-200/60 space-y-2.5">
+                              {/* Summary sentence */}
+                              <p className="text-xs text-slate-700 leading-relaxed">
+                                {ai.summary}
+                              </p>
+
+                              {/* Time Stats Distribution Bar */}
+                              <div className="p-2.5 bg-white/80 rounded-lg border border-slate-200/80 space-y-1.5">
+                                <div className="flex items-center justify-between text-[11px] text-slate-600">
+                                  <span className="font-semibold flex items-center gap-1">
+                                    <Clock className="h-3 w-3 text-slate-500" /> Time Distribution Stats:
+                                  </span>
+                                  <span className="font-mono text-slate-500">
+                                    Productive: <strong>{actFmt.total_productive || '0m'}</strong> · Total: <strong>{actFmt.total_active || '0m'}</strong>
+                                  </span>
+                                </div>
+
+                                {ai.time_stats ? (
+                                  <div className="space-y-1">
+                                    <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex shadow-inner">
+                                      {ai.time_stats.working_percentage > 0 && (
+                                        <div style={{ width: `${ai.time_stats.working_percentage}%` }} className="bg-emerald-500 h-full transition-all" title={`Desk Work: ${ai.time_stats.working_percentage}% (${ai.time_stats.working_formatted})`} />
+                                      )}
+                                      {ai.time_stats.meeting_percentage > 0 && (
+                                        <div style={{ width: `${ai.time_stats.meeting_percentage}%` }} className="bg-blue-500 h-full transition-all" title={`In Meeting: ${ai.time_stats.meeting_percentage}% (${ai.time_stats.meeting_formatted})`} />
+                                      )}
+                                      {ai.time_stats.discussion_percentage > 0 && (
+                                        <div style={{ width: `${ai.time_stats.discussion_percentage}%` }} className="bg-indigo-500 h-full transition-all" title={`Discussion: ${ai.time_stats.discussion_percentage}% (${ai.time_stats.discussion_formatted})`} />
+                                      )}
+                                      {ai.time_stats.break_percentage > 0 && (
+                                        <div style={{ width: `${ai.time_stats.break_percentage}%` }} className="bg-amber-400 h-full transition-all" title={`Breaks: ${ai.time_stats.break_percentage}% (${ai.time_stats.break_formatted})`} />
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2 flex-wrap text-[10px] text-slate-600 font-mono">
+                                      <span className="flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> Desk: <strong>{ai.time_stats.working_percentage}%</strong> ({ai.time_stats.working_formatted})
+                                      </span>
+                                      <span className="flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-blue-500 inline-block" /> Meeting: <strong>{ai.time_stats.meeting_percentage}%</strong> ({ai.time_stats.meeting_formatted})
+                                      </span>
+                                      <span className="flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block" /> Discussion: <strong>{ai.time_stats.discussion_percentage}%</strong> ({ai.time_stats.discussion_formatted})
+                                      </span>
+                                      <span className="flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> Breaks: <strong>{ai.time_stats.break_percentage}%</strong> ({ai.time_stats.break_formatted})
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-2 flex-wrap text-[10px] text-slate-600 font-mono">
+                                    <span>Desk: <strong>{actFmt.working || '0m'}</strong></span>
+                                    <span>· Meeting: <strong>{actFmt.meeting || '0m'}</strong></span>
+                                    <span>· Discussion: <strong>{actFmt.discussion || '0m'}</strong></span>
+                                    <span>· Breaks: <strong>{actFmt.total_break || '0m'}</strong></span>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Suggestions Grid: Only shown if suggestions are needed! */}
+                              {ai.show_suggestions && (ai.focus_more?.length > 0 || ai.do_less?.length > 0) ? (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 mt-2">
+                                  {/* Focus More */}
+                                  {ai.focus_more?.length > 0 && (
+                                    <div className="bg-emerald-50/60 p-2.5 rounded-lg border border-emerald-200">
+                                      <p className="text-[11px] font-bold text-emerald-950 uppercase tracking-wide flex items-center gap-1 mb-1.5">
+                                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> What To Focus More On:
+                                      </p>
+                                      <ul className="space-y-1 text-xs text-emerald-900">
+                                        {ai.focus_more.map((item, idx) => (
+                                          <li key={idx} className="flex items-start gap-1.5 leading-snug">
+                                            <span className="text-emerald-600 font-bold">•</span>
+                                            <span>{item}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+
+                                  {/* Do Less */}
+                                  {ai.do_less?.length > 0 && (
+                                    <div className="bg-amber-50/60 p-2.5 rounded-lg border border-amber-200">
+                                      <p className="text-[11px] font-bold text-amber-950 uppercase tracking-wide flex items-center gap-1 mb-1.5">
+                                        <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> What To Do Less Of:
+                                      </p>
+                                      <ul className="space-y-1 text-xs text-amber-900">
+                                        {ai.do_less.map((item, idx) => (
+                                          <li key={idx} className="flex items-start gap-1.5 leading-snug">
+                                            <span className="text-amber-600 font-bold">•</span>
+                                            <span>{item}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="mt-2 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-900 font-medium">
+                                  <CheckCircle2 className="h-4 w-4 text-emerald-600 flex-shrink-0" />
+                                  <span>Everything is Good! No adjustment suggestions needed — work allocation is balanced and on-track.</span>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
+                              <span>Click "Refresh AI Advice" to evaluate today's time distribution and get focus recommendations.</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Button onClick={() => handlePunchOut(false)} disabled={punching} className={canPunchOut ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-600 hover:bg-slate-700'} data-testid="punch-out-btn">
+                  <LogOut className="h-4 w-4 mr-1.5" /> Punch Out
+                </Button>
+              </div>
             </div>
+            {renderWeeklyBar()}
+            {renderShiftBanner()}
+          </Card>
+        );
+      })()}
+
+      {/* ────────────────── Completed ────────────────── */}
+      {status === 'completed' && (() => {
+        const totalMins = log.total_minutes || 0;
+        const totalSpan = activeShift.total_span_hours || activeShift.work_hours || 8;
+        const wasLate = log.is_late;
+        const otMins = log.overtime_minutes ?? data.overtime_minutes ?? 0;
+        const isOt = Boolean(log.is_overtime ?? data.is_overtime ?? (otMins > 0));
+        return (
+          <Card className="p-5 border-l-4 border-l-slate-400 bg-gradient-to-r from-slate-50 to-white" data-testid="punch-widget-completed">
+            <div className="flex items-start justify-between flex-wrap gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center flex-shrink-0">
+                  <CheckCircle2 className="h-6 w-6 text-emerald-600" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-slate-800">Today's attendance complete</p>
+                  <p className="text-xs text-slate-500">
+                    {fmtTime(log.punch_in_at)} — {fmtTime(log.punch_out_at)}
+                    {' · '}<strong>{fmtDuration(totalMins)}</strong> (Target: {totalSpan}h incl. lunch)
+                  </p>
+                  <div className="flex gap-2 mt-1.5 flex-wrap items-center">
+                    <Badge variant="outline" className="text-xs bg-white text-slate-700 font-medium">
+                      {activeShift.name || `${activeShift.start_time} — ${activeShift.end_time}`}
+                    </Badge>
+                    {wasLate && <Badge className="bg-amber-100 text-amber-800 text-xs">Late {log.late_by_minutes}m</Badge>}
+                    {log.short_hours && <Badge className="bg-rose-100 text-rose-800 text-xs">Short Hours (&lt;{totalSpan}h)</Badge>}
+                    {log.auto_punched_out && (
+                      <Badge className="bg-amber-100 text-amber-800 border border-amber-300 text-xs">
+                        Auto Punch-Out (11:00 PM)
+                      </Badge>
+                    )}
+                    {isOt && otMins > 0 && (
+                      <Badge className="bg-indigo-100 text-indigo-800 border border-indigo-300 text-xs">
+                        +{fmtDuration(otMins)} Overtime
+                      </Badge>
+                    )}
+                    {log.work_mode && <Badge variant="outline" className="text-xs uppercase">{log.work_mode}</Badge>}
+                    {(log.punch_in_location || log.punch_in_lat) && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <Badge variant="outline" className="text-xs bg-white text-slate-700 font-medium flex items-center gap-1 shadow-xs">
+                          <MapPin className="h-3 w-3 text-rose-500" />
+                          <span>{log.punch_in_location || `${Number(log.punch_in_lat).toFixed(4)}, ${Number(log.punch_in_lng).toFixed(4)}`}</span>
+                          {log.punch_in_accuracy ? <span className="text-[10px] text-slate-400 font-normal">(±{log.punch_in_accuracy}m)</span> : null}
+                        </Badge>
+                        {(log.punch_in_maps_url || (log.punch_in_lat && log.punch_in_lng)) && (
+                          <a
+                            href={log.punch_in_maps_url || `https://www.google.com/maps?q=${log.punch_in_lat},${log.punch_in_lng}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] text-blue-600 hover:text-blue-800 underline flex items-center gap-0.5"
+                            title="Open exact location in Google Maps"
+                          >
+                            <ExternalLink className="h-3 w-3" /> Maps
+                          </a>
+                        )}
+                        {log.punch_in_ip && log.punch_in_ip !== '—' && (
+                          <Badge variant="secondary" className="text-[10px] font-mono text-slate-500 bg-slate-100 flex items-center gap-1">
+                            <Globe className="h-2.5 w-2.5 text-slate-400" />
+                            IP: {log.punch_in_ip}
+                          </Badge>
+                        )}
+                        {punchInOfficeDistance && (
+                          <Badge
+                            variant="outline"
+                            className={`text-xs font-semibold px-2 py-0.5 flex items-center gap-1 shadow-xs ${
+                              punchInOfficeDistance.isAtOffice
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-300'
+                            }`}
+                            title={`Registered Office: ${officeInfo.name}\n${officeInfo.address}`}
+                          >
+                            <Building className="h-3 w-3 text-emerald-600" />
+                            <span>{punchInOfficeDistance.isAtOffice ? '🟢 At Office' : `📍 ${punchInOfficeDistance.label}`}</span>
+                          </Badge>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* ── COMPLETED ACTIVITY BREAKDOWN & AI EFFICIENCY ADVISOR ── */}
+            {(() => {
+              const actSummary = data.activity_summary || log.activity_summary || {};
+              const actFmt = actSummary.formatted || {};
+              const ai = aiData || data.ai_efficiency || log.ai_efficiency;
+
+              return (
+                <div className="mt-4 pt-3.5 border-t border-slate-200/80 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-slate-400 inline-block" />
+                        Completed Day Breakdown:
+                      </span>
+                      <Badge variant="outline" className="text-xs bg-slate-100 text-slate-700 font-mono">
+                        Productive: {actFmt.total_productive || '0m'} · Breaks: {actFmt.total_break || '0m'}
+                      </Badge>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowAuditModal(true)}
+                        className="h-7 text-[11px] bg-white hover:bg-slate-50 border-slate-300 text-slate-700 flex items-center gap-1 shadow-2xs"
+                        data-testid="view-completed-activity-audit-btn"
+                      >
+                        <History className="h-3 w-3 text-slate-600" />
+                        Activity Audit Log ({data.activity_timeline?.length || log.activity_timeline?.length || 0})
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowAiAdvisor(!showAiAdvisor)}
+                        className="h-7 text-[11px] bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800 font-medium flex items-center gap-1 shadow-2xs"
+                        data-testid="toggle-completed-ai-advisor-btn"
+                      >
+                        <Sparkles className="h-3 w-3 text-emerald-600" />
+                        {showAiAdvisor ? 'Hide AI Advice' : 'AI Advisor'}
+                        {ai?.score && (
+                          <span className="px-1.5 py-0.2 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
+                            {ai.score}
+                          </span>
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Time breakdown summary */}
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] bg-slate-50/80 p-2.5 rounded-lg border border-slate-200/70">
+                    <span className="font-semibold text-slate-600">Tracked Time:</span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                      💼 Desk: <strong>{actFmt.working || '0m'}</strong>
+                    </span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                      👥 Meeting: <strong>{actFmt.meeting || '0m'}</strong>
+                    </span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                      💬 Discussion: <strong>{actFmt.discussion || '0m'}</strong>
+                    </span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                      📞 Calls: <strong>{actFmt.client_call || '0m'}</strong>
+                    </span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                      ☕ Short Break: <strong>{actFmt.break || '0m'}</strong>
+                    </span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                      🍽️ Lunch: <strong>{actFmt.long_break || '0m'}</strong>
+                    </span>
+                  </div>
+
+                  {/* AI Advisor Banner */}
+                  {showAiAdvisor && (
+                    <div className={`p-4 rounded-xl border transition-all ${
+                      ai?.is_good
+                        ? 'bg-gradient-to-r from-emerald-50/70 via-white to-emerald-50/40 border-emerald-300'
+                        : 'bg-gradient-to-r from-amber-50/70 via-white to-amber-50/40 border-amber-300'
+                    }`} data-testid="ai-efficiency-advisor-completed-banner">
+                      <div className="flex items-start justify-between flex-wrap gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${ai?.is_good ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                            <Sparkles className="h-4 w-4" />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-slate-900">
+                                AI Workforce Efficiency Advisor
+                              </span>
+                              {ai?.performance_rate ? (
+                                <Badge className={`font-bold text-[10px] px-2 py-0.5 border ${
+                                  ai.performance_rate === 'good' ? 'bg-emerald-600 text-white border-emerald-700' :
+                                  ai.performance_rate === 'fair' ? 'bg-sky-600 text-white border-sky-700' :
+                                  ai.performance_rate === 'needs_improvement' ? 'bg-amber-600 text-white border-amber-700' :
+                                  'bg-rose-600 text-white border-rose-700'
+                                }`}>
+                                  {ai.performance_rate === 'good' ? `🌟 Performance Rate: Good (${ai.score}/100)` :
+                                   ai.performance_rate === 'fair' ? `⚖️ Performance Rate: Fair (${ai.score}/100)` :
+                                   ai.performance_rate === 'needs_improvement' ? `⚠️ Performance Rate: Needs Improvement (${ai.score}/100)` :
+                                   `🚨 Performance Rate: Poor (${ai.score}/100)`}
+                                </Badge>
+                              ) : ai?.score ? (
+                                <Badge className={ai.is_good ? 'bg-emerald-600 text-white font-bold text-[10px]' : 'bg-amber-600 text-white font-bold text-[10px]'}>
+                                  {ai.is_good ? `🌟 Performance Rate: Good (${ai.score}/100)` : `⚠️ Performance Rate: Needs Adjustment (${ai.score}/100)`}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <p className="text-[11px] text-slate-600 font-medium mt-0.5">
+                              {ai?.headline || 'Day efficiency analysis based on recorded activity breakdown'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={handleGenerateAiAdvice}
+                          disabled={generatingAi}
+                          className="h-7 text-[11px] bg-white border-slate-300 text-slate-700 hover:bg-slate-50 shadow-2xs"
+                        >
+                          <Sparkles className={`h-3 w-3 mr-1 ${generatingAi ? 'animate-spin text-emerald-600' : 'text-emerald-600'}`} />
+                          {generatingAi ? 'Analyzing...' : 'Refresh AI Advice'}
+                        </Button>
+                      </div>
+
+                      {ai && (
+                        <div className="mt-3 pt-3 border-t border-slate-200/60 space-y-2.5">
+                          <p className="text-xs text-slate-700 leading-relaxed">
+                            {ai.summary}
+                          </p>
+
+                          {/* Time Stats Distribution Bar */}
+                          <div className="p-2.5 bg-white/80 rounded-lg border border-slate-200/80 space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-slate-600">
+                              <span className="font-semibold flex items-center gap-1">
+                                <Clock className="h-3 w-3 text-slate-500" /> Time Distribution Stats:
+                              </span>
+                              <span className="font-mono text-slate-500">
+                                Productive: <strong>{actFmt.total_productive || '0m'}</strong> · Total: <strong>{actFmt.total_active || '0m'}</strong>
+                              </span>
+                            </div>
+
+                            {ai.time_stats ? (
+                              <div className="space-y-1">
+                                <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex shadow-inner">
+                                  {ai.time_stats.working_percentage > 0 && (
+                                    <div style={{ width: `${ai.time_stats.working_percentage}%` }} className="bg-emerald-500 h-full transition-all" title={`Desk Work: ${ai.time_stats.working_percentage}% (${ai.time_stats.working_formatted})`} />
+                                  )}
+                                  {ai.time_stats.meeting_percentage > 0 && (
+                                    <div style={{ width: `${ai.time_stats.meeting_percentage}%` }} className="bg-blue-500 h-full transition-all" title={`In Meeting: ${ai.time_stats.meeting_percentage}% (${ai.time_stats.meeting_formatted})`} />
+                                  )}
+                                  {ai.time_stats.discussion_percentage > 0 && (
+                                    <div style={{ width: `${ai.time_stats.discussion_percentage}%` }} className="bg-indigo-500 h-full transition-all" title={`Discussion: ${ai.time_stats.discussion_percentage}% (${ai.time_stats.discussion_formatted})`} />
+                                  )}
+                                  {ai.time_stats.break_percentage > 0 && (
+                                    <div style={{ width: `${ai.time_stats.break_percentage}%` }} className="bg-amber-400 h-full transition-all" title={`Breaks: ${ai.time_stats.break_percentage}% (${ai.time_stats.break_formatted})`} />
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 flex-wrap text-[10px] text-slate-600 font-mono">
+                                  <span className="flex items-center gap-1">
+                                    <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> Desk: <strong>{ai.time_stats.working_percentage}%</strong> ({ai.time_stats.working_formatted})
+                                  </span>
+                                  <span className="flex items-center gap-1">
+                                    <span className="w-2 h-2 rounded-full bg-blue-500 inline-block" /> Meeting: <strong>{ai.time_stats.meeting_percentage}%</strong> ({ai.time_stats.meeting_formatted})
+                                  </span>
+                                  <span className="flex items-center gap-1">
+                                    <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block" /> Discussion: <strong>{ai.time_stats.discussion_percentage}%</strong> ({ai.time_stats.discussion_formatted})
+                                  </span>
+                                  <span className="flex items-center gap-1">
+                                    <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> Breaks: <strong>{ai.time_stats.break_percentage}%</strong> ({ai.time_stats.break_formatted})
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2 flex-wrap text-[10px] text-slate-600 font-mono">
+                                <span>Desk: <strong>{actFmt.working || '0m'}</strong></span>
+                                <span>· Meeting: <strong>{actFmt.meeting || '0m'}</strong></span>
+                                <span>· Discussion: <strong>{actFmt.discussion || '0m'}</strong></span>
+                                <span>· Breaks: <strong>{actFmt.total_break || '0m'}</strong></span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Suggestions Grid: Only shown if suggestions are needed! */}
+                          {ai.show_suggestions && (ai.focus_more?.length > 0 || ai.do_less?.length > 0) ? (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 mt-2">
+                              {/* Focus More */}
+                              {ai.focus_more?.length > 0 && (
+                                <div className="bg-emerald-50/60 p-2.5 rounded-lg border border-emerald-200">
+                                  <p className="text-[11px] font-bold text-emerald-950 uppercase tracking-wide flex items-center gap-1 mb-1.5">
+                                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> What To Focus More On:
+                                  </p>
+                                  <ul className="space-y-1 text-xs text-emerald-900">
+                                    {ai.focus_more.map((item, idx) => (
+                                      <li key={idx} className="flex items-start gap-1.5 leading-snug">
+                                        <span className="text-emerald-600 font-bold">•</span>
+                                        <span>{item}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+
+                              {/* Do Less */}
+                              {ai.do_less?.length > 0 && (
+                                <div className="bg-amber-50/60 p-2.5 rounded-lg border border-amber-200">
+                                  <p className="text-[11px] font-bold text-amber-950 uppercase tracking-wide flex items-center gap-1 mb-1.5">
+                                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> What To Do Less Of:
+                                  </p>
+                                  <ul className="space-y-1 text-xs text-amber-900">
+                                    {ai.do_less.map((item, idx) => (
+                                      <li key={idx} className="flex items-start gap-1.5 leading-snug">
+                                        <span className="text-amber-600 font-bold">•</span>
+                                        <span>{item}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="mt-2 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-900 font-medium">
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600 flex-shrink-0" />
+                              <span>Everything is Good! No adjustment suggestions needed — completed day was balanced and efficient.</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            {renderWeeklyBar()}
+            {renderShiftBanner()}
+          </Card>
+        );
+      })()}
+
+      {/* ────────────────── Next Week Shift Modal ────────────────── */}
+      {showShiftModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={dismissShiftModal}>
+          <Card className="max-w-lg w-full p-6 bg-white space-y-4 shadow-xl" onClick={(e) => e.stopPropagation()} data-testid="shift-selector-modal">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <Calendar className="h-5 w-5 text-emerald-600" /> Select Next Week&apos;s Shift
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  {data?.next_week_range?.start && (
+                    <span>For week <strong>{data.next_week_range.start}</strong> to <strong>{data.next_week_range.end}</strong> · </span>
+                  )}
+                  Required: <strong>8 hours per day</strong> (48 hours/week, 1 hour lunch break included). Late mark grace is <strong>15 minutes</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-1 max-h-[380px] overflow-y-auto pr-1">
+              {availableShifts.map((s) => {
+                const isSelected = selectedShiftId === s.id;
+                const graceCutoff = s.grace_cutoff_time || `${s.start_time} + ${s.late_threshold_minutes || 15}m`;
+                const spanHrs = s.total_span_hours || s.work_hours || 8.0;
+                const lunchHrs = s.lunch_break_hours || 1.0;
+                return (
+                  <label
+                    key={s.id}
+                    className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-all ${
+                      isSelected
+                        ? 'border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500'
+                        : 'border-slate-200 hover:bg-slate-50'
+                    }`}
+                    onClick={() => setSelectedShiftId(s.id)}
+                    data-testid={`shift-option-${s.id}`}
+                  >
+                    <div className={`w-5 h-5 rounded-full border flex items-center justify-center mt-0.5 ${
+                      isSelected ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300'
+                    }`}>
+                      {isSelected && <Check className="h-3 w-3 stroke-[3]" />}
+                    </div>
+                    <div className="flex-1">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <p className="font-semibold text-sm text-slate-900">{s.name}</p>
+                        <Badge className={`${isSelected ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-800'} hover:bg-emerald-100 text-xs font-mono`}>
+                          {s.start_time} — {s.end_time}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1">
+                        • <strong>{spanHrs} hours total span ({lunchHrs}h lunch break included)</strong>
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        • <strong>{s.late_threshold_minutes || 15} min grace:</strong> late mark applies after <strong>{graceCutoff}</strong>
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
+
+              <div className="bg-amber-50 border border-amber-200 rounded p-2.5 text-xs text-amber-900 flex items-start gap-2">
+                <Info className="h-4 w-4 text-amber-700 mt-0.5 flex-shrink-0" />
+                <div>
+                  <p className="font-semibold text-amber-950">Late Mark Policy</p>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    <strong>3 times a month is OK</strong>. Beyond 3 late mark arrivals, each arrival is adjusted as <strong>half day (0.5) of Casual Leave</strong>. Only if no leave balance is available is the time treated as <strong>unpaid absence (LWP)</strong>.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 uppercase">Optional Note for Manager</label>
+                <input
+                  type="text"
+                  value={shiftNotes}
+                  onChange={(e) => setShiftNotes(e.target.value)}
+                  placeholder="e.g., Client sync or commute timing preference"
+                  className="w-full mt-1 px-3 py-2 border rounded text-xs text-slate-800"
+                />
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded p-2.5 text-xs text-slate-600 flex items-start gap-2">
+                <Send className="h-4 w-4 text-emerald-600 mt-0.5 flex-shrink-0" />
+                <div>
+                  <p className="font-semibold text-slate-800">Automatic Reporting Manager Update</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Your reporting manager and HR admin will be notified automatically with your selection. Weekly off days (Sundays and authorized Saturdays) are monthly paid leaves (no salary cut).
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button variant="outline" size="sm" onClick={dismissShiftModal}>
+                Cancel
+              </Button>
+              <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={handleSaveShift} disabled={savingShift}>
+                {savingShift ? 'Saving...' : 'Confirm Next Week Shift'}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* ── ACTIVITY SWITCH WITH OPTIONAL NOTE DIALOG ── */}
+      {showNoteModal && pendingActivity && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-100">
+          <Card className="w-full max-w-md p-5 bg-white shadow-xl rounded-xl space-y-4 border-slate-200">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+                  🔄
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Switch Activity: {pendingActivity.replace('_', ' ').toUpperCase()}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Time for this activity will be tracked and audit logged.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  setShowNoteModal(false);
+                  setPendingActivity(null);
+                  setActivityNoteInput('');
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                ✕
+              </button>
+            </div>
+
             <div>
-              <p className="text-sm font-semibold text-slate-800">Today's attendance complete</p>
-              <p className="text-xs text-slate-500">
-                {fmtTime(log.punch_in_at)} — {fmtTime(log.punch_out_at)}
-                {' · '}<strong>{fmtDuration(totalMins)}</strong>
+              <label className="text-xs font-semibold text-slate-700">
+                Optional Note / Meeting Subject / Task
+              </label>
+              <input
+                type="text"
+                value={activityNoteInput}
+                onChange={(e) => setActivityNoteInput(e.target.value)}
+                placeholder="e.g., Client Consultation - 189 Visa, or Sprint Standup"
+                className="w-full mt-1.5 px-3 py-2 border rounded-lg text-xs text-slate-800 outline-none focus:border-emerald-500"
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    handleSwitchActivity(pendingActivity, activityNoteInput.trim() || null);
+                  }
+                }}
+              />
+              <p className="text-[10px] text-slate-400 mt-1">
+                Press Enter or click "Switch Activity" below.
               </p>
-              <div className="flex gap-2 mt-1 flex-wrap">
-                {wasLate && <Badge className="bg-amber-100 text-amber-800 text-xs">Late {log.late_by_minutes}m</Badge>}
-                {log.short_hours && <Badge className="bg-rose-100 text-rose-800 text-xs">Short Hours</Badge>}
-                {log.work_mode && <Badge variant="outline" className="text-xs uppercase">{log.work_mode}</Badge>}
-              </div>
             </div>
-          </div>
-        </div>
-      </Card>
-    );
-  }
 
-  return null;
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setShowNoteModal(false);
+                  setPendingActivity(null);
+                  setActivityNoteInput('');
+                }}
+                className="text-xs"
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                className="bg-emerald-600 hover:bg-emerald-700 text-xs text-white"
+                onClick={() => handleSwitchActivity(pendingActivity, activityNoteInput.trim() || null)}
+                disabled={changingActivity}
+              >
+                {changingActivity ? 'Switching...' : 'Switch Activity'}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* ── ACTIVITY AUDIT & AI ADVISOR MODAL ── */}
+      {showAuditModal && (
+        <ActivityAuditModal
+          isOpen={showAuditModal}
+          onClose={() => setShowAuditModal(false)}
+          userId={data?.log?.user_id}
+          userName={data?.log?.user_name}
+          employeeId={null}
+          department={null}
+          initialDate={data?.today}
+        />
+      )}
+    </>
+  );
 }

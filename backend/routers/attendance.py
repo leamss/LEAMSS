@@ -21,15 +21,33 @@ from pydantic import BaseModel, Field
 from core.auth import get_current_user
 from core.rbac.dependencies import require_any_permission
 from core.database import (
-    attendance_logs_col, users_col, notifications_col, holidays_col,
+    attendance_logs_col, attendance_activity_logs_col, users_col, notifications_col, holidays_col,
     attendance_regularizations_col, lwp_records_col,
-    late_marks_tracker_col, leave_requests_col,
+    late_marks_tracker_col, leave_requests_col, employee_shift_preferences_col,
+    leave_balances_col, leave_balance_history_col,
+    overtime_requests_col, wfh_requests_col, wfh_acknowledgements_col, flexi_time_requests_col,
+)
+from core.attendance_activity_service import (
+    ACTIVITIES, get_activity_meta, compute_activity_summary,
+    generate_ai_efficiency_advisor, fmt_mins_to_str,
+    generate_rule_based_ai_insights,
+    generate_company_business_ai_report,
+    generate_department_ai_report,
+    generate_department_comparison,
 )
 from core.attendance_logic import (
-    now_ist, today_ist_str,
+    now_ist, today_ist_str, IST_TIMEZONE,
     get_settings, compute_late_status, compute_expected_clock_out,
+    compute_daily_overtime, compute_weekly_hours_summary, format_duration_minutes,
+    compute_net_working_minutes, evaluate_punctuality, evaluate_approved_overtime_for_date,
+    auto_punch_out_unclosed_shifts, flag_missed_checkouts, get_wfh_monthly_usage, is_user_eligible_for_regular_wfh,
     record_late_mark, get_late_marks_count, is_working_day,
     has_approved_leave_on, mark_lwp_for_date, parse_date,
+    AVAILABLE_SHIFTS, SHIFTS_BY_ID, DEFAULT_SHIFT,
+    get_week_monday, get_week_range, get_next_week_range,
+    get_employee_active_shift, is_weekly_off, is_department_saturday_off,
+    get_all_shifts_master, get_shifts_for_department, get_shift_by_id, compute_grace_cutoff,
+    calculate_distance_meters, compute_office_distance_info, DEFAULT_OFFICE_SETTINGS,
 )
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
@@ -39,13 +57,22 @@ class PunchInRequest(BaseModel):
     work_mode: str = Field(default="office")  # office | wfh | field
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    accuracy: Optional[float] = None
     location_label: Optional[str] = None
     notes: Optional[str] = None
+    ip_address: Optional[str] = None
+    maps_url: Optional[str] = None
 
 
 class PunchOutRequest(BaseModel):
     notes: Optional[str] = None
     confirm_short_hours: bool = False
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy: Optional[float] = None
+    location_label: Optional[str] = None
+    ip_address: Optional[str] = None
+    maps_url: Optional[str] = None
 
 
 class RegularizeRequest(BaseModel):
@@ -61,12 +88,29 @@ class RegularizationDecide(BaseModel):
     note: Optional[str] = None
 
 
+class ShiftSelectPayload(BaseModel):
+    shift_id: str
+    target_week: str = "next"  # "next" or "current"
+    notes: Optional[str] = None
+
+
+class ActivityChangeRequest(BaseModel):
+    activity: str = Field(default="working")  # working | meeting | break | long_break | discussion | client_call | training | other
+    notes: Optional[str] = None
+    ip_address: Optional[str] = None
+    custom_label: Optional[str] = None
+
+
+class AIEfficiencyRequest(BaseModel):
+    user_id: Optional[str] = None
+    date: Optional[str] = None
+
+
 def _strip_log(log: dict) -> dict:
     return {
         k: v for k, v in log.items()
         if k not in ("_id", "created_at", "updated_at",
-                     "punch_in_user_agent", "punch_out_user_agent",
-                     "punch_in_ip", "punch_out_ip")
+                     "punch_in_user_agent", "punch_out_user_agent")
     }
 
 
@@ -96,8 +140,60 @@ async def punch_in(
             }
         raise HTTPException(status_code=400, detail="You've already completed today's attendance")
 
-    is_late, late_min = compute_late_status(now_local, settings)
-    expected_out = compute_expected_clock_out(now_local, settings)
+    await auto_punch_out_unclosed_shifts(user_id=user_id)
+    await flag_missed_checkouts(user_id=user_id)
+    active_shift = await get_employee_active_shift(user_id, now_local.date())
+    late_state = await get_late_marks_count(user_id, today_str[:7])
+    punc = evaluate_punctuality(
+        now_local,
+        settings,
+        active_shift.get("start_time"),
+        active_shift.get("late_threshold_minutes", 15),
+        grace_used_this_month=late_state.get("grace_used", 0),
+    )
+    is_late = punc["is_late"]
+    late_min = punc["late_by_minutes"]
+    exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+    meal_mins = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
+    daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+    expected_out = now_local + timedelta(minutes=int(round(daily_hrs * 60)) + meal_mins)
+
+    wfh_req = None
+    if payload.work_mode == "wfh":
+        wfh_req = await wfh_requests_col.find_one(
+            {
+                "user_id": user_id,
+                "status": "approved",
+                "from_date": {"$lte": today_str},
+                "to_date": {"$gte": today_str},
+            },
+            {"_id": 0},
+        )
+
+    loc_label = payload.location_label
+    if not loc_label and payload.latitude is not None and payload.longitude is not None:
+        loc_label = f"{payload.latitude:.4f}, {payload.longitude:.4f}"
+
+    in_ip = (
+        payload.ip_address
+        or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or request.headers.get("x-real-ip")
+        or (request.client.host if request.client else None)
+    )
+    maps_url = payload.maps_url
+    if not maps_url and payload.latitude is not None and payload.longitude is not None:
+        maps_url = f"https://www.google.com/maps?q={payload.latitude},{payload.longitude}"
+
+    # Calculate distance to LEAMSS Office
+    off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+    off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+    off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+    off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+    off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
+    off_info = compute_office_distance_info(payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name)
+
+    if off_info.get("is_at_office"):
+        loc_label = f"Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
 
     log_id = str(uuid.uuid4())
     log = {
@@ -108,34 +204,96 @@ async def punch_in(
         "date": today_str,
         "year_month": today_str[:7],
         "punch_in_at": now_local.isoformat(),
-        "punch_in_ip": request.client.host if request.client else None,
+        "punch_in_ip": in_ip,
         "punch_in_user_agent": request.headers.get("user-agent", "")[:300],
         "punch_in_lat": payload.latitude,
         "punch_in_lng": payload.longitude,
-        "punch_in_location": payload.location_label,
+        "punch_in_accuracy": payload.accuracy,
+        "punch_in_location": loc_label,
+        "punch_in_maps_url": maps_url,
+        "punch_in_distance_meters": off_info["distance_meters"],
+        "punch_in_distance_label": off_info["distance_label"],
+        "punch_in_is_at_office": off_info["is_at_office"],
+        "office_name": off_name,
+        "office_address": off_addr,
+        "office_lat": off_lat,
+        "office_lng": off_lng,
+        "office_radius_meters": off_radius,
         "work_mode": payload.work_mode,
+        "wfh_approved": bool(wfh_req) if payload.work_mode == "wfh" else False,
+        "wfh_request_id": wfh_req.get("id") if wfh_req else None,
+        "wfh_type": wfh_req.get("wfh_type") if wfh_req else None,
         "notes_in": payload.notes,
+        "shift_id": active_shift.get("id"),
+        "shift_name": active_shift.get("name"),
+        "shift_start": active_shift.get("start_time"),
+        "shift_end": active_shift.get("end_time"),
+        "is_flexi_time": bool(active_shift.get("is_flexi_time")),
         "is_late": is_late,
+        "within_grace": punc["within_grace"],
+        "grace_exhausted": punc["grace_exhausted"],
+        "raw_delay_minutes": punc["raw_delay_minutes"],
         "late_by_minutes": late_min,
-        "expected_clock_out_at": expected_out.isoformat() if is_late else None,
+        "expected_clock_out_at": expected_out.isoformat(),
         "punch_out_at": None,
         "total_minutes": None,
         "status": "in_progress",
-        "is_holiday": not (await is_working_day(parse_date(today_str), settings)),
+        "mfa_verified": False,
+        "mfa_verified_at": None,
+        "current_activity": "working",
+        "current_activity_started_at": now_local.isoformat(),
+        "current_activity_notes": payload.notes or "Started day (Punch In)",
+        "activity_timeline": [],
+        "activity_summary": compute_activity_summary([], "working", now_local.isoformat(), now_local),
+        "ai_efficiency": None,
+        "is_holiday": not (await is_working_day(parse_date(today_str), settings, current_user.get("department"))),
         "created_at": datetime.now(timezone.utc),
     }
     await attendance_logs_col.insert_one(log)
+    await users_col.update_one(
+        {"id": user_id},
+        {"$set": {"totp_verified_session": False}},
+    )
+
+    # Record initial punch-in activity audit log
+    try:
+        await attendance_activity_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": user_id,
+            "user_name": current_user.get("name"),
+            "employee_id": current_user.get("employee_id"),
+            "department": current_user.get("department"),
+            "date": today_str,
+            "timestamp": now_local.isoformat(),
+            "readable_time": now_local.strftime("%I:%M %p"),
+            "previous_activity": None,
+            "previous_duration_minutes": 0,
+            "new_activity": "working",
+            "new_activity_label": "Desk Work / General",
+            "action": "punch_in",
+            "notes": payload.notes or "Punched in for work",
+            "ip_address": in_ip,
+            "source": "portal_web",
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception as e:
+        logger.warning(f"Error logging initial activity audit: {e}")
 
     late_result = None
     if is_late:
-        late_result = await record_late_mark(user_id, today_str, late_min)
+        late_result = await record_late_mark(user_id, today_str, late_min, uses_grace_only=False)
+    elif punc["uses_grace_instance"]:
+        late_result = await record_late_mark(user_id, today_str, 0, uses_grace_only=True)
 
     return {
         "message": "Punched in successfully",
         "log": _strip_log(log),
+        "shift": active_shift,
         "is_late": is_late,
+        "within_grace": punc["within_grace"],
+        "raw_delay_minutes": punc["raw_delay_minutes"],
         "late_by_minutes": late_min,
-        "expected_clock_out_at": expected_out.isoformat() if is_late else None,
+        "expected_clock_out_at": expected_out.isoformat(),
         "late_marks_this_month": late_result,
     }
 
@@ -163,43 +321,323 @@ async def punch_out(
         raise HTTPException(status_code=400, detail="Already punched out")
 
     punch_in_at = datetime.fromisoformat(log["punch_in_at"])
-    total_minutes = int((now_local - punch_in_at).total_seconds() // 60)
-    min_required = int(float(settings.get("min_work_hours", 9)) * 60)
-    short_hours = total_minutes < min_required
+    if punch_in_at.tzinfo is None:
+        punch_in_at = punch_in_at.replace(tzinfo=IST_TIMEZONE)
+    gross_minutes = max(0, int((now_local - punch_in_at).total_seconds() // 60))
+    exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+    configured_meal = int(settings.get("meal_break_minutes", 60) or 60)
+    net_info = compute_net_working_minutes(
+        gross_minutes,
+        meal_break_minutes=configured_meal,
+        exclude_meal_break=exclude_meal,
+    )
+    total_minutes = net_info["net_minutes"]
+    meal_break_minutes = net_info["meal_break_minutes"]
+
+    active_shift = await get_employee_active_shift(user_id, now_local.date())
+    min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+    weekly_target = float(settings.get("weekly_work_hours") or 48.0)
+    ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
+    ot_enabled = settings.get("overtime_enabled", True) is not False
+    ot_info = compute_daily_overtime(
+        total_minutes,
+        daily_target_hours=min_span,
+        grace_minutes=ot_grace,
+        overtime_enabled=ot_enabled,
+    )
+    ot_approval = await evaluate_approved_overtime_for_date(
+        current_user,
+        today_str,
+        ot_info["overtime_minutes"],
+        settings=settings,
+    )
+    min_required = ot_info["daily_target_minutes"]
+    short_hours = ot_info["short_hours"]
 
     if short_hours and not payload.confirm_short_hours:
-        shortfall = min_required - total_minutes
+        shortfall = ot_info["shortfall_minutes"]
         return {
             "requires_confirmation": True,
             "short_hours": True,
             "shortfall_minutes": shortfall,
             "total_minutes": total_minutes,
+            "gross_minutes": gross_minutes,
+            "meal_break_minutes": meal_break_minutes,
             "min_required_minutes": min_required,
-            "message": f"⚠️ You'll be short by {shortfall} minutes ({shortfall // 60}h {shortfall % 60}m). Manager approval may be required.",
+            "message": f"⚠️ You'll be short by {shortfall} minutes ({shortfall // 60}h {shortfall % 60}m) after 1h meal break exclusion. Manager approval may be required.",
         }
 
     status = "short_hours" if short_hours else "complete"
 
+    out_loc_label = payload.location_label
+    if not out_loc_label and payload.latitude is not None and payload.longitude is not None:
+        out_loc_label = f"{payload.latitude:.4f}, {payload.longitude:.4f}"
+
+    out_ip = (
+        payload.ip_address
+        or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or request.headers.get("x-real-ip")
+        or (request.client.host if request.client else None)
+    )
+    out_maps_url = payload.maps_url
+    if not out_maps_url and payload.latitude is not None and payload.longitude is not None:
+        out_maps_url = f"https://www.google.com/maps?q={payload.latitude},{payload.longitude}"
+
+    update_fields = {
+        "punch_out_at": now_local.isoformat(),
+        "punch_out_ip": out_ip,
+        "punch_out_user_agent": request.headers.get("user-agent", "")[:300],
+        "notes_out": payload.notes,
+        "gross_minutes": gross_minutes,
+        "meal_break_minutes": meal_break_minutes,
+        "total_minutes": total_minutes,
+        "daily_target_minutes": min_required,
+        "short_hours": short_hours,
+        "overtime_minutes": ot_info["overtime_minutes"],
+        "overtime_hours": ot_info["overtime_hours"],
+        "overtime_str": ot_info["overtime_str"],
+        "is_overtime": ot_info["is_overtime"],
+        "has_approved_overtime": ot_approval["has_prior_approval"],
+        "approved_overtime_request_id": ot_approval["approved_request_id"],
+        "approved_overtime_minutes": ot_approval["approved_overtime_minutes"],
+        "payable_overtime_minutes": ot_approval["payable_overtime_minutes"],
+        "payable_overtime_hours": ot_approval["payable_overtime_hours"],
+        "unapproved_overtime_minutes": ot_approval["unapproved_overtime_minutes"],
+        "overtime_compensation_type": ot_approval["compensation_type"],
+        "overtime_amount_inr": ot_approval["overtime_amount_inr"],
+        "status": status,
+        "mfa_verified": False,
+        "updated_at": datetime.now(timezone.utc),
+    }
+    if payload.latitude is not None:
+        update_fields["punch_out_lat"] = payload.latitude
+    if payload.longitude is not None:
+        update_fields["punch_out_lng"] = payload.longitude
+    if payload.accuracy is not None:
+        update_fields["punch_out_accuracy"] = payload.accuracy
+    if out_loc_label:
+        update_fields["punch_out_location"] = out_loc_label
+    if out_maps_url:
+        update_fields["punch_out_maps_url"] = out_maps_url
+
+    if payload.latitude is not None and payload.longitude is not None:
+        off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+        off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+        off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+        off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+        out_info = compute_office_distance_info(payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name)
+        if out_info["distance_meters"] is not None:
+            update_fields["punch_out_distance_meters"] = out_info["distance_meters"]
+            update_fields["punch_out_distance_label"] = out_info["distance_label"]
+            update_fields["punch_out_is_at_office"] = out_info["is_at_office"]
+            if out_info.get("is_at_office"):
+                update_fields["punch_out_location"] = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
+
+    # Close active activity interval on punch-out
+    curr_act = log.get("current_activity", "working")
+    curr_started = log.get("current_activity_started_at") or log.get("punch_in_at")
+    timeline = list(log.get("activity_timeline") or [])
+    last_duration_mins = 0
+
+    if curr_act and curr_act != "punched_out" and curr_started:
+        try:
+            started_dt = datetime.fromisoformat(curr_started)
+            if started_dt.tzinfo is None:
+                started_dt = started_dt.replace(tzinfo=IST_TIMEZONE)
+            last_duration_mins = max(0, int((now_local - started_dt).total_seconds() // 60))
+            timeline.append({
+                "activity": curr_act,
+                "label": get_activity_meta(curr_act).get("label", curr_act),
+                "started_at": curr_started,
+                "ended_at": now_local.isoformat(),
+                "duration_minutes": last_duration_mins,
+                "notes": log.get("current_activity_notes") or "Completed until punch out",
+                "ip_address": out_ip,
+            })
+        except Exception as e:
+            logger.warning(f"Error closing activity interval on punch out: {e}")
+
+    summary = compute_activity_summary(timeline, "punched_out", None, now_local)
+    update_fields["current_activity"] = "punched_out"
+    update_fields["current_activity_started_at"] = None
+    update_fields["activity_timeline"] = timeline
+    update_fields["activity_summary"] = summary
+
+    # Generate final AI efficiency insights for the completed day
+    final_insights = None
+    try:
+        final_insights = generate_rule_based_ai_insights(
+            user_name=current_user.get("name", "Employee"),
+            department=current_user.get("department", "General"),
+            summary=summary,
+            is_late=log.get("is_late", False),
+            late_by_min=log.get("late_by_minutes", 0),
+            switches_count=len(timeline),
+        )
+        update_fields["ai_efficiency"] = final_insights
+    except Exception as e:
+        logger.warning(f"Error computing final AI efficiency at punch out: {e}")
+
     await attendance_logs_col.update_one(
         {"id": log["id"]},
-        {"$set": {
-            "punch_out_at": now_local.isoformat(),
-            "punch_out_ip": request.client.host if request.client else None,
-            "punch_out_user_agent": request.headers.get("user-agent", "")[:300],
-            "notes_out": payload.notes,
-            "total_minutes": total_minutes,
-            "short_hours": short_hours,
-            "status": status,
-            "updated_at": datetime.now(timezone.utc),
-        }}
+        {"$set": update_fields}
+    )
+    await users_col.update_one(
+        {"id": user_id},
+        {"$set": {"totp_verified_session": False}},
+    )
+
+    # Record punch-out activity audit log
+    try:
+        await attendance_activity_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": user_id,
+            "user_name": current_user.get("name"),
+            "employee_id": current_user.get("employee_id"),
+            "department": current_user.get("department"),
+            "designation": current_user.get("designation") or current_user.get("role"),
+            "date": today_str,
+            "timestamp": now_local.isoformat(),
+            "readable_time": now_local.strftime("%I:%M %p"),
+            "readable_date_time": now_local.strftime("%d %b %Y, %I:%M %p"),
+            "previous_activity": curr_act,
+            "previous_duration_minutes": last_duration_mins,
+            "previous_duration_str": fmt_mins_to_str(last_duration_mins),
+            "new_activity": "punched_out",
+            "new_activity_label": "Punched Out",
+            "action": "punch_out",
+            "notes": payload.notes or (
+                f"Punched out with {ot_info['overtime_str']} overtime" if ot_info["is_overtime"] else "Punched out for the day"
+            ),
+            "ip_address": out_ip,
+            "source": "portal_web",
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception as e:
+        logger.warning(f"Error logging punch out activity audit: {e}")
+
+    weekly_summary = await compute_weekly_hours_summary(
+        user_id=user_id,
+        target_date=now_local.date(),
+        daily_target_hours=min_span,
+        weekly_target_hours=weekly_target,
+        overtime_grace_minutes=ot_grace,
+        overtime_enabled=ot_enabled,
     )
 
     return {
         "message": "Punched out successfully",
         "total_minutes": total_minutes,
+        "gross_minutes": gross_minutes,
+        "meal_break_minutes": meal_break_minutes,
         "total_hours_str": f"{total_minutes // 60}h {total_minutes % 60}m",
         "short_hours": short_hours,
+        "overtime_minutes": ot_info["overtime_minutes"],
+        "overtime_hours": ot_info["overtime_hours"],
+        "overtime_str": ot_info["overtime_str"],
+        "is_overtime": ot_info["is_overtime"],
+        "has_approved_overtime": ot_approval["has_prior_approval"],
+        "payable_overtime_minutes": ot_approval["payable_overtime_minutes"],
+        "unapproved_overtime_minutes": ot_approval["unapproved_overtime_minutes"],
+        "overtime_amount_inr": ot_approval["overtime_amount_inr"],
+        "overtime_compensation_type": ot_approval["compensation_type"],
+        "weekly_summary": weekly_summary,
         "status": status,
+        "activity_summary": summary,
+        "ai_efficiency": final_insights,
+    }
+
+
+# ──────────────────────────────────────────────────────────────
+# Reset Today's Attendance (for testing or reset day option)
+# ──────────────────────────────────────────────────────────────
+@router.post("/reset-today")
+async def reset_today(
+    target_date: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Resets today's attendance log for the current user and reverts any late mark/deduction for today."""
+    user_id = current_user["id"]
+    date_to_reset = target_date or today_ist_str()
+
+    # 1. Delete attendance log for the target date and clear shift MFA verification
+    del_res = await attendance_logs_col.delete_many({
+        "user_id": user_id,
+        "date": date_to_reset,
+    })
+    await users_col.update_one(
+        {"id": user_id},
+        {"$set": {"totp_verified_session": False}},
+    )
+
+    # 2. Delete any LWP records for this date
+    await lwp_records_col.delete_many({
+        "user_id": user_id,
+        "date": date_to_reset,
+    })
+
+    # 3. Delete activity audit logs for this date
+    await attendance_activity_logs_col.delete_many({
+        "user_id": user_id,
+        "date": date_to_reset,
+    })
+
+    # 3. Revert late mark if recorded for this date
+    ym = date_to_reset[:7]
+    year = int(date_to_reset[:4])
+    tracker = await late_marks_tracker_col.find_one(
+        {"user_id": user_id, "year_month": ym}
+    )
+    if tracker and date_to_reset in tracker.get("grace_dates", []):
+        g_was = tracker.get("grace_used_count", 1)
+        await late_marks_tracker_col.update_one(
+            {"user_id": user_id, "year_month": ym},
+            {
+                "$pull": {"grace_dates": date_to_reset},
+                "$set": {"grace_used_count": max(0, g_was - 1)},
+            },
+        )
+    if tracker and date_to_reset in tracker.get("late_dates", []):
+        count_was = tracker.get("late_marks_count", 1)
+        every_n = max(1, int((await get_settings()).get("late_deduction_every_n_arrivals", 3)))
+        milestones = list(tracker.get("deducted_milestones") or [])
+        if count_was in milestones:
+            det_req_id = f"late-deduct-{user_id}-{ym}-m{count_was}"
+            hist_doc = await leave_balance_history_col.find_one({"request_id": det_req_id})
+            if hist_doc:
+                bal = await leave_balances_col.find_one({
+                    "user_id": user_id,
+                    "leave_type_key": {"$in": ["casual_leave", "cl"]},
+                    "year": year,
+                })
+                if bal:
+                    await leave_balances_col.update_one(
+                        {"id": bal["id"]},
+                        {
+                            "$inc": {"available": 0.5, "used": -0.5},
+                            "$set": {"updated_at": datetime.now(timezone.utc)},
+                        }
+                    )
+                await leave_balance_history_col.delete_many({"request_id": det_req_id})
+            await lwp_records_col.delete_many({"deduction_ref": det_req_id})
+            await late_marks_tracker_col.update_one(
+                {"user_id": user_id, "year_month": ym},
+                {"$pull": {"deducted_milestones": count_was}},
+            )
+
+        new_count = max(0, count_was - 1)
+        await late_marks_tracker_col.update_one(
+            {"user_id": user_id, "year_month": ym},
+            {
+                "$pull": {"late_dates": date_to_reset},
+                "$set": {"late_marks_count": new_count},
+            },
+        )
+
+    return {
+        "success": True,
+        "message": f"Attendance for {date_to_reset} has been reset. You can now punch in again.",
+        "deleted_count": del_res.deleted_count,
     }
 
 
@@ -212,51 +650,543 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     now_local = now_ist()
     today_str = now_local.strftime("%Y-%m-%d")
     settings = await get_settings()
+    await auto_punch_out_unclosed_shifts(user_id=user_id)
+    await flag_missed_checkouts(user_id=user_id)
+
+    active_shift = await get_employee_active_shift(user_id, now_local.date())
+    cur_mon, cur_sat = get_week_range(now_local.date())
+    next_mon, next_sat = get_next_week_range(now_local.date())
+
+    next_pref = await employee_shift_preferences_col.find_one(
+        {"user_id": user_id, "week_start_date": next_mon}, {"_id": 0}
+    )
+    if next_pref and next_pref.get("shift_id"):
+        matched_shift = await get_shift_by_id(next_pref["shift_id"])
+        next_shift = {
+            **(matched_shift or DEFAULT_SHIFT),
+            "selected_at": next_pref.get("updated_at"),
+            "is_custom_selected": True,
+        }
+    else:
+        default_shift_doc = (await get_shift_by_id("shift_standard")) or DEFAULT_SHIFT
+        next_shift = {**default_shift_doc, "is_default": True, "is_custom_selected": False}
+
+    dept = current_user.get("department")
+    dept_policies = settings.get("department_saturday_policies", {})
+    saturday_policy = dept_policies.get(str(dept or "").lower(), "alternate_saturdays_off")
+    is_sat_off_this_week = is_department_saturday_off(dept, parse_date(cur_sat), dept_policies)
 
     log = await attendance_logs_col.find_one(
         {"user_id": user_id, "date": today_str}, {"_id": 0}
     )
     late_marks = await get_late_marks_count(user_id)
+    wfh_usage = await get_wfh_monthly_usage(user_id, today_str[:7], settings)
+    wfh_ack = await wfh_acknowledgements_col.find_one({"user_id": user_id}, {"_id": 0, "acknowledged_at": 1})
+    wfh_elig = is_user_eligible_for_regular_wfh(current_user, settings)
+    missed_checkout_doc = await attendance_logs_col.find_one(
+        {"user_id": user_id, "missed_punch_out": True},
+        {"_id": 0, "date": 1},
+        sort=[("date", -1)],
+    )
     threshold = int(settings.get("late_marks_for_leave_deduction", 3))
+    daily_target_hours = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+    weekly_target_hours = float(settings.get("weekly_work_hours") or 48.0)
+    ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
+    ot_enabled = settings.get("overtime_enabled", True) is not False
+    exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+    configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
+    is_monday_today = now_local.weekday() == 0
+    has_selected_next = bool(next_pref and next_pref.get("shift_id"))
+
+    base_context = {
+        "today": today_str,
+        "now_ist": now_local.isoformat(),
+        "is_monday": is_monday_today,
+        "should_prompt_next_week_shift": is_monday_today and not has_selected_next,
+        "active_shift": active_shift,
+        "next_week_shift": next_shift,
+        "available_shifts": await get_shifts_for_department(dept),
+        "has_selected_next_week": has_selected_next,
+        "saturday_policy": saturday_policy,
+        "is_sat_off_this_week": is_sat_off_this_week,
+        "current_week_range": {"start": cur_mon, "end": cur_sat},
+        "next_week_range": {"start": next_mon, "end": next_sat},
+        "office_start_time": active_shift.get("start_time", settings.get("office_start_time", "10:00")),
+        "office_end_time": active_shift.get("end_time", settings.get("office_end_time", "19:00")),
+        "min_work_hours": daily_target_hours,
+        "daily_target_hours": daily_target_hours,
+        "weekly_target_hours": weekly_target_hours,
+        "meal_break_minutes": configured_meal,
+        "exclude_meal_break_from_work_hours": exclude_meal,
+        "overtime_enabled": ot_enabled,
+        "overtime_grace_minutes": ot_grace,
+        "late_threshold_minutes": active_shift.get("late_threshold_minutes", 15),
+        "late_marks": late_marks,
+        "late_threshold": threshold,
+        "wfh_usage": wfh_usage,
+        "wfh_acknowledged": bool(wfh_ack),
+        "wfh_eligibility": wfh_elig,
+        "last_missed_checkout_date": missed_checkout_doc.get("date") if missed_checkout_doc else None,
+        "office_info": {
+            "name": settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]),
+            "address": settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]),
+            "latitude": float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"])),
+            "longitude": float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"])),
+            "radius_meters": float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"])),
+            "maps_url": settings.get("office_maps_url", DEFAULT_OFFICE_SETTINGS["office_maps_url"]),
+        },
+        "available_activities": list(ACTIVITIES.values()),
+    }
 
     if not log:
+        weekly_summary = await compute_weekly_hours_summary(
+            user_id=user_id,
+            target_date=now_local.date(),
+            daily_target_hours=daily_target_hours,
+            weekly_target_hours=weekly_target_hours,
+            overtime_grace_minutes=ot_grace,
+            overtime_enabled=ot_enabled,
+        )
         return {
             "status": "not_punched",
-            "today": today_str,
-            "now_ist": now_local.isoformat(),
-            "office_start_time": settings["office_start_time"],
-            "office_end_time": settings["office_end_time"],
-            "min_work_hours": settings["min_work_hours"],
-            "late_threshold_minutes": settings["late_threshold_minutes"],
-            "late_marks": late_marks,
-            "late_threshold": threshold,
+            "current_activity": None,
+            "activity_summary": compute_activity_summary([]),
+            "activity_timeline": [],
+            "ai_efficiency": None,
+            "weekly_summary": weekly_summary,
+            **base_context,
         }
 
+    # Enrich log with office distance if missing
+    if log.get("punch_in_lat") and log.get("punch_in_lng") and not log.get("punch_in_distance_meters"):
+        off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+        off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+        off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+        off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+        in_info = compute_office_distance_info(log["punch_in_lat"], log["punch_in_lng"], off_lat, off_lng, off_radius, off_name)
+        log["punch_in_distance_meters"] = in_info["distance_meters"]
+        log["punch_in_distance_label"] = in_info["distance_label"]
+        log["punch_in_is_at_office"] = in_info["is_at_office"]
+        log["office_name"] = off_name
+        log["office_address"] = settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"])
+
+    curr_act = log.get("current_activity", "working")
+    curr_started = log.get("current_activity_started_at") or log.get("punch_in_at")
+    timeline = log.get("activity_timeline") or []
+
     if log.get("punch_out_at"):
+        completed_summary = log.get("activity_summary") or compute_activity_summary(timeline, "punched_out", None, now_local)
+        if log.get("overtime_minutes") is None and log.get("total_minutes") is not None:
+            ot_done = compute_daily_overtime(
+                log["total_minutes"],
+                daily_target_hours=daily_target_hours,
+                grace_minutes=ot_grace,
+                overtime_enabled=ot_enabled,
+            )
+            log["overtime_minutes"] = ot_done["overtime_minutes"]
+            log["overtime_hours"] = ot_done["overtime_hours"]
+            log["overtime_str"] = ot_done["overtime_str"]
+            log["is_overtime"] = ot_done["is_overtime"]
+        weekly_summary = await compute_weekly_hours_summary(
+            user_id=user_id,
+            target_date=now_local.date(),
+            daily_target_hours=daily_target_hours,
+            weekly_target_hours=weekly_target_hours,
+            overtime_grace_minutes=ot_grace,
+            overtime_enabled=ot_enabled,
+        )
         return {
             "status": "completed",
-            "today": today_str,
             "log": _strip_log(log),
-            "late_marks": late_marks,
-            "late_threshold": threshold,
+            "current_activity": "punched_out",
+            "current_activity_meta": {"id": "punched_out", "label": "Punched Out", "color": "slate"},
+            "current_activity_started_at": None,
+            "current_activity_notes": log.get("notes_out"),
+            "activity_timeline": timeline,
+            "activity_summary": completed_summary,
+            "ai_efficiency": log.get("ai_efficiency"),
+            "overtime_minutes": log.get("overtime_minutes", 0),
+            "overtime_hours": log.get("overtime_hours", 0.0),
+            "overtime_str": log.get("overtime_str", "0h 0m"),
+            "is_overtime": bool(log.get("is_overtime")),
+            "weekly_summary": weekly_summary,
+            **base_context,
         }
 
     punch_in_at = datetime.fromisoformat(log["punch_in_at"])
-    elapsed = int((now_local - punch_in_at).total_seconds() // 60)
-    min_required = int(float(settings.get("min_work_hours", 9)) * 60)
-    expected_out = compute_expected_clock_out(punch_in_at, settings)
+    if punch_in_at.tzinfo is None:
+        punch_in_at = punch_in_at.replace(tzinfo=IST_TIMEZONE)
+    gross_elapsed = max(0, int((now_local - punch_in_at).total_seconds() // 60))
+    net_live = compute_net_working_minutes(
+        gross_elapsed,
+        meal_break_minutes=configured_meal,
+        exclude_meal_break=exclude_meal,
+    )
+    elapsed = net_live["net_minutes"]
+    shift_span = daily_target_hours
+    ot_live = compute_daily_overtime(
+        elapsed,
+        daily_target_hours=shift_span,
+        grace_minutes=ot_grace,
+        overtime_enabled=ot_enabled,
+    )
+    min_required = ot_live["daily_target_minutes"]
+    expected_out = punch_in_at + timedelta(minutes=min_required + configured_meal)
+
+    live_summary = compute_activity_summary(timeline, curr_act, curr_started, now_local)
+    weekly_summary = await compute_weekly_hours_summary(
+        user_id=user_id,
+        target_date=now_local.date(),
+        daily_target_hours=shift_span,
+        weekly_target_hours=weekly_target_hours,
+        live_elapsed_minutes=elapsed,
+        live_date_str=today_str,
+        overtime_grace_minutes=ot_grace,
+        overtime_enabled=ot_enabled,
+    )
 
     return {
         "status": "in_progress",
-        "today": today_str,
-        "now_ist": now_local.isoformat(),
         "log": _strip_log(log),
         "elapsed_minutes": elapsed,
+        "gross_elapsed_minutes": gross_elapsed,
+        "applied_meal_break_minutes": net_live["meal_break_minutes"],
         "min_required_minutes": min_required,
         "remaining_minutes": max(0, min_required - elapsed),
+        "overtime_minutes": ot_live["overtime_minutes"],
+        "overtime_hours": ot_live["overtime_hours"],
+        "overtime_str": ot_live["overtime_str"],
+        "is_overtime": ot_live["is_overtime"],
+        "weekly_summary": weekly_summary,
         "expected_clock_out_at": expected_out.isoformat(),
-        "late_marks": late_marks,
-        "late_threshold": threshold,
+        "current_activity": curr_act,
+        "current_activity_meta": get_activity_meta(curr_act),
+        "current_activity_started_at": curr_started,
+        "current_activity_notes": log.get("current_activity_notes"),
+        "activity_timeline": timeline,
+        "activity_summary": live_summary,
+        "ai_efficiency": log.get("ai_efficiency"),
+        **base_context,
+    }
+
+
+# ──────────────────────────────────────────────────────────────
+# Activity Tracking & Status Switching
+# ──────────────────────────────────────────────────────────────
+@router.post("/activity/change")
+async def change_activity(
+    payload: ActivityChangeRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Switches the active work status/activity (e.g. working, meeting, break, long break, discussion).
+    Computes duration of the previous activity, updates today's timeline & time breakdown,
+    and records an immutable audit log with exact timestamp, date, time, duration, and IP.
+    """
+    user_id = current_user["id"]
+    now_local = now_ist()
+    today_str = now_local.strftime("%Y-%m-%d")
+
+    log = await attendance_logs_col.find_one(
+        {"user_id": user_id, "date": today_str}, {"_id": 0}
+    )
+    if not log or not log.get("punch_in_at"):
+        raise HTTPException(status_code=400, detail="You must punch in before switching activities.")
+    if log.get("punch_out_at"):
+        raise HTTPException(status_code=400, detail="You have already punched out for today.")
+
+    new_act = payload.activity
+    if new_act not in ACTIVITIES and new_act != "other":
+        new_act = "other"
+
+    curr_act = log.get("current_activity", "working")
+    curr_started = log.get("current_activity_started_at") or log.get("punch_in_at")
+    timeline = list(log.get("activity_timeline") or [])
+    prev_duration_mins = 0
+
+    in_ip = (
+        payload.ip_address
+        or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or request.headers.get("x-real-ip")
+        or (request.client.host if request.client else None)
+        or log.get("punch_in_ip")
+    )
+
+    if curr_act and curr_started:
+        try:
+            started_dt = datetime.fromisoformat(curr_started)
+            if started_dt.tzinfo is None:
+                started_dt = started_dt.replace(tzinfo=IST_TIMEZONE)
+            prev_duration_mins = max(0, int((now_local - started_dt).total_seconds() // 60))
+            timeline.append({
+                "activity": curr_act,
+                "label": get_activity_meta(curr_act).get("label", curr_act),
+                "started_at": curr_started,
+                "ended_at": now_local.isoformat(),
+                "duration_minutes": prev_duration_mins,
+                "duration_str": fmt_mins_to_str(prev_duration_mins),
+                "notes": log.get("current_activity_notes") or "",
+                "ip_address": in_ip,
+            })
+        except Exception as e:
+            logger.warning(f"Error closing previous activity: {e}")
+
+    summary = compute_activity_summary(timeline, new_act, now_local.isoformat(), now_local)
+
+    await attendance_logs_col.update_one(
+        {"user_id": user_id, "date": today_str},
+        {"$set": {
+            "current_activity": new_act,
+            "current_activity_started_at": now_local.isoformat(),
+            "current_activity_notes": payload.notes,
+            "activity_timeline": timeline,
+            "activity_summary": summary,
+            "updated_at": datetime.now(timezone.utc),
+        }}
+    )
+
+    # Insert immutable audit log
+    audit_id = str(uuid.uuid4())
+    audit_entry = {
+        "id": audit_id,
+        "user_id": user_id,
+        "user_name": current_user.get("name"),
+        "employee_id": current_user.get("employee_id"),
+        "department": current_user.get("department"),
+        "designation": current_user.get("designation") or current_user.get("role"),
+        "date": today_str,
+        "timestamp": now_local.isoformat(),
+        "readable_time": now_local.strftime("%I:%M %p"),
+        "readable_date_time": now_local.strftime("%d %b %Y, %I:%M %p"),
+        "previous_activity": curr_act,
+        "previous_activity_label": get_activity_meta(curr_act).get("label", curr_act),
+        "previous_duration_minutes": prev_duration_mins,
+        "previous_duration_str": fmt_mins_to_str(prev_duration_mins),
+        "new_activity": new_act,
+        "new_activity_label": get_activity_meta(new_act).get("label", new_act),
+        "action": "switch_activity",
+        "notes": payload.notes,
+        "custom_label": payload.custom_label,
+        "ip_address": in_ip,
+        "source": "portal_web",
+        "created_at": datetime.now(timezone.utc),
+    }
+    try:
+        await attendance_activity_logs_col.insert_one(audit_entry)
+    except Exception as e:
+        logger.warning(f"Error inserting activity audit log: {e}")
+
+    return {
+        "success": True,
+        "current_activity": new_act,
+        "current_activity_meta": get_activity_meta(new_act),
+        "current_activity_started_at": now_local.isoformat(),
+        "previous_activity": curr_act,
+        "previous_duration_str": fmt_mins_to_str(prev_duration_mins),
+        "activity_summary": summary,
+        "activity_timeline": timeline,
+        "audit_entry": {k: v for k, v in audit_entry.items() if k != "_id"},
+    }
+
+
+# ──────────────────────────────────────────────────────────────
+# Activity Audit Logs (Scoped: Employee, Reporting Manager, Admin/HR Head)
+# ──────────────────────────────────────────────────────────────
+@router.get("/activity/audit-logs")
+async def get_activity_audit_logs(
+    target_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    user_id: Optional[str] = None,
+    department: Optional[str] = None,
+    activity: Optional[str] = None,
+    limit: int = Query(default=100, le=500),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Returns activity audit logs with full date & time history, duration, notes, and IP.
+    Scope:
+    - Admin, HR Head: can view all company employees across all departments.
+    - Reporting Manager: can view their particular assigned subordinates.
+    - Regular Employee: can view only their own activity audit log.
+    """
+    caller_id = current_user["id"]
+    caller_emp_id = current_user.get("employee_id")
+    caller_email = current_user.get("email")
+    role = str(current_user.get("role", "")).lower()
+    rbac_role = str(current_user.get("rbac_role", "")).lower()
+    perms = set(current_user.get("permissions", []))
+
+    is_admin_or_hr = (
+        role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        rbac_role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        "system.view.all" in perms or
+        "attendance.view.all" in perms
+    )
+
+    query: Dict[str, Any] = {}
+
+    if is_admin_or_hr:
+        if user_id and user_id != "all":
+            query["user_id"] = user_id
+        if department and department != "all":
+            query["department"] = department.strip().lower()
+    else:
+        # Check if caller is reporting manager of anyone
+        reports_match = [
+            {"reports_to": caller_id},
+            {"reporting_manager_id": caller_id},
+        ]
+        if caller_emp_id:
+            reports_match.append({"reports_to": caller_emp_id})
+            reports_match.append({"reporting_manager_id": caller_emp_id})
+        if caller_email:
+            reports_match.append({"reports_to": caller_email})
+            reports_match.append({"reporting_manager_id": caller_email})
+
+        subordinates = await users_col.find(
+            {"user_type": "internal", "$or": reports_match},
+            {"_id": 0, "id": 1, "name": 1}
+        ).to_list(300)
+
+        subordinate_ids = {s["id"] for s in subordinates}
+        allowed_ids = {caller_id} | subordinate_ids
+
+        if user_id and user_id != "all":
+            if user_id not in allowed_ids:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Access restricted: You can only view audit logs for yourself and your direct reportees."
+                )
+            query["user_id"] = user_id
+        else:
+            query["user_id"] = {"$in": list(allowed_ids)}
+
+    if target_date and target_date != "all":
+        query["date"] = target_date
+    elif start_date and end_date:
+        query["date"] = {"$gte": start_date, "$lte": end_date}
+    elif start_date:
+        query["date"] = {"$gte": start_date}
+
+    if activity and activity != "all":
+        query["$or"] = [{"new_activity": activity}, {"previous_activity": activity}]
+
+    logs = await attendance_activity_logs_col.find(
+        query, {"_id": 0}
+    ).sort("timestamp", -1).to_list(limit)
+
+    return {
+        "total": len(logs),
+        "target_date": target_date,
+        "logs": logs,
+    }
+
+
+# ──────────────────────────────────────────────────────────────
+# AI Workforce Efficiency Advisor (Focus More / Do Less / Good)
+# ──────────────────────────────────────────────────────────────
+@router.post("/activity/ai-insights")
+async def get_ai_efficiency_insights(
+    payload: AIEfficiencyRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Evaluates employee activity distribution and generates actionable AI efficiency advice:
+    - What to focus more on
+    - What to do less of
+    - If balanced, gives praise and confirms everything is good.
+    Accessible to:
+    - The Employee themselves
+    - Their Reporting Manager
+    - Admin & HR Head (can view any employee)
+    """
+    target_uid = payload.user_id or current_user["id"]
+    target_date = payload.date or today_ist_str()
+
+    caller_id = current_user["id"]
+    role = str(current_user.get("role", "")).lower()
+    rbac_role = str(current_user.get("rbac_role", "")).lower()
+    perms = set(current_user.get("permissions", []))
+    is_admin_or_hr = (
+        role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        rbac_role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        "system.view.all" in perms or
+        "attendance.view.all" in perms
+    )
+
+    if target_uid != caller_id and not is_admin_or_hr:
+        target_doc = await users_col.find_one(
+            {"id": target_uid},
+            {"_id": 0, "reports_to": 1, "reporting_manager_id": 1, "reporting_manager": 1}
+        )
+        mgr_vals = set(filter(None, [
+            target_doc.get("reports_to") if target_doc else None,
+            target_doc.get("reporting_manager_id") if target_doc else None,
+            target_doc.get("reporting_manager") if target_doc else None,
+        ]))
+        caller_identifiers = set(filter(None, [
+            caller_id,
+            current_user.get("employee_id"),
+            current_user.get("email"),
+            current_user.get("name"),
+        ]))
+        is_my_subordinate = bool(mgr_vals & caller_identifiers)
+        if not is_my_subordinate:
+            raise HTTPException(
+                status_code=403,
+                detail="Access restricted: You can only view AI insights for yourself and your direct reportees."
+            )
+
+    target_user_doc = await users_col.find_one(
+        {"id": target_uid},
+        {"_id": 0, "name": 1, "department": 1, "designation": 1, "role": 1, "employee_id": 1}
+    )
+    if not target_user_doc:
+        target_user_doc = current_user
+
+    log = await attendance_logs_col.find_one(
+        {"user_id": target_uid, "date": target_date}, {"_id": 0}
+    )
+    if not log:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No attendance record found for {target_user_doc.get('name', 'Employee')} on {target_date}."
+        )
+
+    timeline = log.get("activity_timeline") or []
+    curr_act = log.get("current_activity", "working")
+    curr_started = log.get("current_activity_started_at")
+    now_local = now_ist()
+
+    summary = compute_activity_summary(timeline, curr_act, curr_started, now_local)
+
+    # Generate AI insights using Perplexity / heuristic fallback
+    insights = await generate_ai_efficiency_advisor(
+        user_doc=target_user_doc,
+        attendance_log=log,
+        summary=summary,
+        timeline=timeline,
+    )
+
+    # Persist in attendance log for quick display
+    await attendance_logs_col.update_one(
+        {"user_id": target_uid, "date": target_date},
+        {"$set": {
+            "ai_efficiency": insights,
+            "activity_summary": summary,
+        }}
+    )
+
+    return {
+        "success": True,
+        "employee_name": target_user_doc.get("name"),
+        "employee_id": target_user_doc.get("employee_id"),
+        "department": target_user_doc.get("department"),
+        "date": target_date,
+        "activity_summary": summary,
+        "insights": insights,
     }
 
 
@@ -268,6 +1198,10 @@ async def _get_month_data(user_id: str, year: int, month: int):
     ym = f"{year:04d}-{month:02d}"
     settings = await get_settings()
     weekly_off = settings.get("weekly_off_days", [6])
+
+    user_doc = await users_col.find_one({"id": user_id}, {"_id": 0, "department": 1})
+    department = user_doc.get("department") if user_doc else None
+    dept_policies = settings.get("department_saturday_policies", {})
 
     logs_by_date = {}
     async for log in attendance_logs_col.find(
@@ -283,16 +1217,22 @@ async def _get_month_data(user_id: str, year: int, month: int):
     leaves_by_date = {}
     async for lr in leave_requests_col.find({
         "user_id": user_id,
-        "status": {"$in": ["approved", "pending_l1", "pending_final"]},
+        "status": {"$in": ["approved", "pending", "pending_l1", "pending_final"]},
     }, {"_id": 0}):
         try:
-            from_d = parse_date(lr["from_date"])
-            to_d = parse_date(lr["to_date"])
-            d = from_d
-            while d <= to_d:
-                if d.strftime("%Y-%m") == ym:
-                    leaves_by_date[d.strftime("%Y-%m-%d")] = lr
-                d = d + timedelta(days=1)
+            counted = lr.get("counted_dates")
+            if counted and isinstance(counted, list) and len(counted) > 0:
+                for cd in counted:
+                    if cd.startswith(ym):
+                        leaves_by_date[cd] = lr
+            else:
+                from_d = parse_date(lr["from_date"])
+                to_d = parse_date(lr["to_date"])
+                d = from_d
+                while d <= to_d:
+                    if d.strftime("%Y-%m") == ym:
+                        leaves_by_date[d.strftime("%Y-%m-%d")] = lr
+                    d = d + timedelta(days=1)
         except Exception:
             continue
 
@@ -302,25 +1242,46 @@ async def _get_month_data(user_id: str, year: int, month: int):
     ):
         lwp_dates.add(lw["date"])
 
+    wfh_by_date = {}
+    async for wr in wfh_requests_col.find(
+        {"user_id": user_id, "year_month": ym, "status": "approved"}, {"_id": 0}
+    ):
+        for ds in (wr.get("dates") or []):
+            wfh_by_date[ds] = wr
+
+    await auto_punch_out_unclosed_shifts(user_id=user_id)
+    await flag_missed_checkouts(user_id=user_id)
+
     _, days_in_month = calendar.monthrange(year, month)
 
     days = []
     counters = {
         "present": 0, "absent": 0, "late": 0, "half_day": 0, "leave": 0,
         "holiday": 0, "weekly_off": 0, "lwp": 0, "future": 0,
+        "wfh": 0, "incomplete": 0, "grace_used": 0,
         "total_hours": 0,
+        "overtime_days": 0,
+        "total_overtime_minutes": 0,
+        "total_overtime_hours": 0.0,
+        "approved_overtime_minutes": 0,
+        "approved_overtime_hours": 0.0,
     }
+    daily_target_hours = float(settings.get("min_work_hours") or 8.0)
+    weekly_target_hours = float(settings.get("weekly_work_hours") or 48.0)
+    ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
+    ot_enabled = settings.get("overtime_enabled", True) is not False
 
     today = now_ist().date()
     for dnum in range(1, days_in_month + 1):
         d = date(year, month, dnum)
         date_str = d.strftime("%Y-%m-%d")
         is_future = d > today
-        is_wo = d.weekday() in weekly_off
+        is_wo = is_weekly_off(d, weekly_off, department, dept_policies)
         is_h = date_str in holidays
         log = logs_by_date.get(date_str)
         leave = leaves_by_date.get(date_str)
         is_lwp = date_str in lwp_dates
+        is_paid = bool(is_wo or is_h)
 
         day = {
             "date": date_str,
@@ -331,11 +1292,20 @@ async def _get_month_data(user_id: str, year: int, month: int):
             "is_holiday": is_h,
             "holiday_name": holidays[date_str]["name"] if is_h else None,
             "is_lwp": is_lwp,
+            "is_paid": is_paid,
         }
 
         if is_future:
             day["status"] = "future"
             counters["future"] += 1
+        elif is_wo:
+            day["status"] = "weekly_off"
+            day["is_paid"] = True  # Weekly offs (Sundays + authorized Saturdays) are paid monthly leaves, no salary cut
+            counters["weekly_off"] += 1
+        elif is_h:
+            day["status"] = "holiday"
+            day["is_paid"] = True
+            counters["holiday"] += 1
         elif is_lwp:
             day["status"] = "lwp"
             counters["lwp"] += 1
@@ -344,27 +1314,105 @@ async def _get_month_data(user_id: str, year: int, month: int):
             day["leave_type"] = leave.get("leave_type_key")
             day["leave_status"] = leave.get("status")
             counters["leave"] += 1
-        elif is_h:
-            day["status"] = "holiday"
-            counters["holiday"] += 1
-        elif is_wo:
-            day["status"] = "weekly_off"
-            counters["weekly_off"] += 1
         elif log:
-            if log.get("is_late"):
+            if log.get("missed_punch_out") or log.get("status") == "incomplete":
+                day["status"] = "incomplete"
+                counters["incomplete"] += 1
+            elif log.get("status") == "half_day":
+                day["status"] = "half_day"
+                counters["half_day"] += 1
+            elif log.get("is_late"):
                 day["status"] = "late"
                 counters["late"] += 1
+                counters["present"] += 1
+            elif log.get("work_mode") == "wfh" or date_str in wfh_by_date:
+                day["status"] = "wfh"
+                counters["wfh"] += 1
                 counters["present"] += 1
             else:
                 day["status"] = "present"
                 counters["present"] += 1
+            if log.get("within_grace"):
+                day["within_grace"] = True
+                day["raw_delay_minutes"] = log.get("raw_delay_minutes", 0)
+                counters["grace_used"] += 1
+            day["missed_punch_out"] = bool(log.get("missed_punch_out"))
+            day["gross_minutes"] = log.get("gross_minutes")
+            day["meal_break_minutes"] = log.get("meal_break_minutes", 0)
+            day["wfh_approved"] = bool(log.get("wfh_approved") or (date_str in wfh_by_date))
             day["punch_in"] = log.get("punch_in_at", "")[11:16] if log.get("punch_in_at") else None
             day["punch_out"] = log.get("punch_out_at", "")[11:16] if log.get("punch_out_at") else None
+            day["punch_in_at"] = log.get("punch_in_at")
+            day["punch_out_at"] = log.get("punch_out_at")
+            day["punch_in_location"] = log.get("punch_in_location")
+            day["punch_in_lat"] = log.get("punch_in_lat")
+            day["punch_in_lng"] = log.get("punch_in_lng")
+            day["punch_in_accuracy"] = log.get("punch_in_accuracy")
+            day["punch_in_maps_url"] = log.get("punch_in_maps_url") or (f"https://www.google.com/maps?q={log['punch_in_lat']},{log['punch_in_lng']}" if log.get("punch_in_lat") and log.get("punch_in_lng") else None)
+            day["punch_in_ip"] = log.get("punch_in_ip")
+
+            # Enrich with office distance
+            off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+            off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+            off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+            off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+            in_dist = log.get("punch_in_distance_meters")
+            in_label = log.get("punch_in_distance_label")
+            in_is_off = log.get("punch_in_is_at_office")
+            if in_dist is None and log.get("punch_in_lat") and log.get("punch_in_lng"):
+                in_info = compute_office_distance_info(log["punch_in_lat"], log["punch_in_lng"], off_lat, off_lng, off_radius, off_name)
+                in_dist = in_info["distance_meters"]
+                in_label = in_info["distance_label"]
+                in_is_off = in_info["is_at_office"]
+            day["punch_in_distance_meters"] = in_dist
+            day["punch_in_distance_label"] = in_label
+            day["punch_in_is_at_office"] = in_is_off
+            day["office_name"] = off_name
+
+            day["punch_out_location"] = log.get("punch_out_location")
+            day["punch_out_lat"] = log.get("punch_out_lat")
+            day["punch_out_lng"] = log.get("punch_out_lng")
+            day["punch_out_accuracy"] = log.get("punch_out_accuracy")
+            day["punch_out_maps_url"] = log.get("punch_out_maps_url") or (f"https://www.google.com/maps?q={log['punch_out_lat']},{log['punch_out_lng']}" if log.get("punch_out_lat") and log.get("punch_out_lng") else None)
+            day["punch_out_ip"] = log.get("punch_out_ip")
             day["total_minutes"] = log.get("total_minutes")
             day["late_by_minutes"] = log.get("late_by_minutes", 0)
             day["work_mode"] = log.get("work_mode")
-            if log.get("total_minutes"):
-                counters["total_hours"] += log["total_minutes"] / 60
+            day["short_hours"] = log.get("short_hours", False)
+            tot_m = log.get("total_minutes")
+            if log.get("overtime_minutes") is not None:
+                ot_mins = int(log.get("overtime_minutes") or 0)
+            elif tot_m is not None:
+                ot_calc = compute_daily_overtime(
+                    tot_m,
+                    daily_target_hours=daily_target_hours,
+                    grace_minutes=ot_grace,
+                    overtime_enabled=ot_enabled,
+                )
+                ot_mins = ot_calc["overtime_minutes"]
+            else:
+                ot_mins = 0
+            day["overtime_minutes"] = ot_mins
+            day["overtime_hours"] = round(ot_mins / 60.0, 2)
+            day["overtime_str"] = format_duration_minutes(ot_mins)
+            day["is_overtime"] = ot_mins > 0
+            app_ot = int(log.get("payable_overtime_minutes") or log.get("approved_overtime_minutes") or 0)
+            day["approved_overtime_minutes"] = app_ot
+            day["approved_overtime_str"] = format_duration_minutes(app_ot)
+            day["overtime_amount_inr"] = int(log.get("overtime_amount_inr") or 0)
+            day["overtime_compensation_type"] = log.get("overtime_compensation_type")
+            if app_ot > 0:
+                counters["approved_overtime_minutes"] += app_ot
+            if ot_mins > 0:
+                counters["overtime_days"] += 1
+                counters["total_overtime_minutes"] += ot_mins
+            if tot_m:
+                counters["total_hours"] += tot_m / 60
+        elif date_str in wfh_by_date:
+            day["status"] = "wfh"
+            day["wfh_approved"] = True
+            day["wfh_type"] = wfh_by_date[date_str].get("wfh_type", "regular")
+            counters["wfh"] += 1
         else:
             day["status"] = "absent"
             counters["absent"] += 1
@@ -372,7 +1420,70 @@ async def _get_month_data(user_id: str, year: int, month: int):
         days.append(day)
 
     counters["total_hours"] = round(counters["total_hours"], 1)
+    counters["total_overtime_hours"] = round(counters["total_overtime_minutes"] / 60.0, 1)
+    counters["total_overtime_str"] = format_duration_minutes(counters["total_overtime_minutes"])
+    counters["approved_overtime_hours"] = round(counters["approved_overtime_minutes"] / 60.0, 1)
+    counters["approved_overtime_str"] = format_duration_minutes(counters["approved_overtime_minutes"])
+
+    # Weekly breakdown for this month (Mon-Sun against 48h/week standard)
+    weekly_target_mins = max(1, int(round(weekly_target_hours * 60)))
+    seen_week_starts = []
+    weekly_map = {}
+    for day in days:
+        d_obj = parse_date(day["date"])
+        mon_d = get_week_monday(d_obj)
+        mon_s = mon_d.strftime("%Y-%m-%d")
+        if mon_s not in weekly_map:
+            seen_week_starts.append(mon_s)
+            sun_s = (mon_d + timedelta(days=6)).strftime("%Y-%m-%d")
+            sat_s = (mon_d + timedelta(days=5)).strftime("%Y-%m-%d")
+            weekly_map[mon_s] = {
+                "week_start": mon_s,
+                "week_end": sat_s,
+                "week_end_sunday": sun_s,
+                "worked_minutes": 0,
+                "daily_overtime_minutes": 0,
+                "days_worked": 0,
+            }
+        tot_m = int(day.get("total_minutes") or 0)
+        if tot_m > 0:
+            weekly_map[mon_s]["worked_minutes"] += tot_m
+            weekly_map[mon_s]["days_worked"] += 1
+        weekly_map[mon_s]["daily_overtime_minutes"] += int(day.get("overtime_minutes") or 0)
+
+    weekly_breakdown = []
+    for mon_s in seen_week_starts:
+        wb = weekly_map[mon_s]
+        wm = wb["worked_minutes"]
+        w_ot = max(0, wm - weekly_target_mins) if ot_enabled else 0
+        if ot_enabled and ot_grace > 0 and w_ot <= ot_grace:
+            w_ot = 0
+        weekly_breakdown.append({
+            **wb,
+            "worked_hours": round(wm / 60.0, 1),
+            "worked_str": format_duration_minutes(wm),
+            "weekly_target_hours": weekly_target_hours,
+            "remaining_minutes": max(0, weekly_target_mins - wm),
+            "remaining_str": format_duration_minutes(max(0, weekly_target_mins - wm)),
+            "weekly_overtime_minutes": w_ot,
+            "weekly_overtime_hours": round(w_ot / 60.0, 1),
+            "weekly_overtime_str": format_duration_minutes(w_ot),
+            "daily_overtime_str": format_duration_minutes(wb["daily_overtime_minutes"]),
+            "is_weekly_target_met": wm >= weekly_target_mins,
+            "is_weekly_overtime": w_ot > 0,
+            "progress_pct": min(100.0, round((wm / weekly_target_mins) * 100.0, 1)),
+        })
+
+    current_week_summary = await compute_weekly_hours_summary(
+        user_id=user_id,
+        target_date=today,
+        daily_target_hours=daily_target_hours,
+        weekly_target_hours=weekly_target_hours,
+        overtime_grace_minutes=ot_grace,
+        overtime_enabled=ot_enabled,
+    )
     late_marks = await get_late_marks_count(user_id, ym)
+    wfh_usage = await get_wfh_monthly_usage(user_id, ym, settings)
 
     return {
         "year": year,
@@ -380,11 +1491,17 @@ async def _get_month_data(user_id: str, year: int, month: int):
         "year_month": ym,
         "days": days,
         "counters": counters,
+        "weekly_breakdown": weekly_breakdown,
+        "current_week_summary": current_week_summary,
         "late_marks": late_marks,
+        "wfh_usage": wfh_usage,
         "settings": {
             "office_start_time": settings["office_start_time"],
             "office_end_time": settings["office_end_time"],
-            "min_work_hours": settings["min_work_hours"],
+            "min_work_hours": daily_target_hours,
+            "weekly_work_hours": weekly_target_hours,
+            "overtime_enabled": ot_enabled,
+            "overtime_grace_minutes": ot_grace,
             "late_threshold_minutes": settings["late_threshold_minutes"],
             "late_marks_for_leave_deduction": settings["late_marks_for_leave_deduction"],
         },
@@ -469,13 +1586,40 @@ async def today_attendance(
         else:
             status = "absent"
             counts["absent"] += 1
+        in_lat = log.get("punch_in_lat") if log else None
+        in_lng = log.get("punch_in_lng") if log else None
+        out_lat = log.get("punch_out_lat") if log else None
+        out_lng = log.get("punch_out_lng") if log else None
+        tot_mins = log.get("total_minutes") if log else None
+        work_str = (f"{tot_mins // 60}h {tot_mins % 60}m" if tot_mins is not None else ("In Progress" if log and log.get("punch_in_at") and not log.get("punch_out_at") else "0h 0m"))
+
         out.append({
             **e,
             "status": status,
             "punch_in": (log.get("punch_in_at", "")[11:16] if log and log.get("punch_in_at") else None),
             "punch_out": (log.get("punch_out_at", "")[11:16] if log and log.get("punch_out_at") else None),
+            "punch_in_at": log.get("punch_in_at") if log else None,
+            "punch_out_at": log.get("punch_out_at") if log else None,
+            "punch_in_location": log.get("punch_in_location") if log else None,
+            "punch_in_lat": in_lat,
+            "punch_in_lng": in_lng,
+            "punch_in_accuracy": log.get("punch_in_accuracy") if log else None,
+            "punch_in_maps_url": (log.get("punch_in_maps_url") or (f"https://www.google.com/maps?q={in_lat},{in_lng}" if in_lat and in_lng else None)) if log else None,
+            "punch_in_ip": log.get("punch_in_ip") if log else None,
+            "punch_out_location": log.get("punch_out_location") if log else None,
+            "punch_out_lat": out_lat,
+            "punch_out_lng": out_lng,
+            "punch_out_accuracy": log.get("punch_out_accuracy") if log else None,
+            "punch_out_maps_url": (log.get("punch_out_maps_url") or (f"https://www.google.com/maps?q={out_lat},{out_lng}" if out_lat and out_lng else None)) if log else None,
+            "punch_out_ip": log.get("punch_out_ip") if log else None,
             "late_by_minutes": log.get("late_by_minutes", 0) if log else 0,
             "work_mode": log.get("work_mode") if log else None,
+            "total_minutes": tot_mins,
+            "work_hours_str": work_str,
+            "short_hours": log.get("short_hours", False) if log else False,
+            "overtime_minutes": (log.get("overtime_minutes") or 0) if log else 0,
+            "overtime_str": (log.get("overtime_str") or format_duration_minutes(log.get("overtime_minutes") or 0)) if log else "0h 0m",
+            "is_overtime": bool(log.get("is_overtime")) if log else False,
         })
 
     return {
@@ -483,6 +1627,365 @@ async def today_attendance(
         "total_employees": len(employees),
         "counts": counts,
         "employees": out,
+    }
+
+
+# ──────────────────────────────────────────────────────────────
+# Team & Organization Attendance Punch History
+# (Visible to Admin, HR Head, and Employee Reporting Managers)
+# ──────────────────────────────────────────────────────────────
+@router.get("/team-history")
+async def get_team_attendance_history(
+    target_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    department: Optional[str] = None,
+    employee_id: Optional[str] = None,
+    status: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Returns full punch-in / punch-out attendance history with exact location,
+    coordinates, Google Maps links, completed work hours, and IP addresses.
+    Scope:
+    - Admin, HR Head, HR Executive: All employees across company or department
+    - Department Lead: All employees in their department
+    - Reporting Manager: Direct reports assigned under them
+    """
+    user_id = current_user["id"]
+    emp_id = current_user.get("employee_id")
+    email = current_user.get("email")
+    role = str(current_user.get("role", "")).lower()
+    rbac_role = str(current_user.get("rbac_role", "")).lower()
+    perms = set(current_user.get("permissions", []))
+
+    # Strictly Admin and HR Head only for organization-wide oversight
+    is_admin_or_hr = (
+        role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        rbac_role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        "system.view.all" in perms or
+        "attendance.view.all" in perms
+    )
+    is_dept_head = "attendance.view.dept" in perms
+    has_team_view = "attendance.view.team" in perms
+
+    # Build user query based on permissions
+    if is_admin_or_hr:
+        user_query = {"user_type": "internal"}
+        if department and department != "all":
+            user_query["department"] = department.strip().lower()
+    elif is_dept_head:
+        user_dept = str(current_user.get("department", "")).strip().lower()
+        user_query = {"user_type": "internal", "department": user_dept}
+    else:
+        # Reporting manager: verify if this user actually has assigned subordinates
+        reports_match = [
+            {"reports_to": user_id},
+            {"reporting_manager_id": user_id},
+        ]
+        if emp_id:
+            reports_match.append({"reports_to": emp_id})
+            reports_match.append({"reporting_manager_id": emp_id})
+        if email:
+            reports_match.append({"reports_to": email})
+            reports_match.append({"reporting_manager_id": email})
+
+        subordinates_count = await users_col.count_documents({
+            "user_type": "internal",
+            "$or": reports_match
+        })
+        if subordinates_count == 0 and not has_team_view:
+            raise HTTPException(
+                status_code=403,
+                detail="Access restricted: Only HR Head and Admin can view this."
+            )
+
+        user_query = {"user_type": "internal", "$or": reports_match}
+
+    # Fetch all internal managers for name lookup
+    managers_map = {}
+    async for u in users_col.find(
+        {"user_type": "internal"},
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "employee_id": 1}
+    ):
+        managers_map[u["id"]] = u.get("name")
+        if u.get("employee_id"):
+            managers_map[u["employee_id"]] = u.get("name")
+        if u.get("email"):
+            managers_map[u["email"]] = u.get("name")
+
+    users_map = {}
+    async for u in users_col.find(
+        user_query,
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "employee_id": 1, "reports_to": 1, "department": 1, "designation": 1, "role": 1, "status": 1}
+    ):
+        users_map[u["id"]] = u
+
+    # If reporting manager also wants to see their own status or has no reports yet
+    if not is_admin_or_hr:
+        users_map[user_id] = {
+            "id": user_id,
+            "name": current_user.get("name"),
+            "email": current_user.get("email"),
+            "employee_id": current_user.get("employee_id"),
+            "department": current_user.get("department"),
+            "role": current_user.get("role"),
+            "designation": current_user.get("designation"),
+            "status": "active",
+        }
+
+    allowed_user_ids = list(users_map.keys())
+
+    # Build attendance query
+    log_query = {"user_id": {"$in": allowed_user_ids}}
+
+    if employee_id and employee_id != "all":
+        matched_id = next((uid for uid, u in users_map.items() if uid == employee_id or u.get("employee_id") == employee_id), employee_id)
+        log_query["user_id"] = matched_id
+
+    # Date filter
+    if target_date and target_date != "all":
+        log_query["date"] = target_date
+    elif start_date and end_date:
+        log_query["date"] = {"$gte": start_date, "$lte": end_date}
+    elif start_date:
+        log_query["date"] = {"$gte": start_date}
+
+    if status and status != "all":
+        log_query["status"] = status
+
+    logs = await attendance_logs_col.find(log_query, {"_id": 0}).sort([("date", -1), ("punch_in_at", -1)]).to_list(1000)
+
+    settings = await get_settings()
+    off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+    off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+    off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+    off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+    off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
+
+    records = []
+    punched_user_ids_on_target_date = set()
+    summary = {
+        "total_records": len(logs),
+        "present": 0,
+        "late": 0,
+        "short_hours": 0,
+        "overtime_count": 0,
+        "total_overtime_minutes": 0,
+        "total_overtime_hours": 0.0,
+        "in_progress": 0,
+        "completed": 0,
+        "total_hours": 0.0,
+    }
+    daily_target_hours = float(settings.get("min_work_hours") or 8.0)
+    ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
+    ot_enabled = settings.get("overtime_enabled", True) is not False
+
+    now_local = now_ist()
+
+    for log in logs:
+        uid = log["user_id"]
+        u = users_map.get(uid, {})
+        mgr_key = u.get("reports_to")
+        mgr_name = managers_map.get(mgr_key) or mgr_key or "—"
+        tot_mins = log.get("total_minutes")
+        if tot_mins is not None:
+            summary["total_hours"] += tot_mins / 60
+            hrs_str = f"{tot_mins // 60}h {tot_mins % 60}m"
+            if log.get("overtime_minutes") is not None:
+                ot_mins = int(log.get("overtime_minutes") or 0)
+            else:
+                ot_mins = compute_daily_overtime(
+                    tot_mins,
+                    daily_target_hours=daily_target_hours,
+                    grace_minutes=ot_grace,
+                    overtime_enabled=ot_enabled,
+                )["overtime_minutes"]
+            if ot_mins > 0:
+                summary["overtime_count"] += 1
+                summary["total_overtime_minutes"] += ot_mins
+        else:
+            hrs_str = "In Progress" if log.get("punch_in_at") and not log.get("punch_out_at") else "0h 0m"
+            ot_mins = 0
+
+        rec_status = log.get("status", "present")
+        if rec_status == "completed":
+            summary["completed"] += 1
+        elif rec_status == "in_progress":
+            summary["in_progress"] += 1
+        elif rec_status == "short_hours":
+            summary["short_hours"] += 1
+
+        if log.get("is_late"):
+            summary["late"] += 1
+        else:
+            summary["present"] += 1
+
+        if target_date and log["date"] == target_date:
+            punched_user_ids_on_target_date.add(uid)
+
+        in_lat = log.get("punch_in_lat")
+        in_lng = log.get("punch_in_lng")
+        in_maps = log.get("punch_in_maps_url") or (f"https://www.google.com/maps?q={in_lat},{in_lng}" if in_lat and in_lng else None)
+
+        out_lat = log.get("punch_out_lat")
+        out_lng = log.get("punch_out_lng")
+        out_maps = log.get("punch_out_maps_url") or (f"https://www.google.com/maps?q={out_lat},{out_lng}" if out_lat and out_lng else None)
+
+        # Calculate distance to office for punch in
+        in_dist = log.get("punch_in_distance_meters")
+        in_label = log.get("punch_in_distance_label")
+        in_is_off = log.get("punch_in_is_at_office")
+        if in_dist is None and in_lat and in_lng:
+            off_info_in = compute_office_distance_info(in_lat, in_lng, off_lat, off_lng, off_radius, off_name)
+            in_dist = off_info_in["distance_meters"]
+            in_label = off_info_in["distance_label"]
+            in_is_off = off_info_in["is_at_office"]
+
+        # Calculate distance to office for punch out
+        out_dist = log.get("punch_out_distance_meters")
+        out_label = log.get("punch_out_distance_label")
+        out_is_off = log.get("punch_out_is_at_office")
+        if out_dist is None and out_lat and out_lng:
+            off_info_out = compute_office_distance_info(out_lat, out_lng, off_lat, off_lng, off_radius, off_name)
+            out_dist = off_info_out["distance_meters"]
+            out_label = off_info_out["distance_label"]
+            out_is_off = off_info_out["is_at_office"]
+
+        timeline = log.get("activity_timeline") or []
+        curr_act = log.get("current_activity", "working" if rec_status == "in_progress" else "punched_out")
+        curr_started = log.get("current_activity_started_at") or log.get("punch_in_at")
+        act_summary = log.get("activity_summary")
+        if rec_status == "in_progress" or not act_summary:
+            act_summary = compute_activity_summary(timeline, curr_act, curr_started, now_local)
+
+        ai_eff = log.get("ai_efficiency")
+        if (not ai_eff or rec_status == "in_progress") and act_summary:
+            try:
+                ai_eff = generate_rule_based_ai_insights(
+                    user_name=u.get("name") or log.get("user_name") or "Employee",
+                    department=u.get("department") or log.get("department") or "General",
+                    summary=act_summary,
+                    is_late=bool(log.get("is_late")),
+                    late_by_min=int(log.get("late_by_minutes") or 0),
+                    switches_count=len(timeline),
+                )
+            except Exception:
+                ai_eff = log.get("ai_efficiency")
+
+        perf_rate = (ai_eff.get("performance_rate") if ai_eff else None) or ("good" if not log.get("is_late") else "needs_improvement")
+        perf_label = (ai_eff.get("performance_rate_label") if ai_eff else None) or ("Good (Balanced)" if not log.get("is_late") else "Needs Improvement")
+        time_stats = ai_eff.get("time_stats") if ai_eff else None
+
+        records.append({
+            "id": log.get("id"),
+            "user_id": uid,
+            "employee_name": u.get("name") or log.get("user_name") or "Employee",
+            "employee_id": u.get("employee_id") or "—",
+            "email": u.get("email"),
+            "department": u.get("department") or log.get("department") or "General",
+            "designation": u.get("designation") or (u.get("role") or "").replace("_", " ").title(),
+            "manager_name": mgr_name,
+            "date": log.get("date"),
+            "shift_name": log.get("shift_name") or "Standard Shift",
+            "shift_start": log.get("shift_start") or "10:00",
+            "shift_end": log.get("shift_end") or "19:00",
+            "punch_in_at": log.get("punch_in_at"),
+            "punch_in_time": log.get("punch_in_at", "")[11:16] if log.get("punch_in_at") else None,
+            "punch_out_at": log.get("punch_out_at"),
+            "punch_out_time": log.get("punch_out_at", "")[11:16] if log.get("punch_out_at") else None,
+            "work_mode": log.get("work_mode", "office"),
+            "status": rec_status,
+            "is_late": bool(log.get("is_late")),
+            "late_by_minutes": log.get("late_by_minutes", 0),
+            "short_hours": bool(log.get("short_hours")),
+            "total_minutes": tot_mins,
+            "work_hours_str": hrs_str,
+            "overtime_minutes": ot_mins,
+            "overtime_hours": round(ot_mins / 60.0, 2),
+            "overtime_str": format_duration_minutes(ot_mins),
+            "is_overtime": ot_mins > 0,
+            "punch_in_location": log.get("punch_in_location"),
+            "punch_in_lat": in_lat,
+            "punch_in_lng": in_lng,
+            "punch_in_accuracy": log.get("punch_in_accuracy"),
+            "punch_in_maps_url": in_maps,
+            "punch_in_ip": log.get("punch_in_ip") or "—",
+            "punch_in_distance_meters": in_dist,
+            "punch_in_distance_label": in_label,
+            "punch_in_is_at_office": in_is_off,
+            "punch_out_location": log.get("punch_out_location"),
+            "punch_out_lat": out_lat,
+            "punch_out_lng": out_lng,
+            "punch_out_accuracy": log.get("punch_out_accuracy"),
+            "punch_out_maps_url": out_maps,
+            "punch_out_ip": log.get("punch_out_ip") or "—",
+            "punch_out_distance_meters": out_dist,
+            "punch_out_distance_label": out_label,
+            "punch_out_is_at_office": out_is_off,
+            "office_name": off_name,
+            "office_address": off_addr,
+            "notes_in": log.get("notes_in"),
+            "notes_out": log.get("notes_out"),
+            "current_activity": curr_act,
+            "current_activity_meta": get_activity_meta(curr_act),
+            "current_activity_started_at": curr_started,
+            "current_activity_notes": log.get("current_activity_notes"),
+            "activity_timeline": timeline,
+            "activity_summary": act_summary,
+            "ai_efficiency": ai_eff,
+            "performance_rate": perf_rate,
+            "performance_rate_label": perf_label,
+            "show_suggestions": bool(ai_eff.get("show_suggestions")) if ai_eff else False,
+            "time_stats": time_stats,
+        })
+
+    summary["total_hours"] = round(summary["total_hours"], 1)
+    summary["total_overtime_hours"] = round(summary["total_overtime_minutes"] / 60.0, 1)
+    summary["total_overtime_str"] = format_duration_minutes(summary["total_overtime_minutes"])
+
+    # Not punched today calculation
+    not_punched = []
+    effective_date = target_date or today_ist_str()
+    for uid, u in users_map.items():
+        if uid not in punched_user_ids_on_target_date and u.get("status") == "active":
+            mgr_key = u.get("reports_to")
+            not_punched.append({
+                "user_id": uid,
+                "name": u.get("name") or "Employee",
+                "employee_id": u.get("employee_id") or "—",
+                "email": u.get("email"),
+                "department": u.get("department") or "General",
+                "designation": u.get("designation") or (u.get("role") or "").replace("_", " ").title(),
+                "manager_name": managers_map.get(mgr_key) or mgr_key or "—",
+                "status": "not_punched",
+            })
+    summary["not_punched"] = len(not_punched)
+
+    dept_set = {u.get("department") for u in users_map.values() if u.get("department")}
+    emp_list = [
+        {"id": uid, "name": u.get("name"), "employee_id": u.get("employee_id"), "department": u.get("department")}
+        for uid, u in sorted(users_map.items(), key=lambda x: (x[1].get("name") or ""))
+    ]
+
+    return {
+        "target_date": effective_date,
+        "can_view_all": is_admin_or_hr,
+        "is_manager": not is_admin_or_hr and (len(users_map) > 1 or has_team_view),
+        "total_team_members": len(users_map),
+        "office_info": {
+            "name": off_name,
+            "address": off_addr,
+            "latitude": off_lat,
+            "longitude": off_lng,
+            "radius_meters": off_radius,
+            "maps_url": settings.get("office_maps_url", DEFAULT_OFFICE_SETTINGS["office_maps_url"]),
+        },
+        "summary": summary,
+        "records": records,
+        "not_punched_members": not_punched,
+        "departments": sorted(list(dept_set)),
+        "employees_filter": emp_list,
     }
 
 
@@ -630,7 +2133,26 @@ async def decide_regularization(
             pout = reg.get("correct_punch_out") or f"{office_end_h:02d}:{office_end_m:02d}"
             punch_in = datetime(d.year, d.month, d.day, *map(int, pin.split(":")))
             punch_out = datetime(d.year, d.month, d.day, *map(int, pout.split(":")))
-            total_min = int((punch_out - punch_in).total_seconds() // 60)
+            gross_min = max(0, int((punch_out - punch_in).total_seconds() // 60))
+            exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+            configured_meal = int(settings.get("meal_break_minutes", 60) or 60)
+            net_info = compute_net_working_minutes(gross_min, configured_meal, exclude_meal)
+            total_min = net_info["net_minutes"]
+            active_shift = await get_employee_active_shift(reg["user_id"], d)
+            daily_target = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+            ot_info = compute_daily_overtime(
+                total_min,
+                daily_target_hours=daily_target,
+                grace_minutes=int(settings.get("overtime_grace_minutes", 0) or 0),
+                overtime_enabled=settings.get("overtime_enabled", True) is not False,
+            )
+            emp_doc = await users_col.find_one({"id": reg["user_id"]}, {"_id": 0}) or {"id": reg["user_id"]}
+            ot_approval = await evaluate_approved_overtime_for_date(
+                emp_doc,
+                date_str,
+                ot_info["overtime_minutes"],
+                settings=settings,
+            )
 
             await attendance_logs_col.update_one(
                 {"user_id": reg["user_id"], "date": date_str},
@@ -643,7 +2165,24 @@ async def decide_regularization(
                         "year_month": date_str[:7],
                         "punch_in_at": punch_in.isoformat(),
                         "punch_out_at": punch_out.isoformat(),
+                        "gross_minutes": gross_min,
+                        "meal_break_minutes": net_info["meal_break_minutes"],
                         "total_minutes": total_min,
+                        "daily_target_minutes": ot_info["daily_target_minutes"],
+                        "short_hours": ot_info["short_hours"],
+                        "missed_punch_out": False,
+                        "overtime_minutes": ot_info["overtime_minutes"],
+                        "overtime_hours": ot_info["overtime_hours"],
+                        "overtime_str": ot_info["overtime_str"],
+                        "is_overtime": ot_info["is_overtime"],
+                        "has_approved_overtime": ot_approval["has_prior_approval"],
+                        "approved_overtime_request_id": ot_approval["approved_request_id"],
+                        "approved_overtime_minutes": ot_approval["approved_overtime_minutes"],
+                        "payable_overtime_minutes": ot_approval["payable_overtime_minutes"],
+                        "payable_overtime_hours": ot_approval["payable_overtime_hours"],
+                        "unapproved_overtime_minutes": ot_approval["unapproved_overtime_minutes"],
+                        "overtime_compensation_type": ot_approval["compensation_type"],
+                        "overtime_amount_inr": ot_approval["overtime_amount_inr"],
                         "is_late": False,
                         "late_by_minutes": 0,
                         "status": "regularized",
@@ -677,6 +2216,404 @@ async def decide_regularization(
     })
 
     return {"message": f"Regularization {payload.decision}"}
+
+
+# ──────────────────────────────────────────────────────────────
+# Executive Company Attendance Report & Business AI Analytics
+# (Weekly, Monthly, Yearly, Custom & Department-wise Breakdown)
+# ──────────────────────────────────────────────────────────────
+@router.get("/analytics/company-report")
+async def get_company_attendance_report(
+    timeframe: str = "weekly",  # weekly | monthly | yearly | custom
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    department: Optional[str] = "all",
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Returns executive company-wide report, weekly/monthly/yearly time-stats,
+    department-wise statistics, and tailored Business AI suggestions or
+    executive appreciation for strong workforce performance.
+    """
+    user_id = current_user["id"]
+    role = str(current_user.get("role", "")).lower()
+    rbac_role = str(current_user.get("rbac_role", "")).lower()
+    perms = set(current_user.get("permissions", []))
+
+    is_admin_or_hr = (
+        role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        rbac_role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr") or
+        "system.view.all" in perms or
+        "attendance.view.all" in perms
+    )
+    if not is_admin_or_hr:
+        raise HTTPException(
+            status_code=403,
+            detail="Access restricted: Only Admin and HR Head can access company-wide reports & analytics."
+        )
+
+    now = now_ist()
+    today_str = now.strftime("%Y-%m-%d")
+    timeframe_clean = (timeframe or "weekly").lower()
+
+    if timeframe_clean == "weekly":
+        mon_dt = now.date() - timedelta(days=now.weekday())
+        sun_dt = mon_dt + timedelta(days=6)
+        eff_start = mon_dt.strftime("%Y-%m-%d")
+        eff_end = sun_dt.strftime("%Y-%m-%d")
+        date_range_label = f"Week of {mon_dt.strftime('%b %d')} - {sun_dt.strftime('%b %d, %Y')}"
+    elif timeframe_clean == "monthly":
+        first_dt = now.date().replace(day=1)
+        next_m = (first_dt.replace(day=28) + timedelta(days=4)).replace(day=1)
+        last_dt = next_m - timedelta(days=1)
+        eff_start = first_dt.strftime("%Y-%m-%d")
+        eff_end = last_dt.strftime("%Y-%m-%d")
+        date_range_label = f"Month of {first_dt.strftime('%B %Y')}"
+    elif timeframe_clean == "yearly":
+        first_dt = now.date().replace(month=1, day=1)
+        last_dt = now.date().replace(month=12, day=31)
+        eff_start = first_dt.strftime("%Y-%m-%d")
+        eff_end = last_dt.strftime("%Y-%m-%d")
+        date_range_label = f"Year {first_dt.year}"
+    else:  # custom
+        eff_start = start_date or today_str
+        eff_end = end_date or today_str
+        date_range_label = f"{eff_start} to {eff_end}"
+
+    # Load all internal users
+    users_map = {}
+    dept_users_map = {}
+    async for u in users_col.find(
+        {"user_type": "internal"},
+        {"_id": 0, "id": 1, "name": 1, "department": 1, "role": 1, "status": 1}
+    ):
+        users_map[u["id"]] = u
+        d = (u.get("department") or "general").strip().lower()
+        dept_users_map.setdefault(d, []).append(u)
+
+    # Build attendance query
+    log_query: Dict[str, Any] = {"date": {"$gte": eff_start, "$lte": eff_end}}
+    if department and department != "all":
+        log_query["department"] = department.strip().lower()
+
+    logs = await attendance_logs_col.find(log_query, {"_id": 0}).sort("date", 1).to_list(10000)
+
+    # Company totals
+    total_logged_minutes = 0
+    working_minutes = 0
+    meeting_minutes = 0
+    discussion_minutes = 0
+    client_call_minutes = 0
+    break_minutes = 0
+    training_minutes = 0
+    total_productive_minutes = 0
+    present_count = len(logs)
+    late_count = 0
+    short_hours_count = 0
+    unique_employees = set()
+
+    # Department aggregation accumulators
+    dept_accumulators: Dict[str, Dict[str, Any]] = {}
+    for d in dept_users_map.keys():
+        dept_accumulators[d] = {
+            "department": d,
+            "department_name": d.replace("_", " ").title(),
+            "headcount": len(dept_users_map[d]),
+            "total_minutes": 0,
+            "working_minutes": 0,
+            "meeting_minutes": 0,
+            "discussion_minutes": 0,
+            "break_minutes": 0,
+            "client_call_minutes": 0,
+            "training_minutes": 0,
+            "total_productive_minutes": 0,
+            "present_count": 0,
+            "late_count": 0,
+            "short_hours_count": 0,
+            "unique_employees": set(),
+        }
+
+    # Daily trend accumulators
+    daily_trends: Dict[str, Dict[str, Any]] = {}
+
+    for log in logs:
+        uid = log.get("user_id")
+        log_date = log.get("date")
+        u = users_map.get(uid, {})
+        user_dept = (log.get("department") or u.get("department") or "general").strip().lower()
+
+        if user_dept not in dept_accumulators:
+            dept_accumulators[user_dept] = {
+                "department": user_dept,
+                "department_name": user_dept.replace("_", " ").title(),
+                "headcount": len(dept_users_map.get(user_dept, [])),
+                "total_minutes": 0,
+                "working_minutes": 0,
+                "meeting_minutes": 0,
+                "discussion_minutes": 0,
+                "break_minutes": 0,
+                "client_call_minutes": 0,
+                "training_minutes": 0,
+                "total_productive_minutes": 0,
+                "present_count": 0,
+                "late_count": 0,
+                "short_hours_count": 0,
+                "unique_employees": set(),
+            }
+
+        if uid:
+            unique_employees.add(uid)
+            dept_accumulators[user_dept]["unique_employees"].add(uid)
+
+        is_late = bool(log.get("is_late"))
+        if is_late:
+            late_count += 1
+            dept_accumulators[user_dept]["late_count"] += 1
+
+        is_short = bool(log.get("short_hours"))
+        if is_short:
+            short_hours_count += 1
+            dept_accumulators[user_dept]["short_hours_count"] += 1
+
+        dept_accumulators[user_dept]["present_count"] += 1
+
+        # Activity breakdown
+        act_summary = log.get("activity_summary")
+        rec_status = log.get("status", "present")
+
+        if log_date == today_str and rec_status == "in_progress" and log.get("punch_in_at") and not log.get("punch_out_at"):
+            act_summary = compute_activity_summary(
+                log.get("activity_timeline") or [],
+                log.get("current_activity", "working"),
+                log.get("current_activity_started_at") or log.get("punch_in_at"),
+                now
+            )
+
+        log_tot = log.get("total_minutes")
+        if log_tot is None:
+            if act_summary:
+                log_tot = act_summary.get("total_active_minutes", 0)
+            else:
+                log_tot = 0
+
+        w_mins = act_summary.get("working_minutes", 0) if act_summary else int(log_tot * 0.8)
+        m_mins = act_summary.get("meeting_minutes", 0) if act_summary else int(log_tot * 0.1)
+        d_mins = act_summary.get("discussion_minutes", 0) if act_summary else 0
+        c_mins = act_summary.get("client_call_minutes", 0) if act_summary else 0
+        b_mins = act_summary.get("total_break_minutes", 0) if act_summary else int(log_tot * 0.1)
+        t_mins = act_summary.get("training_minutes", 0) if act_summary else 0
+        p_mins = act_summary.get("total_productive_minutes", 0) if act_summary else (w_mins + m_mins + d_mins + c_mins + t_mins)
+
+        total_logged_minutes += log_tot
+        working_minutes += w_mins
+        meeting_minutes += m_mins
+        discussion_minutes += d_mins
+        client_call_minutes += c_mins
+        break_minutes += b_mins
+        training_minutes += t_mins
+        total_productive_minutes += p_mins
+
+        dept_acc = dept_accumulators[user_dept]
+        dept_acc["total_minutes"] += log_tot
+        dept_acc["working_minutes"] += w_mins
+        dept_acc["meeting_minutes"] += m_mins
+        dept_acc["discussion_minutes"] += d_mins
+        dept_acc["client_call_minutes"] += c_mins
+        dept_acc["break_minutes"] += b_mins
+        dept_acc["training_minutes"] += t_mins
+        dept_acc["total_productive_minutes"] += p_mins
+
+        # Daily Trend Accumulator
+        if log_date:
+            if log_date not in daily_trends:
+                try:
+                    dt_obj = datetime.strptime(log_date, "%Y-%m-%d")
+                    day_label = dt_obj.strftime("%a, %b %d")
+                except Exception:
+                    day_label = log_date
+                daily_trends[log_date] = {
+                    "date": log_date,
+                    "day_label": day_label,
+                    "total_hours": 0.0,
+                    "working_hours": 0.0,
+                    "meeting_hours": 0.0,
+                    "break_hours": 0.0,
+                    "present_count": 0,
+                    "late_count": 0,
+                    "active_employees": set(),
+                }
+            daily_trends[log_date]["total_hours"] += round(log_tot / 60, 2)
+            daily_trends[log_date]["working_hours"] += round(w_mins / 60, 2)
+            daily_trends[log_date]["meeting_hours"] += round(m_mins / 60, 2)
+            daily_trends[log_date]["break_hours"] += round(b_mins / 60, 2)
+            daily_trends[log_date]["present_count"] += 1
+            if is_late:
+                daily_trends[log_date]["late_count"] += 1
+            if uid:
+                daily_trends[log_date]["active_employees"].add(uid)
+
+    # Format daily trends list
+    formatted_daily_trends = []
+    for d_k in sorted(daily_trends.keys()):
+        item = daily_trends[d_k]
+        p_cnt = max(1, item["present_count"])
+        formatted_daily_trends.append({
+            "date": item["date"],
+            "day_label": item["day_label"],
+            "total_hours": round(item["total_hours"], 1),
+            "working_hours": round(item["working_hours"], 1),
+            "meeting_hours": round(item["meeting_hours"], 1),
+            "break_hours": round(item["break_hours"], 1),
+            "present_count": item["present_count"],
+            "late_count": item["late_count"],
+            "punctuality_rate": round(((item["present_count"] - item["late_count"]) / p_cnt) * 100, 1),
+            "active_employees_count": len(item["active_employees"]),
+        })
+
+    # Punctuality & Averages
+    tot_active_mins = max(1, total_logged_minutes)
+    working_pct = round((working_minutes / tot_active_mins) * 100, 1)
+    meeting_pct = round((meeting_minutes / tot_active_mins) * 100, 1)
+    disc_pct = round((discussion_minutes / tot_active_mins) * 100, 1)
+    call_pct = round((client_call_minutes / tot_active_mins) * 100, 1)
+    break_pct = round((break_minutes / tot_active_mins) * 100, 1)
+    training_pct = round((training_minutes / tot_active_mins) * 100, 1)
+    prod_pct = round((total_productive_minutes / tot_active_mins) * 100, 1)
+
+    on_time_count = max(0, present_count - late_count)
+    punctuality_rate = round((on_time_count / max(1, present_count)) * 100, 1)
+
+    num_active_emps = max(1, len(unique_employees))
+    avg_daily_hours = round((total_logged_minutes / 60) / max(1, len(formatted_daily_trends) * num_active_emps), 1)
+
+    # Format department breakdown
+    dept_list = []
+    for d, d_acc in dept_accumulators.items():
+        d_tot = max(1, d_acc["total_minutes"])
+        d_work = round((d_acc["working_minutes"] / d_tot) * 100, 1)
+        d_meet = round((d_acc["meeting_minutes"] / d_tot) * 100, 1)
+        d_disc = round((d_acc["discussion_minutes"] / d_tot) * 100, 1)
+        d_break = round((d_acc["break_minutes"] / d_tot) * 100, 1)
+        d_call = round((d_acc["client_call_minutes"] / d_tot) * 100, 1)
+        d_prod = round((d_acc["total_productive_minutes"] / d_tot) * 100, 1)
+        d_pres = max(1, d_acc["present_count"])
+        d_punct = round(((d_acc["present_count"] - d_acc["late_count"]) / d_pres) * 100, 1)
+
+        d_stats = {
+            "department": d,
+            "department_name": d_acc["department_name"],
+            "headcount": max(d_acc["headcount"], len(d_acc["unique_employees"])),
+            "active_employees": len(d_acc["unique_employees"]),
+            "total_minutes": d_acc["total_minutes"],
+            "total_hours": round(d_acc["total_minutes"] / 60, 1),
+            "working_hours": round(d_acc["working_minutes"] / 60, 1),
+            "working_percentage": d_work,
+            "meeting_hours": round(d_acc["meeting_minutes"] / 60, 1),
+            "meeting_percentage": d_meet,
+            "discussion_hours": round(d_acc["discussion_minutes"] / 60, 1),
+            "discussion_percentage": d_disc,
+            "break_hours": round(d_acc["break_minutes"] / 60, 1),
+            "break_percentage": d_break,
+            "client_call_hours": round(d_acc["client_call_minutes"] / 60, 1),
+            "client_call_percentage": d_call,
+            "productive_hours": round(d_acc["total_productive_minutes"] / 60, 1),
+            "productive_percentage": d_prod,
+            "present_count": d_acc["present_count"],
+            "late_count": d_acc["late_count"],
+            "short_hours_count": d_acc["short_hours_count"],
+            "punctuality_rate": d_punct,
+        }
+
+        # Department AI Report (Appreciation or specific suggestions)
+        d_ai = generate_department_ai_report(d_acc["department_name"], d_stats)
+        d_stats["ai_evaluation"] = d_ai
+        d_stats["score"] = d_ai["score"]
+        d_stats["performance_rate"] = d_ai["performance_rate"]
+        d_stats["performance_rate_label"] = d_ai["performance_rate_label"]
+        d_stats["show_suggestions"] = d_ai["show_suggestions"]
+        d_stats["is_appreciated"] = d_ai["is_appreciated"]
+        d_stats["appreciation"] = d_ai["appreciation"]
+        d_stats["suggestions"] = d_ai["suggestions"]
+
+        dept_list.append(d_stats)
+
+    # Filter out departments with 0 hours unless they have headcount
+    dept_list = [d for d in dept_list if d["total_hours"] > 0 or d["headcount"] > 0]
+    dept_list.sort(key=lambda x: x["total_hours"], reverse=True)
+
+    company_summary = {
+        "total_logged_minutes": total_logged_minutes,
+        "working_minutes": working_minutes,
+        "meeting_minutes": meeting_minutes,
+        "discussion_minutes": discussion_minutes,
+        "client_call_minutes": client_call_minutes,
+        "break_minutes": break_minutes,
+        "training_minutes": training_minutes,
+        "total_productive_minutes": total_productive_minutes,
+        "present_count": present_count,
+        "total_late": late_count,
+        "short_hours_count": short_hours_count,
+        "total_headcount": len(users_map),
+        "unique_employees_count": len(unique_employees),
+        "punctuality_rate": punctuality_rate,
+    }
+
+    # Generate Company-Wide Business AI Report (Appreciation or Focus Suggestions)
+    company_ai = generate_company_business_ai_report(
+        company_stats=company_summary,
+        timeframe=timeframe_clean,
+        date_range_label=date_range_label,
+        departments_data=dept_list,
+    )
+
+    # Generate Department-to-Department Comparative Ranking & Benchmark Analysis
+    dept_comparison = generate_department_comparison(
+        departments_data=dept_list,
+        company_stats=company_summary,
+    )
+
+    return {
+        "timeframe": timeframe_clean,
+        "date_range": {"start": eff_start, "end": eff_end},
+        "date_range_label": date_range_label,
+        "department_filter": department,
+        "company_stats": {
+            "total_headcount": len(users_map),
+            "active_employees_count": len(unique_employees),
+            "total_logged_minutes": total_logged_minutes,
+            "total_logged_hours": round(total_logged_minutes / 60, 1),
+            "avg_daily_hours_per_employee": avg_daily_hours,
+            "present_count": present_count,
+            "late_count": late_count,
+            "short_hours_count": short_hours_count,
+            "punctuality_rate": punctuality_rate,
+            "working_minutes": working_minutes,
+            "working_hours": round(working_minutes / 60, 1),
+            "working_percentage": working_pct,
+            "meeting_minutes": meeting_minutes,
+            "meeting_hours": round(meeting_minutes / 60, 1),
+            "meeting_percentage": meeting_pct,
+            "discussion_minutes": discussion_minutes,
+            "discussion_hours": round(discussion_minutes / 60, 1),
+            "discussion_percentage": disc_pct,
+            "client_call_minutes": client_call_minutes,
+            "client_call_hours": round(client_call_minutes / 60, 1),
+            "client_call_percentage": call_pct,
+            "break_minutes": break_minutes,
+            "break_hours": round(break_minutes / 60, 1),
+            "break_percentage": break_pct,
+            "training_minutes": training_minutes,
+            "training_hours": round(training_minutes / 60, 1),
+            "training_percentage": training_pct,
+            "total_productive_minutes": total_productive_minutes,
+            "total_productive_hours": round(total_productive_minutes / 60, 1),
+            "productive_percentage": prod_pct,
+        },
+        "business_ai": company_ai,
+        "department_comparison": dept_comparison,
+        "department_stats": dept_comparison.get("ranked_departments", dept_list),
+        "daily_trends": formatted_daily_trends,
+    }
 
 
 # ──────────────────────────────────────────────────────────────
@@ -754,3 +2691,437 @@ async def scan_for_lwp(
             marked += 1
 
     return {"date": d.isoformat(), "scanned": scanned, "marked_lwp": marked}
+
+
+# ──────────────────────────────────────────────────────────────
+# Shift Management & Selection
+# Standard: 10:00 - 19:00 (8h work + 1h lunch = 9h span)
+# Second:   11:00 - 20:00 (8h work + 1h lunch = 9h span)
+# ──────────────────────────────────────────────────────────────
+@router.get("/shifts/available")
+async def get_available_shifts(department: Optional[str] = None):
+    """Returns available shifts and current/next week ranges, filtered by department permissions."""
+    today = now_ist().date()
+    cur_mon, cur_sat = get_week_range(today)
+    next_mon, next_sat = get_next_week_range(today)
+    shifts = await get_shifts_for_department(department)
+    return {
+        "shifts": shifts,
+        "default_shift_id": DEFAULT_SHIFT["id"],
+        "normal_work_hours": 8.0,
+        "lunch_break_hours": 1.0,
+        "total_span_hours": 8.0,
+        "weekly_work_hours_standard": 48.0,  # 8h x 6 days (lunch included) or 40h on 5 days
+        "current_week": {"start": cur_mon, "end": cur_sat},
+        "next_week": {"start": next_mon, "end": next_sat},
+    }
+
+
+@router.get("/shifts/my-preference")
+async def get_my_shift_preference(current_user: dict = Depends(get_current_user)):
+    """Returns the current user's active shift for this week, selected shift for next week, and reporting manager info."""
+    user_id = current_user["id"]
+    dept = current_user.get("department")
+    today = now_ist().date()
+    cur_mon, cur_sat = get_week_range(today)
+    next_mon, next_sat = get_next_week_range(today)
+
+    active_shift = await get_employee_active_shift(user_id, today)
+    dept_shifts = await get_shifts_for_department(dept)
+
+    next_pref = await employee_shift_preferences_col.find_one(
+        {"user_id": user_id, "week_start_date": next_mon}, {"_id": 0}
+    )
+    if next_pref and next_pref.get("shift_id"):
+        matched_shift = await get_shift_by_id(next_pref["shift_id"])
+        next_shift = {
+            **(matched_shift or DEFAULT_SHIFT),
+            "selected_at": next_pref.get("updated_at"),
+            "notes": next_pref.get("notes"),
+            "is_custom_selected": True,
+        }
+    else:
+        default_shift_doc = (await get_shift_by_id("shift_standard")) or DEFAULT_SHIFT
+        next_shift = {**default_shift_doc, "is_custom_selected": False, "is_default": True}
+
+    manager = None
+    reports_to = current_user.get("reports_to")
+    if reports_to:
+        manager_doc = await users_col.find_one(
+            {"$or": [{"id": reports_to}, {"employee_id": reports_to}, {"email": reports_to}]},
+            {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "department": 1}
+        )
+        if manager_doc:
+            manager = manager_doc
+
+    has_selected_next = bool(next_pref and next_pref.get("shift_id"))
+    is_monday_today = today.weekday() == 0
+
+    return {
+        "user_id": user_id,
+        "user_name": current_user.get("name"),
+        "department": dept,
+        "is_monday": is_monday_today,
+        "should_prompt_next_week_shift": is_monday_today and not has_selected_next,
+        "current_week": {
+            "range": {"start": cur_mon, "end": cur_sat},
+            "shift": active_shift,
+        },
+        "next_week": {
+            "range": {"start": next_mon, "end": next_sat},
+            "shift": next_shift,
+            "has_selected": has_selected_next,
+        },
+        "reporting_manager": manager,
+        "available_shifts": dept_shifts,
+    }
+
+
+@router.post("/shifts/select")
+async def select_shift_preference(
+    payload: ShiftSelectPayload,
+    current_user: dict = Depends(get_current_user),
+):
+    """Allows an employee to select their shift for next week (or current week).
+    Validates that the shift is permitted for their department.
+    Dispatches a notification to the employee's reporting manager.
+    """
+    chosen_shift = await get_shift_by_id(payload.shift_id)
+    if not chosen_shift:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid shift_id '{payload.shift_id}'"
+        )
+
+    # Department permission validation
+    user_dept = str(current_user.get("department") or "").strip().lower()
+    allowed_depts = [str(d).strip().lower() for d in chosen_shift.get("allowed_departments", ["all"])]
+    if "all" not in allowed_depts and user_dept not in allowed_depts:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Your department '{current_user.get('department')}' is not permitted to choose {chosen_shift.get('name')}. Allowed: {chosen_shift.get('allowed_departments')}"
+        )
+
+    user_id = current_user["id"]
+    today = now_ist().date()
+    if payload.target_week == "current":
+        mon_str, sat_str = get_week_range(today)
+    else:
+        mon_str, sat_str = get_next_week_range(today)
+
+    now_utc = datetime.now(timezone.utc)
+    grace_cutoff = compute_grace_cutoff(chosen_shift.get("start_time", "10:00"), chosen_shift.get("late_threshold_minutes", 15))
+
+    pref_doc = {
+        "user_id": user_id,
+        "user_name": current_user.get("name"),
+        "user_email": current_user.get("email"),
+        "department": current_user.get("department"),
+        "shift_id": payload.shift_id,
+        "shift_name": chosen_shift["name"],
+        "shift_start": chosen_shift["start_time"],
+        "shift_end": chosen_shift["end_time"],
+        "grace_cutoff_time": grace_cutoff,
+        "week_start_date": mon_str,
+        "week_end_date": sat_str,
+        "target_week": payload.target_week,
+        "notes": payload.notes,
+        "updated_at": now_utc,
+    }
+
+    await employee_shift_preferences_col.update_one(
+        {"user_id": user_id, "week_start_date": mon_str},
+        {
+            "$set": pref_doc,
+            "$setOnInsert": {"id": str(uuid.uuid4()), "created_at": now_utc},
+        },
+        upsert=True,
+    )
+
+    # Notify reporting manager
+    reports_to = current_user.get("reports_to")
+    manager_notified = None
+    if reports_to:
+        manager = await users_col.find_one(
+            {"$or": [{"id": reports_to}, {"employee_id": reports_to}, {"email": reports_to}]},
+            {"_id": 0, "id": 1, "name": 1, "email": 1}
+        )
+        if manager:
+            notif = {
+                "id": str(uuid.uuid4()),
+                "user_id": manager["id"],
+                "type": "shift_selection",
+                "title": f"Shift Selected: {current_user.get('name')}",
+                "message": f"{current_user.get('name')} ({current_user.get('department') or 'Team'}) selected {chosen_shift['name']} for week {mon_str} to {sat_str}.",
+                "read": False,
+                "data": {
+                    "employee_id": user_id,
+                    "employee_name": current_user.get("name"),
+                    "department": current_user.get("department"),
+                    "shift_id": payload.shift_id,
+                    "shift_name": chosen_shift["name"],
+                    "week_start_date": mon_str,
+                    "week_end_date": sat_str,
+                },
+                "created_at": now_utc,
+            }
+            await notifications_col.insert_one(notif)
+            manager_notified = {"id": manager["id"], "name": manager.get("name")}
+
+    return {
+        "message": f"Successfully updated your shift to {chosen_shift['name']} for week {mon_str} to {sat_str}",
+        "shift": chosen_shift,
+        "week_range": {"start": mon_str, "end": sat_str},
+        "manager_notified": manager_notified,
+    }
+
+
+@router.get("/shifts/team-schedules")
+async def get_team_shift_schedules(
+    week: str = "next",  # "current" or "next"
+    current_user: dict = Depends(get_current_user),
+):
+    """Returns shift selections of direct reports for managers."""
+    user_id = current_user["id"]
+    emp_id = current_user.get("employee_id")
+    today = now_ist().date()
+    if week == "current":
+        mon_str, sat_str = get_week_range(today)
+    else:
+        mon_str, sat_str = get_next_week_range(today)
+
+    reports_query = [{"reports_to": user_id}]
+    if emp_id:
+        reports_query.append({"reports_to": emp_id})
+    if current_user.get("email"):
+        reports_query.append({"reports_to": current_user.get("email")})
+
+    team_members = []
+    async for u in users_col.find(
+        {"$or": reports_query, "status": "active"},
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "department": 1, "role": 1, "employee_id": 1}
+    ):
+        pref = await employee_shift_preferences_col.find_one(
+            {"user_id": u["id"], "week_start_date": mon_str}, {"_id": 0}
+        )
+        shift = SHIFTS_BY_ID.get(pref["shift_id"]) if (pref and pref.get("shift_id") in SHIFTS_BY_ID) else DEFAULT_SHIFT
+        team_members.append({
+            "user_id": u["id"],
+            "name": u.get("name"),
+            "email": u.get("email"),
+            "employee_id": u.get("employee_id"),
+            "department": u.get("department"),
+            "role": u.get("role"),
+            "shift": shift,
+            "has_selected": bool(pref and pref.get("shift_id")),
+            "selected_at": pref.get("updated_at") if pref else None,
+            "notes": pref.get("notes") if pref else None,
+        })
+
+    return {
+        "week_range": {"start": mon_str, "end": sat_str},
+        "week_type": week,
+        "team_size": len(team_members),
+        "members": team_members,
+    }
+
+
+@router.get("/shifts/all-tracking")
+async def get_all_shifts_tracking(
+    filter_type: str = "week",  # "week" | "date" | "month"
+    week: str = "next",  # "current" | "next" | "prev" | "custom"
+    week_start: Optional[str] = None,
+    target_date: Optional[str] = None,
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    department: Optional[str] = None,
+    shift_id: Optional[str] = None,
+    current_user: dict = Depends(require_any_permission("attendance.view.all", "users.view")),
+):
+    """Returns company-wide shift tracking for HR and Admin with date-wise, week-wise, and month-wise filtering,
+    department groupings, and employee designations.
+    """
+    today = now_ist().date()
+
+    target_date_str = None
+    target_day_name = None
+    month_val = month or today.month
+    year_val = year or today.year
+
+    if filter_type == "date":
+        if target_date:
+            try:
+                t_date = datetime.strptime(target_date.strip(), "%Y-%m-%d").date()
+            except Exception:
+                t_date = today
+        else:
+            t_date = today
+        target_date_str = t_date.isoformat()
+        target_day_name = t_date.strftime("%A")
+        mon_str, sat_str = get_week_range(t_date)
+        filter_label = f"{target_day_name}, {t_date.strftime('%d %b %Y')}"
+    elif filter_type == "month":
+        try:
+            m_first = date(year_val, month_val, 1)
+        except Exception:
+            m_first = date(today.year, today.month, 1)
+        if today.year == year_val and today.month == month_val:
+            mon_str, sat_str = get_week_range(today)
+        else:
+            mon_str, sat_str = get_week_range(m_first)
+        filter_label = f"{m_first.strftime('%B %Y')}"
+    else:  # filter_type == "week"
+        if week == "current":
+            mon_str, sat_str = get_week_range(today)
+        elif week == "prev":
+            prev_d = today - timedelta(days=7)
+            mon_str, sat_str = get_week_range(prev_d)
+        elif week_start:
+            try:
+                ws = datetime.strptime(week_start.strip(), "%Y-%m-%d").date()
+                mon_str, sat_str = get_week_range(ws)
+            except Exception:
+                mon_str, sat_str = get_next_week_range(today)
+        else:  # "next"
+            mon_str, sat_str = get_next_week_range(today)
+        filter_label = f"Week of {mon_str} to {sat_str}"
+
+    prefs_map = {}
+    async for p in employee_shift_preferences_col.find({"week_start_date": mon_str}, {"_id": 0}):
+        prefs_map[p["user_id"]] = p
+
+    settings = await get_settings()
+    off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+    off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+    off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+    off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+    off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
+
+    punch_map = {}
+    if target_date_str:
+        async for log in attendance_logs_col.find({"date": target_date_str}, {"_id": 0}):
+            # Enrich with office distance info if coordinates exist
+            if log.get("punch_in_lat") and log.get("punch_in_lng") and not log.get("punch_in_distance_meters"):
+                in_info = compute_office_distance_info(log["punch_in_lat"], log["punch_in_lng"], off_lat, off_lng, off_radius, off_name)
+                log["punch_in_distance_meters"] = in_info["distance_meters"]
+                log["punch_in_distance_label"] = in_info["distance_label"]
+                log["punch_in_is_at_office"] = in_info["is_at_office"]
+            log["office_name"] = off_name
+            log["office_address"] = off_addr
+            punch_map[log["user_id"]] = log
+
+    managers_map = {}
+    users_list = []
+    all_depts = set()
+    async for u in users_col.find(
+        {"user_type": "internal", "status": "active"},
+        {
+            "_id": 0, "id": 1, "name": 1, "email": 1, "employee_id": 1,
+            "department": 1, "role": 1, "rbac_role": 1, "designation": 1,
+            "job_title": 1, "reports_to": 1,
+        }
+    ):
+        managers_map[u["id"]] = u.get("name")
+        if u.get("employee_id"):
+            managers_map[u.get("employee_id")] = u.get("name")
+
+        dept = (u.get("department") or "General").strip()
+        all_depts.add(dept)
+
+        if not department or department == "all" or dept.lower() == department.strip().lower():
+            users_list.append(u)
+
+    records = []
+    stats = {
+        "total_employees": len(users_list),
+        "shift_standard": 0,
+        "shift_late": 0,
+        "has_selected": 0,
+        "pending_selection": 0,
+    }
+
+    dept_groups = {}
+
+    for u in users_list:
+        p = prefs_map.get(u["id"])
+        chosen_id = p.get("shift_id") if p else DEFAULT_SHIFT["id"]
+        shift = await get_shift_by_id(chosen_id) or SHIFTS_BY_ID.get(chosen_id, DEFAULT_SHIFT)
+        has_sel = bool(p and p.get("shift_id"))
+
+        if has_sel:
+            stats["has_selected"] += 1
+        else:
+            stats["pending_selection"] += 1
+
+        if chosen_id == "shift_late":
+            stats["shift_late"] += 1
+        else:
+            stats["shift_standard"] += 1
+
+        if shift_id and shift_id != "all" and chosen_id != shift_id:
+            continue
+
+        mgr_name = managers_map.get(u.get("reports_to")) or u.get("reports_to") or "—"
+
+        designation = (
+            u.get("designation") or
+            u.get("job_title") or
+            (u.get("role") or "").replace("_", " ").title() or
+            "Team Member"
+        )
+        user_dept = (u.get("department") or "General").strip()
+
+        grace_cutoff = shift.get("grace_cutoff_time") or compute_grace_cutoff(shift.get("start_time", "10:00"), shift.get("late_threshold_minutes", 15))
+
+        rec = {
+            "user_id": u["id"],
+            "name": u.get("name") or "Employee",
+            "email": u.get("email"),
+            "employee_id": u.get("employee_id") or "—",
+            "designation": designation,
+            "department": user_dept,
+            "manager_name": mgr_name,
+            "shift_id": shift["id"],
+            "shift_name": shift["name"],
+            "shift_start": shift.get("start_time", "10:00"),
+            "shift_end": shift.get("end_time", "19:00"),
+            "grace_cutoff_time": grace_cutoff,
+            "total_span_hours": 8.0,
+            "lunch_break_hours": 1.0,
+            "has_selected": has_sel,
+            "selected_at": p.get("updated_at").isoformat() if p and isinstance(p.get("updated_at"), datetime) else p.get("updated_at") if p else None,
+            "notes": p.get("notes") if p else None,
+            "effective_week": f"{mon_str} to {sat_str}",
+            "target_date": target_date_str,
+            "punch_info": punch_map.get(u["id"]),
+        }
+        records.append(rec)
+
+        if user_dept not in dept_groups:
+            dept_groups[user_dept] = []
+        dept_groups[user_dept].append(rec)
+
+    records.sort(key=lambda r: (r["department"].lower(), r["name"].lower()))
+
+    return {
+        "filter_type": filter_type,
+        "filter_label": filter_label,
+        "week_range": {"start": mon_str, "end": sat_str},
+        "target_date": target_date_str,
+        "target_day_name": target_day_name,
+        "month": month_val,
+        "year": year_val,
+        "week_type": week,
+        "stats": stats,
+        "departments": sorted(list(all_depts)),
+        "office_info": {
+            "name": off_name,
+            "address": off_addr,
+            "latitude": off_lat,
+            "longitude": off_lng,
+            "radius_meters": off_radius,
+            "maps_url": settings.get("office_maps_url", DEFAULT_OFFICE_SETTINGS["office_maps_url"]),
+        },
+        "records": records,
+        "department_groups": dept_groups,
+    }

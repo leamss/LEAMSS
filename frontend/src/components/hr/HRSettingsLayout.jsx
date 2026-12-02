@@ -10,7 +10,6 @@ import {
 const NAV = [
   { key: 'settings', path: '/admin/hr/settings', label: 'Attendance Settings', icon: SettingsIcon },
   { key: 'holidays', path: '/admin/hr/holidays', label: 'Holiday Calendar', icon: Calendar },
-  { key: 'leave-types', path: '/admin/hr/leave-types', label: 'Leave Types & Policies', icon: FileText },
   { key: 'approvers', path: '/admin/hr/approvers', label: 'Approval Configuration', icon: Users },
   { key: 'audit', path: '/admin/hr/audit', label: 'Audit Log', icon: History },
 ];

@@ -14,12 +14,14 @@ import {
   ArrowLeft, Receipt, FileText, Package, ClipboardCheck,
   Download, Check, Clock, AlertCircle, Wallet, Plus, Paperclip,
 } from 'lucide-react';
+import SalarySlipModal from '@/components/payroll/SalarySlipModal';
+import MySalaryPortal from '@/components/payroll/MySalaryPortal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
 
 const TABS = [
-  { id: 'payslips', label: 'Payslips', icon: Receipt, accent: 'emerald' },
+  { id: 'payslips', label: 'My Salary & Payslips', icon: Receipt, accent: 'emerald' },
   { id: 'reimbursements', label: 'Reimbursements', icon: Wallet, accent: 'leamss-orange' },
   { id: 'documents', label: 'Documents', icon: FileText, accent: 'sky' },
   { id: 'assets', label: 'Assets', icon: Package, accent: 'leamss-orange' },
@@ -65,6 +67,7 @@ export default function MyWorkspace() {
   const [reimbursements, setReimbursements] = useState([]);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [viewSlipId, setViewSlipId] = useState(null);
 
   // Reimbursement submit dialog
   const [reimbDialogOpen, setReimbDialogOpen] = useState(false);
@@ -116,16 +119,6 @@ export default function MyWorkspace() {
   useEffect(() => {
     setParams(p => { p.set('tab', tab); return p; }, { replace: true });
   }, [tab, setParams]);
-
-  const downloadPayslipPDF = async (id) => {
-    const token = localStorage.getItem('token');
-    const res = await fetch(`${API}/payslips/${id}/pdf`, { headers: { Authorization: `Bearer ${token}` } });
-    const blob = await res.blob();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `payslip-${id}.pdf`;
-    a.click();
-  };
 
   const submitReimbursement = async () => {
     if (!reimbForm.amount_inr || !reimbForm.description.trim()) {
@@ -264,40 +257,9 @@ export default function MyWorkspace() {
       </header>
 
       <div className="max-w-5xl mx-auto px-4 md:px-6 py-6 space-y-3">
-        {/* PAYSLIPS */}
+        {/* MY SALARY & PAYSLIPS PORTAL */}
         {tab === 'payslips' && (
-          <div data-testid="ws-payslips">
-            {payslips.length === 0 && (
-              <Card className="p-8 text-center text-slate-500 italic" data-testid="ws-payslips-empty">No payslips yet — HR will generate them monthly.</Card>
-            )}
-            {payslips.map(p => (
-              <Card key={p.id} className="p-4 mb-3" data-testid={`payslip-${p.id}`}>
-                <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-base font-semibold text-slate-900">{p.period}</h3>
-                      <Badge className={STATUS_BADGE[p.status] || 'bg-slate-100'}>{p.status}</Badge>
-                    </div>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Gross: ₹ {fmtINR(p.gross_inr)} · Deductions: ₹ {fmtINR(p.total_deductions_inr)}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-xs text-slate-500">Net pay</p>
-                    <p className="text-2xl font-bold text-leamss-orange-600">₹ {fmtINR(p.net_pay_inr)}</p>
-                  </div>
-                  <Button size="sm" variant="outline" onClick={() => downloadPayslipPDF(p.id)} data-testid={`payslip-pdf-${p.id}`}>
-                    <Download className="h-3.5 w-3.5 mr-1" /> PDF
-                  </Button>
-                </div>
-                {p.attendance_summary && (
-                  <p className="text-[10px] text-slate-400 mt-2">
-                    Days present: {p.attendance_summary.present_days} · LWP: {p.attendance_summary.lwp_days}
-                  </p>
-                )}
-              </Card>
-            ))}
-          </div>
+          <MySalaryPortal payslips={payslips} onOpenSlip={setViewSlipId} />
         )}
 
         {/* REIMBURSEMENTS */}
@@ -631,6 +593,19 @@ export default function MyWorkspace() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <SalarySlipModal
+        payslipId={viewSlipId}
+        open={Boolean(viewSlipId)}
+        onOpenChange={(open) => { if (!open) setViewSlipId(null); }}
+        employeeFallback={user ? {
+          full_name: user.full_name,
+          email: user.email,
+          employee_code: user.employee_code,
+          department: user.department,
+          designation: user.designation,
+        } : null}
+      />
     </div>
   );
 }

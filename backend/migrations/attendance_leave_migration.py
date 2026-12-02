@@ -37,8 +37,11 @@ DEFAULT_SETTINGS = {
     "key": "global",
     "office_start_time": "10:00",
     "office_end_time": "19:00",
-    "min_work_hours": 9,
-    "late_threshold_minutes": 10,  # grace period — punch after 10:10 = late
+    "min_work_hours": 8.0,
+    "weekly_work_hours": 48.0,
+    "overtime_enabled": True,
+    "overtime_grace_minutes": 0,
+    "late_threshold_minutes": 15,  # grace period — punch after 10:15 = late
     "late_marks_for_leave_deduction": 3,
     "enforce_work_hours_compensation": True,
     "enforce_sandwich_leave": True,
@@ -80,7 +83,7 @@ LEAVE_TYPES = [
         "key": "sick_leave",
         "name": "Sick Leave",
         "short_code": "SL",
-        "annual_quota": 12,
+        "annual_quota": 6,  # ⭐ 6 days / year (medical cert required for > 2 days)
         "monthly_cap": 0,  # no cap
         "max_consecutive": 7,
         "carry_forward": False,
@@ -96,7 +99,7 @@ LEAVE_TYPES = [
         "key": "earned_leave",
         "name": "Earned Leave",
         "short_code": "EL",
-        "annual_quota": 24,
+        "annual_quota": 0,  # ⭐ Accrual based (1d / 20d worked after 180d service), granted by Admin
         "monthly_cap": 0,
         "max_consecutive": 7,
         "carry_forward": True,
@@ -172,6 +175,54 @@ LEAVE_TYPES = [
         "is_system": True,
         "sort_order": 7,
     },
+    {
+        "key": "posh_legal",
+        "name": "POSH & Legal Proceedings Leave",
+        "short_code": "POSH",
+        "annual_quota": 90,
+        "monthly_cap": 0,
+        "max_consecutive": 90,
+        "carry_forward": False,
+        "carry_forward_cap": 0,
+        "requires_proof_after_days": 0,
+        "min_notice_days": 0,
+        "color": "#8b5cf6",
+        "applicable_to": ["all"],
+        "is_system": True,
+        "sort_order": 8,
+    },
+    {
+        "key": "bereavement_leave",
+        "name": "Bereavement Leave",
+        "short_code": "BL",
+        "annual_quota": 3,
+        "monthly_cap": 0,
+        "max_consecutive": 3,
+        "carry_forward": False,
+        "carry_forward_cap": 0,
+        "requires_proof_after_days": 0,
+        "min_notice_days": 0,
+        "color": "#64748b",
+        "applicable_to": ["all"],
+        "is_system": True,
+        "sort_order": 9,
+    },
+    {
+        "key": "marriage_leave",
+        "name": "Marriage Leave",
+        "short_code": "MARR",
+        "annual_quota": 3,
+        "monthly_cap": 0,
+        "max_consecutive": 3,
+        "carry_forward": False,
+        "carry_forward_cap": 0,
+        "requires_proof_after_days": 0,
+        "min_notice_days": 15,
+        "color": "#f59e0b",
+        "applicable_to": ["all"],
+        "is_system": True,
+        "sort_order": 10,
+    },
 ]
 
 
@@ -208,8 +259,12 @@ async def _seed_leave_types():
     for lt in LEAVE_TYPES:
         existing = await leave_types_col.find_one({"key": lt["key"]}, {"_id": 0})
         if existing:
-            await leave_types_col.update_one({"key": lt["key"]}, {"$set": {**lt, "updated_at": now}})
-            updated += 1
+            # Do not overwrite admin/HR-configured quotas, caps, or policy rules
+            missing = {k: v for k, v in lt.items() if k not in existing}
+            if missing:
+                await leave_types_col.update_one({"key": lt["key"]}, {"$set": missing})
+                updated += 1
+            continue
         else:
             doc = {"id": str(uuid.uuid4()), **lt, "is_active": True, "created_at": now}
             await leave_types_col.insert_one(doc)
@@ -250,16 +305,28 @@ async def _backfill_leave_balances():
         {"_id": 0, "id": 1, "name": 1, "gender": 1}
     ):
         for lt in leave_types:
-            # Skip if balance doc already exists
+            # Check if balance doc exists
             existing = await leave_balances_col.find_one(
                 {"user_id": user["id"], "leave_type_key": lt["key"], "year": year},
-                {"_id": 0, "id": 1}
+                {"_id": 0}
             )
             if existing:
+                # Fix legacy 24 seed for earned leave if employee has 0 earned grants
+                if lt["key"] == "earned_leave" and existing.get("earned", 0) == 0 and existing.get("available") == 24:
+                    await leave_balances_col.update_one(
+                        {"user_id": user["id"], "leave_type_key": "earned_leave", "year": year},
+                        {"$set": {"available": 0, "opening_balance": 0, "earned": 0}}
+                    )
+                # Fix legacy 12 seed for sick leave to statutory 6
+                if lt["key"] == "sick_leave" and existing.get("available") == 12 and existing.get("used", 0) == 0:
+                    await leave_balances_col.update_one(
+                        {"user_id": user["id"], "leave_type_key": "sick_leave", "year": year},
+                        {"$set": {"available": 6, "opening_balance": 6}}
+                    )
                 skipped += 1
                 continue
-            # LWP / comp_off start at 0 — they're earned/auto
-            opening = lt["annual_quota"] if lt["key"] not in ("lwp", "comp_off") else 0
+            # LWP / comp_off / earned_leave start at 0 — they're earned based on work performed
+            opening = lt["annual_quota"] if lt["key"] not in ("lwp", "comp_off", "earned_leave") else 0
             await leave_balances_col.insert_one({
                 "id": str(uuid.uuid4()),
                 "user_id": user["id"],

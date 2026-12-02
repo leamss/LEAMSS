@@ -115,8 +115,10 @@ from routers.departments import router as departments_router
 from routers.rbac_admin import router as rbac_admin_router
 from routers.admin_users import router as admin_users_router
 from routers.attendance import router as attendance_router
+from routers.policy6 import router as policy6_router
 from routers.leaves import router as leaves_router
 from routers.hr_admin import router as hr_admin_router
+from routers.totp import router as totp_router
 from routers.targets import router as targets_router
 from routers.express_sales import router as express_sales_router
 from routers.vendors import router as vendors_router
@@ -526,6 +528,51 @@ async def startup():
                     replace_existing=True,
                 )
 
+                # Recurring Leave Quota Crediting
+                try:
+                    from routers.hr_admin import auto_credit_recurring_leave_quotas
+                    _digest_scheduler.add_job(
+                        auto_credit_recurring_leave_quotas,
+                        CronTrigger(hour=0, minute=5, timezone="UTC"),
+                        id="auto_credit_leave_quotas_nightly",
+                        replace_existing=True,
+                    )
+                    import asyncio
+                    asyncio.create_task(auto_credit_recurring_leave_quotas())
+                except Exception as e:
+                    print(f"[HR Leave Scheduler ERROR] {e}")
+
+                # Automated Monthly Payslips
+                try:
+                    from routers.payroll import auto_generate_monthly_payslips
+                    _digest_scheduler.add_job(
+                        auto_generate_monthly_payslips,
+                        CronTrigger(day=1, hour=1, minute=0, timezone="UTC"),
+                        id="monthly_auto_payslips",
+                        replace_existing=True,
+                    )
+                except Exception as e:
+                    print(f"[Payroll Scheduler ERROR] {e}")
+
+                # Daily 11:00 PM IST Auto Punch-Out for unclosed employee shifts
+                try:
+                    from core.attendance_logic import auto_punch_out_unclosed_shifts
+
+                    async def _nightly_auto_punch_out_job():
+                        return await auto_punch_out_unclosed_shifts(force=True)
+
+                    _digest_scheduler.add_job(
+                        _nightly_auto_punch_out_job,
+                        CronTrigger(hour=23, minute=0, timezone="Asia/Kolkata"),
+                        id="attendance_auto_punch_out_11pm_ist",
+                        replace_existing=True,
+                    )
+                    import asyncio
+                    asyncio.create_task(auto_punch_out_unclosed_shifts())
+                    print("[Attendance Scheduler] Daily 11:00 PM IST Auto Punch-Out job active")
+                except Exception as e:
+                    print(f"[Attendance Scheduler ERROR] {e}")
+
                 _digest_scheduler.start()
                 app.state.digest_scheduler = _digest_scheduler
                 try:
@@ -811,7 +858,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           legal_archive_router, agreement_templates_router, pa_agreements_router,
           eligibility_router, eligibility_kb_router, eligibility_profiles_router, eligibility_info_sheet_router, doc_expiry_router, visa_compare_router, share_links_router, audit_insights_router,
           employees_router, departments_router, rbac_admin_router, admin_users_router,
-          attendance_router, leaves_router, hr_admin_router, express_sales_router, vendors_router,
+          policy6_router, attendance_router, leaves_router, hr_admin_router, totp_router, express_sales_router, vendors_router,
           pa_allocations_router, sales_commission_router,
           cm_earnings_router, partner_earnings_router, vendor_portal_router, payouts_router, people_router,
           cockpit_router, website_sync_router, anz_intel_router, public_atlas_router,

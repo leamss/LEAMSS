@@ -5,13 +5,13 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
-import { Plus, X, History, Pencil, Trash2, EyeOff, Eye, AlertTriangle, Sparkles } from 'lucide-react';
+import { Plus, X, History, Pencil, Trash2, EyeOff, Eye, AlertTriangle, Sparkles, Zap, Calendar, Clock, CheckCircle2 } from 'lucide-react';
 import HRSettingsLayout from '@/components/hr/HRSettingsLayout';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
 
-const PRESET_COLORS = [
+export const PRESET_COLORS = [
   { name: 'Blue',    hex: '#3b82f6' },
   { name: 'Red',     hex: '#ef4444' },
   { name: 'Green',   hex: '#10b981' },
@@ -25,6 +25,33 @@ const PRESET_COLORS = [
   { name: 'Rose',    hex: '#f43f5e' },
   { name: 'Gray',    hex: '#737373' },
 ];
+
+export function getLeaveDayFactorBadge(key) {
+  switch (key) {
+    case 'casual_leave':
+      return { text: '+1.0 Day Factor (1d/mo cap)', color: 'bg-blue-50 text-blue-700 border-blue-200' };
+    case 'sick_leave':
+      return { text: '+1.0 Day Factor (Proof > 2d)', color: 'bg-rose-50 text-rose-700 border-rose-200' };
+    case 'earned_leave':
+      return { text: '+1.0 Day Factor (1d / 20d work)', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    case 'comp_off':
+      return { text: '+1.0 Day Factor (Compensatory)', color: 'bg-purple-50 text-purple-700 border-purple-200' };
+    case 'lwp':
+      return { text: '-1.0 Day Cut (Unpaid Absence)', color: 'bg-slate-100 text-slate-700 border-slate-300' };
+    case 'maternity_leave':
+      return { text: '+1.0 Day Factor (Statutory Right)', color: 'bg-pink-50 text-pink-700 border-pink-200' };
+    case 'paternity_leave':
+      return { text: '+1.0 Day Factor (Statutory Right)', color: 'bg-cyan-50 text-cyan-700 border-cyan-200' };
+    case 'posh_legal':
+      return { text: '+1.0 Day Factor (Legal Right Protection)', color: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+    case 'bereavement_leave':
+      return { text: '+1.0 Day Factor (Compassionate)', color: 'bg-slate-100 text-slate-700 border-slate-300' };
+    case 'marriage_leave':
+      return { text: '+1.0 Day Factor (15d notice)', color: 'bg-amber-50 text-amber-700 border-amber-200' };
+    default:
+      return { text: '+1.0 Day Factor (Paid Leave)', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+  }
+}
 
 export default function LeaveTypesManager() {
   const [types, setTypes] = useState([]);
@@ -176,7 +203,7 @@ export default function LeaveTypesManager() {
 }
 
 
-function LeaveTypeCard({ lt, onEdit, onDelete, onToggleActive }) {
+export function LeaveTypeCard({ lt, onEdit, onDelete, onToggleActive }) {
   const stats = lt.stats || {};
   const isInactive = !lt.is_active;
   const isDeleted = lt.soft_deleted;
@@ -199,6 +226,17 @@ function LeaveTypeCard({ lt, onEdit, onDelete, onToggleActive }) {
             </h3>
             <p className="text-[10px] text-slate-400 uppercase tracking-wide mt-0.5 font-mono">{lt.key}</p>
             {lt.description && <p className="text-[11px] text-slate-600 mt-1">{lt.description}</p>}
+            <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+              <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${getLeaveDayFactorBadge(lt.key).color}`}>
+                {getLeaveDayFactorBadge(lt.key).text}
+              </span>
+              {lt.auto_credit_enabled && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <Zap className="h-2.5 w-2.5 text-indigo-600" />
+                  Auto: {lt.credit_frequency ? lt.credit_frequency.charAt(0).toUpperCase() + lt.credit_frequency.slice(1) : 'Quarterly'} ({lt.credit_days_per_cycle ?? Math.max(0.5, Math.round(((lt.annual_quota || 0) / 4) * 2) / 2)}d)
+                </span>
+              )}
+            </div>
           </div>
           <div className="flex items-center gap-1">
             {!isDeleted && (
@@ -280,7 +318,7 @@ function LeaveTypeCard({ lt, onEdit, onDelete, onToggleActive }) {
 }
 
 
-function SummaryRow({ label, value, unit }) {
+export function SummaryRow({ label, value, unit }) {
   return (
     <div className="flex items-center justify-between text-xs">
       <span className="text-slate-600">{label}</span>
@@ -295,7 +333,7 @@ function SummaryRow({ label, value, unit }) {
 // ─────────────────────────────────────────────────────────────────
 // Edit / Create Modal — handles both modes
 // ─────────────────────────────────────────────────────────────────
-function EditCreateModal({ mode, item, onClose, onSuccess }) {
+export function EditCreateModal({ mode, item, onClose, onSuccess }) {
   const initial = mode === 'edit' ? { ...item } : {
     key: '',
     name: '',
@@ -310,12 +348,110 @@ function EditCreateModal({ mode, item, onClose, onSuccess }) {
     color: '#6366f1',
     description: '',
     applicable_to: ['all'],
+    credit_frequency: 'quarterly',
+    auto_credit_enabled: false,
+    credit_days_per_cycle: 3,
   };
   const [form, setForm] = useState(initial);
   const [submitting, setSubmitting] = useState(false);
 
+  // Auto-crediting state & calculations
+  const calculateSuggestedDays = (cycle, annualQ, monthlyC) => {
+    const aq = parseFloat(annualQ) || 0;
+    const mc = parseFloat(monthlyC) || 0;
+    if (cycle === 'annually') {
+      return aq;
+    }
+    if (cycle === 'quarterly') {
+      return Math.max(0.5, Math.round((aq / 4) * 2) / 2);
+    }
+    if (cycle === 'monthly') {
+      return mc > 0 ? mc : Math.max(0.5, Math.round((aq / 12) * 2) / 2) || 1.0;
+    }
+    return 1.0;
+  };
+
+  const getPeriodDetails = (dateStr, cycle) => {
+    if (!dateStr) return { label: 'Selected Period', key: 'custom', year: new Date().getFullYear() };
+    const d = new Date(dateStr);
+    const year = isNaN(d.getFullYear()) ? new Date().getFullYear() : d.getFullYear();
+    const month = isNaN(d.getMonth()) ? new Date().getMonth() : d.getMonth();
+    const quarter = Math.floor(month / 3) + 1;
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+    if (cycle === 'quarterly') {
+      return { label: `Q${quarter} ${year}`, key: `Q${quarter}_${year}`, year, quarter: `Q${quarter}` };
+    }
+    if (cycle === 'annually') {
+      return { label: `Annual ${year}`, key: `annual_${year}`, year };
+    }
+    if (cycle === 'monthly') {
+      return { label: `${monthNames[month]} ${year}`, key: `${year}_${String(month + 1).padStart(2, '0')}`, year, month: month + 1 };
+    }
+    return { label: `Custom (${dateStr})`, key: `custom_${dateStr.replace(/-/g, '')}`, year };
+  };
+
+  const [creditCycle, setCreditCycle] = useState(item?.credit_frequency || 'quarterly');
+  const [creditDate, setCreditDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [creditDays, setCreditDays] = useState(() => (item?.credit_days_per_cycle != null && item.credit_days_per_cycle > 0) ? item.credit_days_per_cycle : calculateSuggestedDays(item?.credit_frequency || 'quarterly', initial.annual_quota, initial.monthly_cap));
+  const [autoCreditOnSave, setAutoCreditOnSave] = useState(() => mode === 'edit' ? !!item?.auto_credit_enabled : false);
+  const [creditingNow, setCreditingNow] = useState(false);
+  const [creditReason, setCreditReason] = useState('');
+
   const isSystem = mode === 'edit' && form.is_system;
   const setF = (k, v) => setForm({ ...form, [k]: v });
+
+  const handleCycleChange = (cycle) => {
+    setCreditCycle(cycle);
+    if (cycle !== 'custom') {
+      setCreditDays(calculateSuggestedDays(cycle, form.annual_quota, form.monthly_cap));
+    }
+  };
+
+  useEffect(() => {
+    if (creditCycle !== 'custom') {
+      setCreditDays(calculateSuggestedDays(creditCycle, form.annual_quota, form.monthly_cap));
+    }
+  }, [form.annual_quota, form.monthly_cap, creditCycle]);
+
+  const handleDirectCredit = async () => {
+    if (form.key === 'lwp') {
+      toast.error('LWP is unpaid leave and cannot be credited to bucket list.');
+      return;
+    }
+    const daysNum = parseFloat(creditDays);
+    if (!daysNum || daysNum <= 0) {
+      toast.error('Please specify valid days to credit (> 0)');
+      return;
+    }
+    const period = getPeriodDetails(creditDate, creditCycle);
+    const leaveName = form.name || form.key;
+    if (!window.confirm(`Credit ${daysNum} day(s) of "${leaveName}" for ${period.label} (Effective: ${creditDate}) to all active employees' bucket list now?`)) {
+      return;
+    }
+    setCreditingNow(true);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await axios.post(`${API}/hr/leaves/credit-quota`, {
+        leave_type_key: form.key,
+        days: daysNum,
+        credit_date: creditDate,
+        period_type: creditCycle,
+        period_label: period.label,
+        year: period.year,
+        quarter: period.quarter,
+        month: period.month,
+        reason: creditReason || `${leaveName} Quota Credit for ${period.label} (Effective: ${creditDate})`,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+
+      toast.success(res.data?.message || `Successfully credited ${daysNum} day(s) to employees!`);
+      onSuccess();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Credit failed');
+    } finally {
+      setCreditingNow(false);
+    }
+  };
 
   const submit = async () => {
     if (mode === 'create') {
@@ -330,40 +466,60 @@ function EditCreateModal({ mode, item, onClose, onSuccess }) {
     setSubmitting(true);
     try {
       const token = localStorage.getItem('token');
+      const currentForm = {
+        ...form,
+        credit_frequency: creditCycle,
+        auto_credit_enabled: autoCreditOnSave,
+        credit_days_per_cycle: parseFloat(creditDays) || 0,
+      };
+
       if (mode === 'edit') {
         // Build diff
         const allowedFields = isSystem
-          ? ['annual_quota', 'monthly_cap', 'max_consecutive', 'min_notice_days', 'requires_proof_after_days', 'color', 'description', 'carry_forward', 'carry_forward_cap', 'is_active']
-          : ['name', 'annual_quota', 'monthly_cap', 'max_consecutive', 'min_notice_days', 'requires_proof_after_days', 'color', 'description', 'carry_forward', 'carry_forward_cap', 'is_active'];
+          ? ['annual_quota', 'monthly_cap', 'max_consecutive', 'min_notice_days', 'requires_proof_after_days', 'color', 'description', 'carry_forward', 'carry_forward_cap', 'is_active', 'credit_frequency', 'auto_credit_enabled', 'credit_days_per_cycle']
+          : ['name', 'annual_quota', 'monthly_cap', 'max_consecutive', 'min_notice_days', 'requires_proof_after_days', 'color', 'description', 'carry_forward', 'carry_forward_cap', 'is_active', 'credit_frequency', 'auto_credit_enabled', 'credit_days_per_cycle'];
         const payload = {};
         for (const f of allowedFields) {
-          if (JSON.stringify(form[f]) !== JSON.stringify(item[f])) {
-            payload[f] = form[f];
+          if (JSON.stringify(currentForm[f]) !== JSON.stringify(item[f])) {
+            payload[f] = currentForm[f];
           }
         }
-        if (Object.keys(payload).length === 0) {
+        if (Object.keys(payload).length > 0) {
+          await axios.patch(`${API}/hr/leave-types/${item.key}`, payload, { headers: { Authorization: `Bearer ${token}` } });
+          toast.success(`${item.name} rules updated`);
+        } else if (!autoCreditOnSave) {
           toast.info('No changes to save');
           setSubmitting(false);
           return;
         }
-        // Get usage stats before save
-        let usageMsg = '';
-        try {
-          const u = await axios.get(`${API}/hr/leave-types/${item.key}/usage`, { headers: { Authorization: `Bearer ${token}` } });
-          if (u.data?.stats?.employees_used > 0) {
-            usageMsg = `\n\n${u.data.stats.employees_used} employee(s) currently use this type. ${u.data.stats.active_applications} active application(s) exist. Changes take effect immediately.`;
-          }
-        } catch (e) {}
-        if (!window.confirm(`Save ${Object.keys(payload).length} change(s)?${usageMsg}`)) {
-          setSubmitting(false);
-          return;
-        }
-        await axios.patch(`${API}/hr/leave-types/${item.key}`, payload, { headers: { Authorization: `Bearer ${token}` } });
-        toast.success(`${item.name} updated`);
       } else {
-        await axios.post(`${API}/hr/leave-types`, form, { headers: { Authorization: `Bearer ${token}` } });
+        await axios.post(`${API}/hr/leave-types`, currentForm, { headers: { Authorization: `Bearer ${token}` } });
         toast.success(`Leave type "${form.name}" created`);
       }
+
+      // Automatically credit active employee bucket lists if checked
+      if (autoCreditOnSave && form.key !== 'lwp' && parseFloat(creditDays) > 0) {
+        const period = getPeriodDetails(creditDate, creditCycle);
+        const leaveName = form.name || form.key;
+        try {
+          const creditRes = await axios.post(`${API}/hr/leaves/credit-quota`, {
+            leave_type_key: form.key,
+            days: parseFloat(creditDays),
+            credit_date: creditDate,
+            period_type: creditCycle,
+            period_label: period.label,
+            year: period.year,
+            quarter: period.quarter,
+            month: period.month,
+            reason: creditReason || `${leaveName} Quota Credit for ${period.label} (Effective: ${creditDate})`,
+          }, { headers: { Authorization: `Bearer ${token}` } });
+
+          toast.success(creditRes.data?.message || `Credited ${creditDays} day(s) to all employee buckets!`);
+        } catch (err) {
+          toast.warning(`Saved rules, but employee crediting failed: ${err.response?.data?.detail || err.message}`);
+        }
+      }
+
       onSuccess();
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Save failed');
@@ -372,10 +528,12 @@ function EditCreateModal({ mode, item, onClose, onSuccess }) {
     }
   };
 
+  const periodInfo = getPeriodDetails(creditDate, creditCycle);
+
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 overflow-y-auto" onClick={onClose}>
-      <Card className="max-w-2xl w-full p-5 bg-white my-8" onClick={(e) => e.stopPropagation()} data-testid="edit-modal">
-        <div className="flex items-center justify-between mb-4">
+      <Card className="max-w-2xl w-full p-5 bg-white my-8 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()} data-testid="edit-modal">
+        <div className="flex items-center justify-between mb-4 sticky top-0 bg-white z-10 pb-2 border-b">
           <div>
             <h2 className="text-lg font-bold">
               {mode === 'edit' ? `Edit ${item.name}` : 'Create Custom Leave Type'}
@@ -403,10 +561,10 @@ function EditCreateModal({ mode, item, onClose, onSuccess }) {
               <input value={form.short_code} onChange={(e) => setF('short_code', e.target.value.toUpperCase())} maxLength={8} className="w-full px-3 py-2 border rounded text-sm uppercase font-mono" data-testid="modal-short" />
             </FormField>
           )}
-          <FormField label="Annual Quota">
-            <input type="number" min="0" value={form.annual_quota || 0} onChange={(e) => setF('annual_quota', parseInt(e.target.value) || 0)} className="w-full px-3 py-2 border rounded text-sm" data-testid="modal-quota" />
+          <FormField label="Annual Quota (Full Year Days)">
+            <input type="number" min="0" value={form.annual_quota || 0} onChange={(e) => setF('annual_quota', parseInt(e.target.value) || 0)} className="w-full px-3 py-2 border rounded text-sm font-semibold" data-testid="modal-quota" />
           </FormField>
-          <FormField label="Monthly Cap" hint="0 = no cap">
+          <FormField label="Monthly Cap" hint="0 = no monthly cap">
             <input type="number" min="0" value={form.monthly_cap || 0} onChange={(e) => setF('monthly_cap', parseInt(e.target.value) || 0)} className="w-full px-3 py-2 border rounded text-sm" data-testid="modal-monthly" />
           </FormField>
           <FormField label="Max Consecutive (days)">
@@ -491,10 +649,148 @@ function EditCreateModal({ mode, item, onClose, onSuccess }) {
           </FormField>
         </div>
 
-        <div className="flex gap-2 justify-end pt-4 mt-4 border-t border-slate-200">
+        {/* Automatic Bucket Crediting & Quota Distribution */}
+        <div className="mt-4 pt-4 border-t border-slate-200">
+          <div className="bg-gradient-to-r from-blue-50/90 via-indigo-50/80 to-teal-50/90 p-4 rounded-xl border border-indigo-200 shadow-2xs space-y-3.5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 bg-indigo-600 text-white rounded-lg shadow-2xs">
+                  <Zap className="h-4 w-4" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-xs uppercase text-indigo-950 flex items-center gap-1.5">
+                    Employee Bucket Crediting & Quota Distribution
+                  </h4>
+                  <p className="text-[11px] text-indigo-800">
+                    Credit quota directly into all internal employee buckets by frequency & effective date
+                  </p>
+                </div>
+              </div>
+              <Badge className="bg-indigo-600 text-white text-[10px] px-2.5 py-0.5">
+                {periodInfo.label}
+              </Badge>
+            </div>
+
+            {form.key === 'lwp' ? (
+              <div className="p-3 bg-white/90 rounded-lg border border-slate-200 text-xs text-slate-600 flex items-center gap-2">
+                <span>ℹ️</span>
+                <span>Loss of Pay (LWP) is unpaid leave. It is deducted from Day Factor and does not receive bucket quota credits.</span>
+              </div>
+            ) : (
+              <>
+                {/* Frequency Selector: Quarterly, Annually, Custom, Monthly */}
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 uppercase block mb-1.5">
+                    Crediting Frequency
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      { id: 'quarterly', label: 'Quarterly', hint: '4x / yr (e.g. Q1-Q4)', icon: '📅' },
+                      { id: 'annually', label: 'Annually', hint: '1x / yr (Full Quota)', icon: '📆' },
+                      { id: 'custom', label: 'Custom', hint: 'Ad-hoc / Manual Days', icon: '⚙️' },
+                      { id: 'monthly', label: 'Monthly', hint: '12x / yr (Per Month)', icon: '🗓️' },
+                    ].map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => handleCycleChange(c.id)}
+                        className={`p-2.5 rounded-lg border text-left transition-all ${
+                          creditCycle === c.id
+                            ? 'border-indigo-600 bg-white ring-2 ring-indigo-500/20 shadow-xs'
+                            : 'border-slate-200 bg-white/70 hover:bg-white text-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-bold text-xs text-slate-900">
+                          <span>{c.icon}</span> {c.label}
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">{c.hint}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Date Picker & Calculated Days */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 uppercase block mb-1">
+                      Effective Credit Date
+                    </label>
+                    <input
+                      type="date"
+                      value={creditDate}
+                      onChange={(e) => setCreditDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border rounded-md text-xs bg-white font-medium shadow-2xs"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Target Period: <strong className="text-indigo-900">{periodInfo.label}</strong>
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 uppercase block mb-1">
+                      Calculated Quota to Credit (Days)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.5"
+                        value={creditDays}
+                        onChange={(e) => setCreditDays(parseFloat(e.target.value) || 0)}
+                        className="w-28 px-2.5 py-1.5 border rounded-md text-xs bg-white font-bold text-indigo-950 shadow-2xs"
+                      />
+                      <span className="text-xs text-slate-600 font-medium">days / employee</span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      {creditCycle === 'quarterly' && `Calculated: Annual ${form.annual_quota || 0} ÷ 4 = ${Math.max(0.5, Math.round(((form.annual_quota || 0) / 4) * 2) / 2)}d per quarter`}
+                      {creditCycle === 'annually' && `Calculated: Full Annual Quota of ${form.annual_quota || 0} days`}
+                      {creditCycle === 'monthly' && `Calculated: Monthly rate (${form.monthly_cap || 1}d/mo)`}
+                      {creditCycle === 'custom' && 'Manual credit allocation'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Checkbox & Direct Credit Button */}
+                <div className="pt-2 border-t border-indigo-200/70 flex items-center justify-between flex-wrap gap-2">
+                  <div className="space-y-0.5">
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoCreditOnSave}
+                        onChange={(e) => setAutoCreditOnSave(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
+                      />
+                      <span className="text-xs text-indigo-950 font-semibold">
+                        Enable recurring auto-credit & credit {creditDays} day(s) upon saving
+                      </span>
+                    </label>
+                    <p className="text-[10px] text-indigo-700 pl-6">
+                      {autoCreditOnSave
+                        ? `⚡ Active: Will automatically credit ${creditDays}d every ${creditCycle} (e.g. Q1, Q2, Q3, Q4) to all employees.`
+                        : `Check this to enable continuous automatic crediting on every ${creditCycle} schedule.`}
+                    </p>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={creditingNow || !creditDays || creditDays <= 0}
+                    onClick={handleDirectCredit}
+                    className="border-indigo-400 bg-white text-indigo-700 hover:bg-indigo-50 text-xs font-semibold shadow-2xs"
+                  >
+                    {creditingNow ? 'Crediting...' : `⚡ Credit ${creditDays}d Now`}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex gap-2 justify-end pt-4 mt-4 border-t border-slate-200 sticky bottom-0 bg-white">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={submitting} className="bg-leamss-teal-600 hover:bg-leamss-teal-700" data-testid="modal-submit">
-            {submitting ? 'Saving...' : (mode === 'edit' ? 'Save Changes' : 'Create Leave Type')}
+          <Button onClick={submit} disabled={submitting} className="bg-leamss-teal-600 hover:bg-leamss-teal-700 font-semibold" data-testid="modal-submit">
+            {submitting ? 'Saving...' : autoCreditOnSave ? `Save & Credit ${creditDays}d` : (mode === 'edit' ? 'Save Changes' : 'Create Leave Type')}
           </Button>
         </div>
       </Card>
@@ -503,7 +799,7 @@ function EditCreateModal({ mode, item, onClose, onSuccess }) {
 }
 
 
-function FormField({ label, hint, children }) {
+export function FormField({ label, hint, children }) {
   return (
     <div>
       <label className="text-xs font-semibold text-slate-700 uppercase block">{label}</label>
@@ -517,7 +813,7 @@ function FormField({ label, hint, children }) {
 // ─────────────────────────────────────────────────────────────────
 // Delete Modal (custom types only)
 // ─────────────────────────────────────────────────────────────────
-function DeleteModal({ item, onClose, onSuccess }) {
+export function DeleteModal({ item, onClose, onSuccess }) {
   const [usage, setUsage] = useState(null);
   const [reason, setReason] = useState('');
   const [confirmText, setConfirmText] = useState('');
@@ -633,7 +929,7 @@ function DeleteModal({ item, onClose, onSuccess }) {
 // ─────────────────────────────────────────────────────────────────
 // Deactivate Modal (system types — soft toggle)
 // ─────────────────────────────────────────────────────────────────
-function DeactivateModal({ item, onClose, onSuccess }) {
+export function DeactivateModal({ item, onClose, onSuccess }) {
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
 

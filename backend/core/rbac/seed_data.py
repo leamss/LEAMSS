@@ -459,7 +459,7 @@ ROLES = [
         "ui_modules": [
             "sales_dashboard", "pa_pipeline_all", "lead_pool", "team_targets",
             "team_incentives", "team_commissions", "discount_inbox",
-            "call_logs", "sales_analytics", "team_management",
+            "call_logs", "sales_analytics", "team_management", "leave_approvals",
         ] + SELF_SERVICE_MODULES,
         "reports_to_roles": ["admin_owner"],
         "can_manage_roles": ["sales_manager", "sr_sales_executive", "sales_executive"],
@@ -491,7 +491,7 @@ ROLES = [
         ],
         "ui_modules": [
             "sales_dashboard", "pa_pipeline_team", "lead_pool", "my_targets",
-            "team_targets", "discount_inbox", "call_logs", "team_management",
+            "team_targets", "discount_inbox", "call_logs", "team_management", "leave_approvals",
         ] + SELF_SERVICE_MODULES,
         "reports_to_roles": ["sales_head"],
         "can_manage_roles": ["sr_sales_executive", "sales_executive"],
@@ -596,7 +596,7 @@ ROLES = [
         ],
         "ui_modules": [
             "marketing_dashboard", "campaigns_all", "content_library",
-            "email_campaigns_all", "public_pages", "lead_analytics", "team_management",
+            "email_campaigns_all", "public_pages", "lead_analytics", "team_management", "leave_approvals",
         ] + SELF_SERVICE_MODULES,
         "reports_to_roles": ["admin_owner"],
         "can_manage_roles": ["marketing_executive"],
@@ -646,7 +646,7 @@ ROLES = [
         ],
         "ui_modules": [
             "ops_dashboard", "pa_l2_approval", "cases_all", "doc_verification_queue",
-            "cm_workload", "team_management",
+            "cm_workload", "team_management", "leave_approvals",
         ] + SELF_SERVICE_MODULES,
         "reports_to_roles": ["admin_owner"],
         "can_manage_roles": ["case_manager", "doc_verifier"],
@@ -727,7 +727,7 @@ ROLES = [
         "description": "Employee view, attendance view, leave approval L1, onboarding execute, training assign",
         "permissions": [
             "employee.view.all", "employee.update.own",
-            "attendance.view.all",
+            "attendance.view.own",
             "leave.view.all", "leave.approve.l1",
             "onboarding.view.all", "onboarding.do.any",
             "training.view.all", "training.assign.any",
@@ -763,7 +763,7 @@ ROLES = [
         ],
         "ui_modules": [
             "accounts_dashboard", "invoices_all", "refunds", "commissions",
-            "gst", "vendors", "expenses", "revenue_pnl",
+            "gst", "vendors", "expenses", "revenue_pnl", "leave_approvals",
         ] + SELF_SERVICE_MODULES,
         "reports_to_roles": ["admin_owner"],
         "can_manage_roles": ["accounts_executive"],

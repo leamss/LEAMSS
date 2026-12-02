@@ -1,5 +1,6 @@
 """Email Service — Send transactional emails via Resend, with graceful fallback to in-app notifications"""
 import os
+import re
 import asyncio
 import logging
 import uuid
@@ -8,7 +9,7 @@ from datetime import datetime, timezone
 logger = logging.getLogger("email_service")
 
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
-SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+SENDER_EMAIL = os.environ.get("SENDER_EMAIL") or os.environ.get("SMTP_USER") or "info@leamss.com"
 COMPANY_NAME = "LEAMSS Immigration"
 
 # Check if resend is configured
@@ -20,9 +21,9 @@ try:
         _resend_available = True
         logger.info("Resend email service configured")
     else:
-        logger.warning("No RESEND_API_KEY configured - emails will be logged only")
+        logger.info("No RESEND_API_KEY configured - using configured SMTP / Gmail Workspace mailer")
 except ImportError:
-    logger.warning("Resend library not installed - emails will be logged only")
+    logger.info("Resend library not installed - using configured SMTP / Gmail Workspace mailer")
 
 
 def _build_html(title: str, body: str) -> str:
@@ -43,62 +44,72 @@ def _build_html(title: str, body: str) -> str:
     </div>"""
 
 
-async def send_email(to_email: str, subject: str, title: str, body_html: str, *args, **kwargs) -> dict:
-    """Send an email using configured SMTP / Resend dispatch with graceful fallback."""
+async def send_email(to_email: str, subject: str, title: str, body_html: str) -> dict:
+    """Send an email via Resend (if configured) or SMTP/Gmail Workspace mailer."""
     from core.database import db
     email_logs_col = db["email_logs"]
-    
+
+    to_clean = (to_email or "").strip()
     full_html = _build_html(title, body_html)
-    
+    plain_text = re.sub(r"<[^>]+>", " ", f"{title}\n{body_html}")
+    plain_text = re.sub(r"\s+", " ", plain_text).strip()
+
+    is_test_domain = to_clean.lower().endswith((".local", ".example", ".invalid", ".test"))
+    disable_outbound = os.environ.get("DISABLE_OUTBOUND_EMAIL") == "1"
+
     log_entry = {
         "id": str(uuid.uuid4()),
-        "to": to_email,
+        "to": to_clean,
         "subject": subject,
-        "body": full_html,
-        "body_html": full_html,
         "status": "pending",
         "sent_at": datetime.now(timezone.utc),
-        "provider": "resend" if _resend_available else "smtp"
+        "provider": "resend" if _resend_available else "smtp",
     }
-    
-    if _resend_available:
+
+    if not to_clean or "@" not in to_clean:
+        log_entry["status"] = "failed"
+        log_entry["error"] = "Invalid recipient email address"
+    elif is_test_domain or disable_outbound:
+        log_entry["provider"] = "mock"
+        log_entry["status"] = "mock_sent"
+        logger.info(f"[MOCK] Email to {to_clean}: {subject}")
+    elif _resend_available:
         try:
             params = {
                 "from": SENDER_EMAIL,
-                "to": [to_email],
+                "to": [to_clean],
                 "subject": f"[{COMPANY_NAME}] {subject}",
                 "html": full_html
             }
             result = await asyncio.to_thread(resend.Emails.send, params)
             log_entry["status"] = "sent"
             log_entry["provider_id"] = result.get("id", "")
-            logger.info(f"Email sent via Resend to {to_email}: {subject}")
+            logger.info(f"Email sent via Resend to {to_clean}: {subject}")
         except Exception as e:
             log_entry["status"] = "failed"
             log_entry["error"] = str(e)
-            logger.error(f"Failed to send email to {to_email}: {e}")
+            logger.error(f"Failed to send email via Resend to {to_clean}: {e}")
     else:
         try:
-            from core.mail_dispatch import dispatch_email
-            sender_uid = kwargs.get("sender_user_id") or kwargs.get("user_id")
-            disp_res = await dispatch_email(
-                to_email=to_email,
-                subject=subject,
-                body_html=full_html,
-                user_id=sender_uid,
-                sender_name=COMPANY_NAME,
+            from core.gmail_dwd import send as smtp_send, default_sender
+            sender_addr = default_sender() or os.environ.get("GMAIL_EMAIL") or os.environ.get("SMTP_USER") or SENDER_EMAIL
+            sender_name = os.environ.get("SENDER_NAME") or COMPANY_NAME
+            await smtp_send(
+                sender_email=sender_addr,
+                recipient=to_clean,
+                subject=f"[{COMPANY_NAME}] {subject}",
+                html=full_html,
+                plain=plain_text,
+                sender_name=sender_name,
             )
-            is_ok = disp_res.get("status") in ("delivered", "sent")
-            log_entry["status"] = "sent" if is_ok else disp_res.get("status", "failed")
-            log_entry["provider"] = disp_res.get("provider", "smtp")
-            if not is_ok and disp_res.get("error"):
-                log_entry["error"] = disp_res.get("error")
-            logger.info(f"Email dispatch to {to_email}: status={log_entry['status']} provider={log_entry['provider']}")
+            log_entry["status"] = "sent"
+            log_entry["from"] = sender_addr
+            logger.info(f"Email sent via SMTP to {to_clean}: {subject}")
         except Exception as e:
             log_entry["status"] = "failed"
             log_entry["error"] = str(e)
-            logger.error(f"Failed to dispatch email to {to_email}: {e}")
-    
+            logger.error(f"Failed to send email via SMTP to {to_clean}: {e}")
+
     await email_logs_col.insert_one(log_entry)
     return log_entry
 

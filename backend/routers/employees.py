@@ -98,6 +98,7 @@ class EmployeeUpdate(BaseModel):
     mobile: Optional[str] = None
     designation: Optional[str] = None
     reports_to: Optional[str] = None
+    reporting_manager_id: Optional[str] = None
     team_id: Optional[str] = None
     department: Optional[str] = None
     work_location: Optional[str] = None
@@ -105,6 +106,25 @@ class EmployeeUpdate(BaseModel):
     employment_type: Optional[str] = None
     emergency_contact: Optional[dict] = None
     avatar_url: Optional[str] = None
+
+
+async def _resolve_manager_doc(raw_ref: Optional[str]) -> Optional[dict]:
+    if raw_ref is None:
+        return None
+    ref = str(raw_ref).strip()
+    if not ref or ref.lower() in ("none", "null"):
+        return None
+    import re
+    return await users_col.find_one(
+        {
+            "$or": [
+                {"id": ref},
+                {"employee_id": ref},
+                {"email": {"$regex": f"^{re.escape(ref)}$", "$options": "i"}},
+            ]
+        },
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "employee_id": 1},
+    )
 
 
 # Phase 21.B — Self-service section update payload
@@ -560,9 +580,12 @@ async def create_employee(
     password = payload.password or _gen_password()
     emp_id = await _next_employee_id()
 
-    # 2FA: auto-true if hierarchy_level >= 3 OR explicitly requested
-    auto_2fa = (role_doc.get("hierarchy_level", 0) >= 3)
-    require_2fa = payload.require_2fa if payload.require_2fa is not None else auto_2fa
+    # 2FA: enabled by default for internal employees unless explicitly set to False
+    require_2fa = True if payload.require_2fa is None else payload.require_2fa
+    resolved_mgr = await _resolve_manager_doc(payload.reports_to)
+    canonical_reports_to = resolved_mgr["id"] if resolved_mgr else (
+        payload.reports_to.strip() if payload.reports_to and payload.reports_to.strip().lower() not in ("none", "null", "") else None
+    )
 
     now = datetime.now(timezone.utc)
     doj = now
@@ -583,7 +606,8 @@ async def create_employee(
         "user_type": "internal",
         "department": payload.department,
         "designation": payload.designation,
-        "reports_to": payload.reports_to,
+        "reports_to": canonical_reports_to,
+        "reporting_manager_id": canonical_reports_to,
         "team_id": payload.team_id,
         "employee_id": emp_id,
         "date_of_joining": doj,
@@ -672,7 +696,29 @@ async def update_employee(
     if not user:
         raise HTTPException(status_code=404, detail="Employee not found")
 
-    updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    raw_payload = payload.model_dump(exclude_unset=True)
+    updates = {k: v for k, v in raw_payload.items() if v is not None}
+
+    manager_changed = False
+    new_mgr_doc = None
+    if "reports_to" in raw_payload or "reporting_manager_id" in raw_payload:
+        requested_mgr_ref = raw_payload.get("reports_to") if "reports_to" in raw_payload else raw_payload.get("reporting_manager_id")
+        new_mgr_doc = await _resolve_manager_doc(requested_mgr_ref)
+        cleaned_mgr_val = new_mgr_doc["id"] if new_mgr_doc else (
+            str(requested_mgr_ref).strip()
+            if requested_mgr_ref and str(requested_mgr_ref).strip().lower() not in ("none", "null", "")
+            else None
+        )
+        if cleaned_mgr_val == employee_id:
+            raise HTTPException(status_code=400, detail="Employee cannot report to themselves")
+        old_mgr_ref = user.get("reports_to") or user.get("reporting_manager_id")
+        old_mgr_doc = await _resolve_manager_doc(old_mgr_ref)
+        old_mgr_canonical = old_mgr_doc["id"] if old_mgr_doc else (str(old_mgr_ref).strip() if old_mgr_ref else None)
+        updates["reports_to"] = cleaned_mgr_val
+        updates["reporting_manager_id"] = cleaned_mgr_val
+        if cleaned_mgr_val != old_mgr_canonical:
+            manager_changed = True
+
     if not updates:
         return {"message": "No changes"}
 
@@ -682,8 +728,41 @@ async def update_employee(
         if not dept:
             raise HTTPException(status_code=400, detail=f"Department '{updates['department']}' not found")
 
-    updates["updated_at"] = datetime.now(timezone.utc)
-    await users_col.update_one({"id": employee_id}, {"$set": updates})
+    now = datetime.now(timezone.utc)
+    updates["updated_at"] = now
+    update_ops = {"$set": updates}
+    if manager_changed:
+        update_ops["$unset"] = {"current_mfa_challenge": ""}
+    await users_col.update_one({"id": employee_id}, update_ops)
+
+    if manager_changed:
+        try:
+            await db["notifications"].update_many(
+                {"type": "security_mfa", "employee_id": employee_id, "read": False},
+                {
+                    "$set": {
+                        "read": True,
+                        "invalidated_by_manager_change": True,
+                        "invalidated_at": now,
+                    }
+                },
+            )
+            if new_mgr_doc:
+                await db["notifications"].insert_one({
+                    "id": str(uuid.uuid4()),
+                    "user_id": new_mgr_doc["id"],
+                    "title": f"New Direct Report: {user.get('name', 'Employee')}",
+                    "message": (
+                        f"{user.get('name', 'Employee')} ({user.get('email', '')}) now reports to you. "
+                        "Device-login verification codes and MFA reset controls for this employee are now routed to you."
+                    ),
+                    "type": "reporting_manager_assigned",
+                    "employee_id": employee_id,
+                    "read": False,
+                    "created_at": now,
+                })
+        except Exception:
+            pass
 
     await activity_log_col.insert_one({
         "id": str(uuid.uuid4()),

@@ -42,6 +42,7 @@ import ResumeDirectViewer from '@/pages/ResumeDirectViewer';
 import ForceChangePassword from '@/pages/ForceChangePassword';
 import RequirePermission from '@/components/RequirePermission';
 import MyAttendance from '@/pages/MyAttendance';
+import CompanyAttendanceReport from '@/components/attendance/CompanyAttendanceReport';
 import MyLeaves from '@/pages/MyLeaves';
 import LeaveApprovals from '@/pages/LeaveApprovals';
 import AttendanceSettings from '@/pages/admin/AttendanceSettings';
@@ -350,6 +351,16 @@ function App() {
           <Route path="/admin/reimbursements/all" element={<Reimbursements view="all" />} />
           <Route path="/portal/welcome" element={<PortalWelcome />} />
           <Route path="/portal/attendance" element={<MyAttendance />} />
+          <Route path="/admin/workforce-report" element={
+            <RequirePermission anyOf={['system.view.all', 'attendance.view.all']}>
+              <CompanyAttendanceReport standalone />
+            </RequirePermission>
+          } />
+          <Route path="/portal/workforce-report" element={
+            <RequirePermission anyOf={['system.view.all', 'attendance.view.all']}>
+              <CompanyAttendanceReport standalone />
+            </RequirePermission>
+          } />
           <Route path="/portal/leaves" element={<MyLeaves />} />
           <Route path="/portal/leave-approvals" element={<LeaveApprovals />} />
           <Route path="/admin/hr/settings" element={
