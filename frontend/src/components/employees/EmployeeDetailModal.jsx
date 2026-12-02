@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { User, Shield, Activity, Edit, X, UserCheck, UserX, KeyRound, ArrowRight, Eye, History, Mail, Link2, Copy } from 'lucide-react';
+import { User, Shield, Activity, Edit, X, UserCheck, UserX, KeyRound, ArrowRight, Eye, History, Mail, Link2, Copy, Trash2 } from 'lucide-react';
 import DashboardPreviewModal from './DashboardPreviewModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -37,6 +37,8 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
   const [resetPwdDialog, setResetPwdDialog] = useState({ open: false, delivery: 'show_once', reason: '' });
   const [resetPwdResult, setResetPwdResult] = useState(null);
   const [showPreview, setShowPreview] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const token = localStorage.getItem('token');
 
   // Permission check helpers — same logic as backend
@@ -63,6 +65,15 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
     )
   );
   const [mfaBusy, setMfaBusy] = useState(false);
+  const targetEmailLower = String(user?.email || '').trim().toLowerCase();
+  const targetRoleLower = String(user?.rbac_role || user?.role || '').trim().toLowerCase();
+  const isProtectedAdminTarget = targetEmailLower === 'admin@leamss.com' || ['admin', 'admin_owner', 'super_admin', 'superadmin'].includes(targetRoleLower);
+  const canDeleteEmployee = Boolean(
+    canManage &&
+    user &&
+    user.id !== myUser.id &&
+    !isProtectedAdminTarget
+  );
 
   const load = async () => {
     try {
@@ -184,6 +195,24 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
 
   const copyText = (txt) => { navigator.clipboard.writeText(txt); toast.success('Copied!'); };
 
+  const handleDeleteEmployee = async () => {
+    setDeleting(true);
+    try {
+      const res = await axios.delete(`${API}/employees/${employeeId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      toast.success(res.data?.message || 'Employee permanently deleted');
+      setDeleteConfirmOpen(false);
+      onUpdated && onUpdated();
+      onClose();
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Failed to delete employee';
+      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   if (!user) {
     return (
       <Dialog open onOpenChange={onClose}>
@@ -220,6 +249,17 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                   <Button variant="outline" size="sm" onClick={toggleActive} className={user.employment_status === 'active' ? 'text-rose-600 border-rose-200' : 'text-emerald-600 border-emerald-200'} data-testid="toggle-active-btn">
                     {user.employment_status === 'active' ? <><UserX className="h-3.5 w-3.5 mr-1" /> Deactivate</> : <><UserCheck className="h-3.5 w-3.5 mr-1" /> Reactivate</>}
                   </Button>
+                  {canDeleteEmployee && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDeleteConfirmOpen(true)}
+                      className="text-red-700 border-red-300 hover:bg-red-50"
+                      data-testid="delete-employee-btn"
+                    >
+                      <Trash2 className="h-3.5 w-3.5 mr-1" /> Delete
+                    </Button>
+                  )}
                 </>
               )}
               <button onClick={onClose} className="p-2 hover:bg-slate-100 rounded-md"><X className="h-4 w-4" /></button>
@@ -641,6 +681,38 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
         {showPreview && (
           <DashboardPreviewModal userId={employeeId} onClose={() => setShowPreview(false)} />
         )}
+
+        {/* Permanent Delete Employee Confirmation */}
+        <Dialog open={deleteConfirmOpen} onOpenChange={(open) => !deleting && setDeleteConfirmOpen(open)}>
+          <DialogContent data-testid="delete-employee-dialog">
+            <DialogHeader>
+              <DialogTitle className="text-red-700 flex items-center gap-2">
+                <Trash2 className="h-4 w-4" /> Permanently Delete Employee?
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-2 text-sm text-slate-700">
+              <p>
+                You are about to permanently delete <strong>{user.name}</strong> ({user.employee_id || '—'} · {user.email}).
+              </p>
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded p-2.5">
+                This action cannot be undone. Their user account, attendance logs, leave requests & balances, shift preferences, salary structures, and payslips will be permanently removed, and any direct reports will have their Reporting Manager cleared.
+              </p>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeleteConfirmOpen(false)} disabled={deleting}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleDeleteEmployee}
+                disabled={deleting}
+                className="bg-red-600 hover:bg-red-700 text-white"
+                data-testid="confirm-delete-employee"
+              >
+                {deleting ? 'Deleting...' : 'Delete Permanently'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </DialogContent>
     </Dialog>
   );

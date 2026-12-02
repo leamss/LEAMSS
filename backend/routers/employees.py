@@ -962,3 +962,117 @@ async def reset_employee_password(
         }}
     )
     return {"message": "Password reset", "temporary_password": new_pwd}
+
+
+@router.delete("/{employee_id}")
+async def delete_employee(
+    employee_id: str,
+    current_user: dict = Depends(require_any_permission("employee.terminate.any", "user.delete.any", "employee.update.all", _legacy_role="admin")),
+):
+    """Permanently delete a non-admin employee and clean up their operational records."""
+    caller_role = str(current_user.get("rbac_role") or current_user.get("role") or "").strip().lower()
+    if not (
+        PermissionService.has_any_permission(current_user, ["employee.terminate.any", "user.delete.any"])
+        or caller_role in {"admin", "admin_owner", "super_admin", "superadmin", "hr_head", "hr_admin"}
+    ):
+        raise HTTPException(status_code=403, detail="Only Admin or HR Head can permanently delete employees")
+
+    if employee_id == current_user.get("id"):
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+
+    user = await users_col.find_one({"id": employee_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    target_email = str(user.get("email") or "").strip().lower()
+    target_role = str(user.get("rbac_role") or user.get("role") or "").strip().lower()
+    if target_email == "admin@leamss.com" or target_role in {"admin", "admin_owner", "super_admin", "superadmin"}:
+        raise HTTPException(status_code=403, detail="Primary Admin accounts cannot be deleted")
+
+    # Clear reporting-manager references pointing to this deleted employee
+    mgr_refs = [v for v in {employee_id, user.get("employee_id"), user.get("email")} if v]
+    cleared_reports_to = 0
+    if mgr_refs:
+        res_reports = await users_col.update_many(
+            {"$or": [{"reports_to": {"$in": mgr_refs}}, {"reporting_manager_id": {"$in": mgr_refs}}]},
+            {"$set": {"reports_to": None, "reporting_manager_id": None}},
+        )
+        cleared_reports_to = res_reports.modified_count
+
+    deleted_counts = {}
+    user_id_collections = [
+        "attendance_logs",
+        "attendance_activity_logs",
+        "attendance_regularizations",
+        "employee_shift_preferences",
+        "late_marks_tracker",
+        "leave_requests",
+        "leave_balances",
+        "leave_balance_history",
+        "lwp_records",
+        "overtime_requests",
+        "wfh_requests",
+        "wfh_acknowledgements",
+        "flexi_time_requests",
+        "unauthorised_absence_alerts",
+        "user_role_history",
+        "notifications",
+    ]
+    for col_name in user_id_collections:
+        res = await db[col_name].delete_many({"user_id": employee_id})
+        if res.deleted_count:
+            deleted_counts[col_name] = res.deleted_count
+
+    employee_id_collections = [
+        "salary_structures",
+        "payslips",
+        "payroll_adjustments",
+        "salary_advances",
+        "advance_recovery_schedules",
+        "salary_revisions",
+        "employee_tax_declarations",
+    ]
+    emp_identifiers = [v for v in {employee_id, user.get("employee_id")} if v]
+    for col_name in employee_id_collections:
+        res = await db[col_name].delete_many({"employee_id": {"$in": emp_identifiers}})
+        if res.deleted_count:
+            deleted_counts[col_name] = res.deleted_count
+
+    await users_col.delete_one({"id": employee_id})
+
+    now = datetime.now(timezone.utc)
+    audit_details = {
+        "deleted_employee_id": employee_id,
+        "deleted_employee_code": user.get("employee_id"),
+        "deleted_employee_name": user.get("name"),
+        "deleted_employee_email": user.get("email"),
+        "cleared_reports_to_count": cleared_reports_to,
+        "deleted_records": deleted_counts,
+    }
+    await activity_log_col.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        "entity_type": "employee",
+        "entity_id": employee_id,
+        "action": "employee_deleted",
+        "details": audit_details,
+        "created_at": now,
+    })
+    await db["audit_logs"].insert_one({
+        "id": str(uuid.uuid4()),
+        "module": "employees",
+        "action": "employee_deleted",
+        "actor_id": current_user["id"],
+        "actor_name": current_user.get("name") or current_user.get("email"),
+        "target_id": employee_id,
+        "target_name": user.get("name") or user.get("email"),
+        "details": audit_details,
+        "created_at": now,
+    })
+
+    return {
+        "message": f"Employee {user.get('name') or employee_id} permanently deleted",
+        "deleted_employee_id": employee_id,
+        "cleared_reports_to_count": cleared_reports_to,
+        "deleted_records": deleted_counts,
+    }
