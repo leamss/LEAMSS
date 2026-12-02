@@ -1,11 +1,22 @@
 """Users Router"""
-from fastapi import APIRouter, HTTPException, Depends
-from core.database import users_col, audit_logs_col
-from core.auth import get_current_user, get_password_hash
+import re
 import uuid
 from datetime import datetime, timezone
+from fastapi import APIRouter, HTTPException, Depends
+from pymongo.errors import DuplicateKeyError
+from core.database import users_col, audit_logs_col
+from core.auth import get_current_user, get_password_hash
 
 router = APIRouter(prefix="/users", tags=["Users"])
+
+_ADMIN_ROLE_SET = {"admin", "admin_owner", "super_admin", "superadmin"}
+
+
+def _is_admin_actor(current_user: dict) -> bool:
+    role = str(current_user.get("role") or "").strip().lower()
+    rbac_role = str(current_user.get("rbac_role") or "").strip().lower()
+    perms = current_user.get("permissions") or []
+    return role in _ADMIN_ROLE_SET or rbac_role in _ADMIN_ROLE_SET or "*" in perms or "user.update.any" in perms
 
 
 @router.get("")
@@ -55,24 +66,47 @@ async def create_user(data: dict, current_user: dict = Depends(get_current_user)
 
 @router.put("/{user_id}")
 async def update_user(user_id: str, data: dict, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] != "admin":
+    if not _is_admin_actor(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
-    
+
     user = await users_col.find_one({"id": user_id}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
+
     update = {}
-    for field in ["name", "email", "mobile", "role", "status"]:
+    for field in ["name", "mobile", "role", "status"]:
         if field in data:
-            update[field] = data[field]
-    
+            val = data[field]
+            update[field] = val.strip() if isinstance(val, str) else val
+
+    if "email" in data and data["email"] is not None:
+        normalized_email = str(data["email"]).strip().lower()
+        if not normalized_email or "@" not in normalized_email:
+            raise HTTPException(status_code=400, detail="Valid email address is required")
+        current_email = str(user.get("email") or "").strip().lower()
+        if normalized_email != current_email:
+            conflict = await users_col.find_one(
+                {
+                    "email": {"$regex": f"^{re.escape(normalized_email)}$", "$options": "i"},
+                    "id": {"$ne": user_id},
+                },
+                {"_id": 0, "id": 1, "name": 1, "role": 1, "rbac_role": 1, "status": 1, "employment_status": 1},
+            )
+            if conflict:
+                conflict_role = conflict.get("rbac_role") or conflict.get("role") or "user"
+                conflict_status = conflict.get("employment_status") or conflict.get("status") or "active"
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Email '{normalized_email}' is already used by {conflict.get('name', 'another account')} ({conflict_role}, {conflict_status})",
+                )
+        update["email"] = normalized_email
+
     # Track commission rate changes with effective date
     if "commission_rate" in data and data["commission_rate"] != user.get("commission_rate"):
         old_rate = user.get("commission_rate", 0)
         new_rate = data["commission_rate"]
         effective_date = data.get("commission_effective_date", datetime.now(timezone.utc).isoformat())
-        
+
         history_entry = {
             "old_rate": old_rate,
             "new_rate": new_rate,
@@ -80,14 +114,17 @@ async def update_user(user_id: str, data: dict, current_user: dict = Depends(get
             "changed_at": datetime.now(timezone.utc).isoformat(),
             "changed_by": current_user["id"]
         }
-        
+
         update["commission_rate"] = new_rate
-        
-        await users_col.update_one({"id": user_id}, {
-            "$set": update,
-            "$push": {"commission_rate_history": history_entry}
-        })
-        
+
+        try:
+            await users_col.update_one({"id": user_id}, {
+                "$set": update,
+                "$push": {"commission_rate_history": history_entry}
+            })
+        except DuplicateKeyError:
+            raise HTTPException(status_code=400, detail="Email already exists on another account")
+
         await audit_logs_col.insert_one({
             "id": str(uuid.uuid4()), "user_id": current_user["id"],
             "action": "commission_rate_changed", "entity_type": "user",
@@ -96,17 +133,20 @@ async def update_user(user_id: str, data: dict, current_user: dict = Depends(get
                 "effective_from": effective_date, "user_name": user.get("name")
             }, "created_at": datetime.now(timezone.utc)
         })
-        
+
         return {"message": f"User updated. Commission rate changed from {old_rate}% to {new_rate}% (effective {effective_date})"}
-    
+
     if update:
-        await users_col.update_one({"id": user_id}, {"$set": update})
+        try:
+            await users_col.update_one({"id": user_id}, {"$set": update})
+        except DuplicateKeyError:
+            raise HTTPException(status_code=400, detail="Email already exists on another account")
     return {"message": "User updated"}
 
 
 @router.delete("/{user_id}")
 async def delete_user(user_id: str, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] != "admin":
+    if not _is_admin_actor(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
     await users_col.update_one({"id": user_id}, {"$set": {"status": "inactive"}})
     return {"message": "User deactivated"}
@@ -115,25 +155,25 @@ async def delete_user(user_id: str, current_user: dict = Depends(get_current_use
 @router.put("/{user_id}/reset-password")
 async def reset_password(user_id: str, data: dict, current_user: dict = Depends(get_current_user)):
     """Admin reset user password"""
-    if current_user["role"] != "admin":
+    if not _is_admin_actor(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
-    
+
     user = await users_col.find_one({"id": user_id}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
+
     new_password = data.get("new_password")
     if not new_password or len(new_password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
-    
+
     hashed = get_password_hash(new_password)
     await users_col.update_one({"id": user_id}, {"$set": {"password": hashed}})
-    
+
     await audit_logs_col.insert_one({
         "id": str(uuid.uuid4()), "user_id": current_user["id"],
         "action": "password_reset", "entity_type": "user",
         "entity_id": user_id, "new_value": {"user_name": user.get("name"), "user_email": user.get("email")},
         "created_at": datetime.now(timezone.utc)
     })
-    
-    return {"message": f"Password reset for {user['name']} ({user['email']})"}
+
+    return {"message": f"Password reset for {user.get('name', user_id)} ({user.get('email', '')})"}
