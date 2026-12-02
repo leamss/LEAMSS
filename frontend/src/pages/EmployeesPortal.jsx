@@ -11,7 +11,7 @@ import {
   Megaphone, Target, Mail, Gift, BarChart3, MessageCircleQuestion, Bot,
   Server, Globe, Search, Shield,
   User, CheckSquare, Coffee, Receipt, BookOpen, Clock, ArrowRight, Wallet,
-  MessageCircle, TicketCheck, TrendingUp, DollarSign
+  MessageCircle, TicketCheck, TrendingUp, DollarSign, Award, Scale
 } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -220,19 +220,25 @@ export default function EmployeesPortal() {
       ],
     },
     {
-      groupLabel: 'Sales & CRM',
+      groupLabel: 'Admin & HR',
       defaultOpen: true,
       items: [
-        { id: 'nav-crm-sidebar', icon: Target, label: 'My CRM (Sales)', onClick: () => navigate('/sales/my-crm') },
-        { id: 'sales-performance', icon: TrendingUp, label: 'Sales Team Performance', onClick: () => { setActiveTab('sales-performance'); setEmpListFilter(null); } },
+        { id: 'nav-company-target', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
+        { id: 'nav-hr-analytics', icon: BarChart3, label: 'HR Analytics', onClick: () => navigate('/admin/hr/analytics') },
+        { id: 'nav-leave-approvals', icon: CheckSquare, label: 'Leave Approvals', onClick: () => navigate('/portal/leave-approvals') },
+        { id: 'nav-attendance-report', icon: Clock, label: 'Attendance Report', onClick: () => navigate('/admin/workforce-report') },
+        { id: 'nav-payroll', icon: Wallet, label: 'Payroll Admin', onClick: () => navigate('/admin/payroll') },
+        { id: 'nav-reimbursements', icon: Receipt, label: 'Reimbursements', onClick: () => navigate('/admin/reimbursements/all') },
+        { id: 'nav-rbac', icon: ShieldCheck, label: 'RBAC & Access', onClick: () => navigate('/admin/rbac') },
+        { id: 'nav-hr', icon: SettingsIcon, label: 'HR Settings', onClick: () => navigate('/admin/hr/settings') },
       ],
     },
     {
       groupLabel: 'Jump To',
-      defaultOpen: true,
+      defaultOpen: false,
       items: [
-        { id: 'nav-crm', icon: Target, label: 'My CRM', onClick: () => navigate('/sales/my-crm') },
-        { id: 'nav-hr', icon: ShieldCheck, label: 'HR Settings', onClick: () => navigate('/admin/hr/settings') },
+        { id: 'nav-performance', icon: Award, label: 'Performance Scorecard', onClick: () => navigate('/portal/performance') },
+        { id: 'nav-growth-pool', icon: Scale, label: 'Growth Pool & Incentives', onClick: () => navigate('/portal/growth-pool') },
         { id: 'nav-marketing', icon: Megaphone, label: 'Marketing', onClick: () => navigate('/admin/marketing') },
         { id: 'nav-my-profile', icon: User, label: 'My Profile', onClick: () => navigate('/portal/my-profile') },
         { id: 'nav-my-tasks', icon: CheckSquare, label: 'My Tasks', onClick: () => navigate('/portal/my-tasks') },
@@ -242,15 +248,15 @@ export default function EmployeesPortal() {
     },
     {
       groupLabel: 'Back to Main',
-      defaultOpen: false,
+      defaultOpen: true,
       items: [
-        { id: 'back-admin', icon: ArrowLeft, label: 'Admin Dashboard', onClick: () => navigate('/admin') },
+        { id: 'back-admin', icon: ArrowLeft, label: 'Admin CRM Dashboard', onClick: () => navigate('/admin') },
       ],
     },
   ];
 
   const onNavigateInternal = (tab, filter) => {
-    if (filter) setEmpListFilter(filter);
+    setEmpListFilter(filter || null);
     setActiveTab(tab);
   };
 

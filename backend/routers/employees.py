@@ -6,7 +6,7 @@ Permissions are gated via the RBAC Phase 1 catalog.
 import uuid
 import secrets
 import string
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
@@ -15,6 +15,7 @@ from core.database import db, users_col
 from core.auth import get_current_user, get_password_hash
 from core.rbac.dependencies import require_any_permission
 from core.rbac.permission_service import PermissionService
+from core.growth_pool_engine import resolve_employee_level
 
 router = APIRouter(prefix="/employees", tags=["Employees"])
 
@@ -81,6 +82,7 @@ class EmployeeCreate(BaseModel):
     department: str
     role: str  # rbac_role key
     designation: Optional[str] = None
+    level_grade: Optional[str] = None
     reports_to: Optional[str] = None
     team_id: Optional[str] = None
     date_of_joining: Optional[str] = None
@@ -91,6 +93,8 @@ class EmployeeCreate(BaseModel):
     password: Optional[str] = None  # auto-gen if absent
     send_welcome_email: bool = True
     require_2fa: Optional[bool] = None
+    # Initial Salary Structure (decided at employee creation; Govt statutory rules predefined)
+    salary_structure: Optional[dict] = None
 
 
 class EmployeeUpdate(BaseModel):
@@ -165,38 +169,91 @@ async def list_employees(
     current_user: dict = Depends(require_any_permission("employee.view.all", "user.view.all")),
 ):
     """List internal employees with filters."""
-    query = {"user_type": "internal"}
+    and_clauses = [{"user_type": "internal"}]
     if department:
-        query["department"] = department
+        if department == "unassigned":
+            and_clauses.append({"$or": [{"department": {"$exists": False}}, {"department": None}, {"department": ""}]})
+        else:
+            and_clauses.append({"department": department})
     if role:
-        query["rbac_role"] = role
+        if role == "unassigned":
+            and_clauses.append({"$or": [{"rbac_role": {"$exists": False}}, {"rbac_role": None}, {"rbac_role": ""}]})
+        else:
+            and_clauses.append({"rbac_role": role})
     if status:
-        query["status"] = status
+        if status == "active":
+            and_clauses.append({
+                "$or": [
+                    {"employment_status": "active"},
+                    {"employment_status": {"$in": [None, ""]}, "status": "active"},
+                    {"employment_status": {"$exists": False}, "status": "active"},
+                ]
+            })
+        elif status == "on_leave":
+            and_clauses.append({"employment_status": "on_leave"})
+        elif status == "inactive":
+            and_clauses.append({
+                "$or": [
+                    {"employment_status": {"$in": ["inactive", "terminated", "resigned"]}},
+                    {"status": "inactive"},
+                ]
+            })
+        else:
+            and_clauses.append({"$or": [{"employment_status": status}, {"status": status}]})
     if search:
-        query["$or"] = [
-            {"name": {"$regex": search, "$options": "i"}},
-            {"email": {"$regex": search, "$options": "i"}},
-            {"employee_id": {"$regex": search, "$options": "i"}},
-        ]
+        and_clauses.append({
+            "$or": [
+                {"name": {"$regex": search, "$options": "i"}},
+                {"email": {"$regex": search, "$options": "i"}},
+                {"employee_id": {"$regex": search, "$options": "i"}},
+            ]
+        })
+    query = and_clauses[0] if len(and_clauses) == 1 else {"$and": and_clauses}
     cursor = users_col.find(query, {"_id": 0, "password": 0}).skip(skip).limit(limit).sort("created_at", -1)
     items = [_serialize_user(u) async for u in cursor]
     total = await users_col.count_documents(query)
     return {"items": items, "total": total, "skip": skip, "limit": limit}
 
 
+def _active_employee_filter(base: dict) -> dict:
+    return {
+        **base,
+        "$or": [
+            {"employment_status": "active"},
+            {"employment_status": {"$exists": False}, "status": "active"},
+            {"employment_status": None, "status": "active"},
+            {"employment_status": "", "status": "active"},
+        ],
+    }
+
+
 @router.get("/stats")
 async def employees_stats(current_user: dict = Depends(require_any_permission("employee.view.all", "user.view.all"))):
-    """Top-line employee stats for dashboard."""
+    """Top-line employee & admin operational stats for dashboard."""
     base = {"user_type": "internal"}
     total = await users_col.count_documents(base)
-    active = await users_col.count_documents({**base, "employment_status": "active"})
+    active = await users_col.count_documents(_active_employee_filter(base))
     on_leave = await users_col.count_documents({**base, "employment_status": "on_leave"})
     terminated = await users_col.count_documents({**base, "employment_status": {"$in": ["terminated", "resigned"]}})
+    inactive = max(0, total - active - on_leave - terminated)
 
-    # New this month
+    # New this month (supports both datetime and YYYY-MM-DD strings)
     now = datetime.now(timezone.utc)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    new_this_month = await users_col.count_documents({**base, "date_of_joining": {"$gte": month_start}})
+    month_start_str = month_start.strftime("%Y-%m-01")
+    new_this_month = await users_col.count_documents({
+        **base,
+        "$or": [
+            {"date_of_joining": {"$gte": month_start}},
+            {"date_of_joining": {"$type": "string", "$gte": month_start_str}},
+        ],
+    })
+
+    # Department display name lookup
+    dept_names = {}
+    async for d in departments_col.find({}, {"_id": 0, "key": 1, "name": 1}):
+        if d.get("key"):
+            dept_names[d["key"]] = d.get("name") or d["key"]
 
     # Department breakdown
     pipeline = [
@@ -205,8 +262,32 @@ async def employees_stats(current_user: dict = Depends(require_any_permission("e
         {"$sort": {"count": -1}},
     ]
     dept_breakdown = []
+    unassigned_department_count = 0
     async for d in users_col.aggregate(pipeline):
-        dept_breakdown.append({"department": d["_id"], "count": d["count"]})
+        raw_dept = d["_id"]
+        if not raw_dept:
+            unassigned_department_count += d["count"]
+            dept_breakdown.append({
+                "department": "unassigned",
+                "department_name": "Unassigned",
+                "count": d["count"],
+            })
+        else:
+            dept_breakdown.append({
+                "department": raw_dept,
+                "department_name": dept_names.get(raw_dept) or raw_dept.replace("_", " ").title(),
+                "count": d["count"],
+            })
+
+    # Merge any duplicate unassigned buckets if both None and "" existed
+    merged_depts = {}
+    for row in dept_breakdown:
+        k = row["department"]
+        if k in merged_depts:
+            merged_depts[k]["count"] += row["count"]
+        else:
+            merged_depts[k] = row
+    dept_breakdown = sorted(merged_depts.values(), key=lambda x: x["count"], reverse=True)
 
     # Role breakdown
     pipeline_role = [
@@ -216,17 +297,100 @@ async def employees_stats(current_user: dict = Depends(require_any_permission("e
     ]
     role_breakdown = []
     async for r in users_col.aggregate(pipeline_role):
-        role_breakdown.append({"role": r["_id"], "count": r["count"]})
+        role_key = r["_id"] or "unassigned"
+        role_breakdown.append({"role": role_key, "count": r["count"]})
+
+    # Missing manager hygiene check
+    missing_manager_count = await users_col.count_documents({
+        **base,
+        "$or": [{"reports_to": {"$exists": False}}, {"reports_to": None}, {"reports_to": ""}],
+    })
+
+    # Today's live attendance summary (IST)
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    today_ist = datetime.now(ist_tz).date().isoformat()
+    active_ids = [
+        u["id"] async for u in users_col.find(_active_employee_filter(base), {"_id": 0, "id": 1}) if u.get("id")
+    ]
+    present_count = 0
+    late_count = 0
+    wfh_count = 0
+    punched_ids = set()
+    if active_ids:
+        async for log in db["attendance_logs"].find(
+            {"user_id": {"$in": active_ids}, "date": today_ist},
+            {"_id": 0, "user_id": 1, "is_late": 1, "work_mode": 1},
+        ):
+            uid = log.get("user_id")
+            if uid:
+                punched_ids.add(uid)
+            if log.get("is_late"):
+                late_count += 1
+            else:
+                present_count += 1
+            if log.get("work_mode") == "wfh":
+                wfh_count += 1
+
+    approved_leave_today_ids = set()
+    if active_ids:
+        async for lr in db["leave_requests"].find(
+            {
+                "user_id": {"$in": active_ids},
+                "status": "approved",
+                "from_date": {"$lte": today_ist},
+                "to_date": {"$gte": today_ist},
+            },
+            {"_id": 0, "user_id": 1},
+        ):
+            if lr.get("user_id"):
+                approved_leave_today_ids.add(lr["user_id"])
+
+    not_punched_in = max(0, len(active_ids) - len(punched_ids | approved_leave_today_ids))
+
+    # Pending admin/HR approvals across operational collections
+    pending_leaves = await db["leave_requests"].count_documents({"status": {"$in": ["pending_l1", "pending_final"]}})
+    pending_regularizations = await db["attendance_regularizations"].count_documents({"status": "pending"})
+    pending_reimbursements = await db["reimbursement_claims"].count_documents(
+        {"status": {"$in": ["submitted", "manager_approved"]}}
+    )
+    draft_payslips = await db["payslips"].count_documents({"status": "draft"})
+    open_tickets = await db["tickets"].count_documents({"status": {"$in": ["open", "in_progress"]}})
 
     return {
         "total": total,
         "active": active,
         "on_leave": on_leave,
         "terminated": terminated,
+        "inactive": inactive,
         "new_this_month": new_this_month,
+        "unassigned_department_count": unassigned_department_count,
+        "missing_manager_count": missing_manager_count,
         "department_breakdown": dept_breakdown,
         "role_breakdown": role_breakdown,
+        "today_attendance": {
+            "date": today_ist,
+            "total_active": len(active_ids),
+            "present": present_count,
+            "late": late_count,
+            "wfh": wfh_count,
+            "on_leave": len(approved_leave_today_ids),
+            "not_punched_in": not_punched_in,
+        },
+        "pending_approvals": {
+            "leaves": pending_leaves,
+            "regularizations": pending_regularizations,
+            "reimbursements": pending_reimbursements,
+            "draft_payslips": draft_payslips,
+            "open_tickets": open_tickets,
+        },
     }
+
+
+def _sort_join_key(u: dict) -> str:
+    val = u.get("date_of_joining") or u.get("created_at") or ""
+    if isinstance(val, datetime):
+        return val.isoformat()
+    return str(val)
 
 
 @router.get("/recent")
@@ -234,11 +398,14 @@ async def recent_joiners(
     limit: int = 5,
     current_user: dict = Depends(require_any_permission("employee.view.all", "user.view.all")),
 ):
-    cursor = users_col.find(
-        {"user_type": "internal", "employment_status": "active"},
-        {"_id": 0, "password": 0},
-    ).sort("date_of_joining", -1).limit(limit)
-    return [_serialize_user(u) async for u in cursor]
+    items = [
+        u async for u in users_col.find(
+            _active_employee_filter({"user_type": "internal"}),
+            {"_id": 0, "password": 0},
+        )
+    ]
+    items.sort(key=_sort_join_key, reverse=True)
+    return [_serialize_user(u) for u in items[:limit]]
 
 
 @router.get("/org-chart")
@@ -610,6 +777,15 @@ async def create_employee(
         payload.reports_to.strip() if payload.reports_to and payload.reports_to.strip().lower() not in ("none", "null", "") else None
     )
 
+    # Growth Pool Level: auto-assigned from the role's configured level (or position)
+    role_level = role_doc.get("growth_pool_level") or resolve_employee_level(
+        designation=payload.designation or role_doc.get("name"),
+        rbac_role=payload.role,
+        role=legacy_role,
+    )
+    final_level_grade = (payload.level_grade or "").strip() or role_level
+    is_manual_level = bool(payload.level_grade and payload.level_grade.strip() != role_level)
+
     now = datetime.now(timezone.utc)
     doj = now
     if payload.date_of_joining:
@@ -628,7 +804,9 @@ async def create_employee(
         "rbac_role": payload.role,          # new RBAC key
         "user_type": "internal",
         "department": payload.department,
-        "designation": payload.designation,
+        "designation": payload.designation or role_doc.get("name"),
+        "level_grade": final_level_grade,
+        "level_grade_manual_override": is_manual_level,
         "reports_to": canonical_reports_to,
         "reporting_manager_id": canonical_reports_to,
         "team_id": payload.team_id,
@@ -656,6 +834,45 @@ async def create_employee(
 
     await users_col.insert_one(user)
     await _log_role_change(user["id"], None, payload.role, current_user["id"], "Initial role assignment")
+
+    # Initial Salary Structure created alongside onboarding (predefined Indian Govt statutory rules)
+    created_salary = None
+    if payload.salary_structure and isinstance(payload.salary_structure, dict):
+        try:
+            from core.database import salary_structures_col
+            from core.payroll_engine import compute_structure_summary
+            from routers.payroll_enterprise import get_statutory_config_for_period, log_payroll_audit
+
+            comp = payload.salary_structure.get("components") or {}
+            ded = payload.salary_structure.get("deductions") or {"statutory_mode": "govt_auto", "pt_mode": "auto_slab", "tds_mode": "auto"}
+            ded.setdefault("statutory_mode", "govt_auto")
+            eff_from = payload.salary_structure.get("effective_from") or doj.strftime("%Y-%m-%d")
+            stat_cfg = await get_statutory_config_for_period(eff_from[:7])
+            summary = compute_structure_summary(comp, ded, stat_cfg=stat_cfg, gender=user.get("gender"))
+            if summary["gross_monthly_inr"] > 0:
+                sal_doc = {
+                    "id": str(uuid.uuid4()),
+                    "employee_id": user["id"],
+                    "effective_from": eff_from,
+                    "effective_until": None,
+                    "components": comp,
+                    "deductions": ded,
+                    **summary,
+                    "source": "employee_creation",
+                    "status": "active",
+                    "created_by": current_user["id"],
+                    "created_by_name": current_user.get("name"),
+                    "created_at": now,
+                    "updated_at": now,
+                    "audit_log": [{"action": "created_on_onboarding", "actor_id": current_user["id"], "timestamp": now.isoformat()}],
+                }
+                await salary_structures_col.insert_one(sal_doc)
+                await log_payroll_audit("initial_salary_on_onboarding", "salary_structure", sal_doc["id"], current_user, {
+                    "employee_id": user["id"], "gross_monthly_inr": summary["gross_monthly_inr"],
+                })
+                created_salary = summary["gross_monthly_inr"]
+        except Exception as e:
+            print(f"[Employee Create] Salary structure seed failed: {e}")
 
     # Phase 3A: Create leave balance docs for the new internal employee
     try:
@@ -693,6 +910,12 @@ async def create_employee(
         "created_at": now,
     })
 
+    from routers.growth_pool import auto_recalculate_open_pools
+    await auto_recalculate_open_pools(
+        current_user=current_user,
+        reason=f"Employee added: {payload.name} ({final_level_grade})",
+    )
+
     # MOCK welcome email (Resend integration pending)
     welcome_email_sent = False
     if payload.send_welcome_email:
@@ -702,9 +925,11 @@ async def create_employee(
         "id": user["id"],
         "employee_id": emp_id,
         "email": payload.email,
+        "level_grade": final_level_grade,
         "temporary_password": password,  # show once for admin to share
         "welcome_email_sent": welcome_email_sent,
         "require_2fa": require_2fa,
+        "gross_monthly_inr": created_salary,
         "message": f"Employee {payload.name} created successfully",
     }
 
@@ -760,6 +985,7 @@ async def update_employee(
 
     if manager_changed:
         try:
+            from core.database import db
             await db["notifications"].update_many(
                 {"type": "security_mfa", "employee_id": employee_id, "read": False},
                 {
@@ -796,6 +1022,13 @@ async def update_employee(
         "details": updates,
         "created_at": datetime.now(timezone.utc),
     })
+
+    if any(k in updates for k in ("department", "designation", "employment_type")):
+        from routers.growth_pool import auto_recalculate_open_pools
+        await auto_recalculate_open_pools(
+            current_user=current_user,
+            reason=f"Employee {user.get('name', employee_id)} updated",
+        )
 
     return {"message": "Updated", "updated_fields": list(updates.keys())}
 
@@ -835,6 +1068,11 @@ async def change_role(
     legacy_role = legacy_role_map.get(payload.new_role, payload.new_role)
     new_department = payload.new_department or role_doc.get("department") or user.get("department")
     new_designation = payload.new_designation or role_doc.get("name") or user.get("designation")
+    new_level_grade = role_doc.get("growth_pool_level") or resolve_employee_level(
+        designation=new_designation,
+        rbac_role=payload.new_role,
+        role=legacy_role,
+    )
 
     # Clear reports_to if old manager not valid for new role (Admins remain valid across all roles)
     parent_roles = role_doc.get("reports_to_roles", [])
@@ -855,6 +1093,8 @@ async def change_role(
             "role": legacy_role,
             "department": new_department,
             "designation": new_designation,
+            "level_grade": new_level_grade,
+            "level_grade_manual_override": False,
             "reports_to": new_reports_to,
             "permissions": role_doc.get("permissions", []),
             "ui_modules": role_doc.get("ui_modules", []),
@@ -903,12 +1143,19 @@ async def change_role(
         "created_at": datetime.now(timezone.utc),
     })
 
+    from routers.growth_pool import auto_recalculate_open_pools
+    await auto_recalculate_open_pools(
+        current_user=current_user,
+        reason=f"Employee role changed: {user.get('name', employee_id)} → {new_designation} ({new_level_grade})",
+    )
+
     return {
         "message": "Role changed",
         "from": old_role,
         "to": payload.new_role,
         "new_department": new_department,
         "new_designation": new_designation,
+        "new_level_grade": new_level_grade,
         "effective_date": effective_date.isoformat(),
     }
 
@@ -940,6 +1187,11 @@ async def deactivate_employee(
         "details": {"reason": reason},
         "created_at": datetime.now(timezone.utc),
     })
+    from routers.growth_pool import auto_recalculate_open_pools
+    await auto_recalculate_open_pools(
+        current_user=current_user,
+        reason=f"Employee deactivated: {user.get('name', employee_id)}",
+    )
     return {"message": "Employee deactivated"}
 
 
@@ -969,6 +1221,11 @@ async def reactivate_employee(
         "details": {},
         "created_at": datetime.now(timezone.utc),
     })
+    from routers.growth_pool import auto_recalculate_open_pools
+    await auto_recalculate_open_pools(
+        current_user=current_user,
+        reason=f"Employee reactivated: {user.get('name', employee_id)}",
+    )
     return {"message": "Employee reactivated"}
 
 
@@ -1103,3 +1360,4 @@ async def delete_employee(
         "cleared_reports_to_count": cleared_reports_to,
         "deleted_records": deleted_counts,
     }
+

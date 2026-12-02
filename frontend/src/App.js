@@ -43,6 +43,9 @@ import ForceChangePassword from '@/pages/ForceChangePassword';
 import RequirePermission from '@/components/RequirePermission';
 import MyAttendance from '@/pages/MyAttendance';
 import CompanyAttendanceReport from '@/components/attendance/CompanyAttendanceReport';
+import MyPerformance from '@/pages/portal/MyPerformance';
+import GrowthPoolIncentives from '@/pages/portal/GrowthPoolIncentives';
+import CompanyTargetExpenses from '@/pages/admin/CompanyTargetExpenses';
 import MyLeaves from '@/pages/MyLeaves';
 import LeaveApprovals from '@/pages/LeaveApprovals';
 import AttendanceSettings from '@/pages/admin/AttendanceSettings';
@@ -229,6 +232,7 @@ function App() {
           {/* Phase 21 Slice 2 — Employee Workspace (Payslips/Documents/Assets/Onboarding) */}
           <Route path="/portal/my-workspace" element={<MyWorkspace />} />
           <Route path="/portal/my-payslips" element={<MyWorkspace />} />
+          <Route path="/portal/my-salary" element={<MyWorkspace />} />
           <Route path="/portal/my-documents" element={<MyWorkspace />} />
           <Route path="/portal/my-assets" element={<MyWorkspace />} />
           <Route path="/portal/my-onboarding" element={<MyWorkspace />} />
@@ -359,6 +363,14 @@ function App() {
           <Route path="/portal/workforce-report" element={
             <RequirePermission anyOf={['system.view.all', 'attendance.view.all']}>
               <CompanyAttendanceReport standalone />
+            </RequirePermission>
+          } />
+          <Route path="/portal/performance" element={<MyPerformance />} />
+          <Route path="/portal/growth-pool" element={<GrowthPoolIncentives />} />
+          <Route path="/admin/growth-pool" element={<GrowthPoolIncentives adminView={true} />} />
+          <Route path="/admin/company-target" element={
+            <RequirePermission anyOf={['system.update.any', 'system.view.all', 'incentive.payout.any', 'payroll.manage']}>
+              <CompanyTargetExpenses />
             </RequirePermission>
           } />
           <Route path="/portal/leaves" element={<MyLeaves />} />

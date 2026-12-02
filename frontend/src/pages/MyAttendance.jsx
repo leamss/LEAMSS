@@ -14,6 +14,7 @@ import {
 import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../utils/officeLocation';
 import PunchWidget from '@/components/attendance/PunchWidget';
 import TeamAttendanceHistory from '@/components/attendance/TeamAttendanceHistory';
+import PerformanceCards from '@/components/performance/PerformanceCards';
 import CompanyAttendanceReport from '@/components/attendance/CompanyAttendanceReport';
 import Policy6EmployeeHub from '@/components/attendance/Policy6EmployeeHub';
 import Policy6AdminManagerHub from '@/components/attendance/Policy6AdminManagerHub';
@@ -241,6 +242,26 @@ export default function MyAttendance() {
               <Clock className="h-4 w-4 mr-1.5" /> My Attendance & Shift
             </Button>
 
+            <Button
+              variant={activeTab === 'performance' ? 'default' : 'ghost'}
+              size="sm"
+              onClick={() => setActiveTab('performance')}
+              className={`h-9 text-xs font-semibold rounded-lg ${activeTab === 'performance' ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+              data-testid="tab-performance"
+            >
+              <Award className="h-4 w-4 mr-1.5" /> Performance & Day Factor
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate('/portal/growth-pool')}
+              className="h-9 text-xs font-semibold rounded-lg text-emerald-800 border-emerald-300 hover:bg-emerald-50 shadow-2xs"
+              data-testid="tab-growth-pool"
+            >
+              <Scale className="h-4 w-4 mr-1.5 text-emerald-600" /> {isHrHeadOrAdmin ? 'Growth Pool Admin (30:70)' : 'My Incentive (30:70)'}
+            </Button>
+
             {canViewTeamAttendance && (
               <Button
                 variant={activeTab === 'team_attendance' ? 'default' : 'ghost'}
@@ -301,6 +322,13 @@ export default function MyAttendance() {
       </div>
 
       <main className="max-w-6xl mx-auto p-6 space-y-5">
+        {/* ── TAB 1: PERFORMANCE SCORE CARD & DAY FACTOR (EVERYONE) ── */}
+        {activeTab === 'performance' && (
+          <div className="py-2">
+            <PerformanceCards />
+          </div>
+        )}
+
         {/* ── TAB 2: TEAM & EMPLOYEE ATTENDANCE (ADMIN / HR HEAD / REPORTING MANAGER) ── */}
         {activeTab === 'team_attendance' && canViewTeamAttendance && (
           <TeamAttendanceHistory />

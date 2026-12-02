@@ -5,13 +5,16 @@ the admin UI (Employee form, role pickers, permission matrix viewer).
 
 Includes simple in-memory TTL cache for hot reads.
 """
+import re
 import time
-from typing import Optional
+from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
-from datetime import datetime
-from core.database import db, users_col
+from pydantic import BaseModel, Field
+from datetime import datetime, timezone
+from core.database import db, users_col, growth_pool_policy_col
 from core.auth import get_current_user
 from core.rbac.dependencies import require_any_permission
+from core.growth_pool_engine import resolve_employee_level, NOT_ELIGIBLE_LEVEL_CODE
 
 router = APIRouter(tags=["RBAC Admin"])
 
@@ -51,8 +54,60 @@ def invalidate_cache(prefix: str = None):
                 _CACHE.pop(k, None)
 
 
+def _hierarchy_from_level(level_code: str) -> int:
+    mapping = {
+        "L1": 1,
+        "L2": 2,
+        "L3": 3,
+        NOT_ELIGIBLE_LEVEL_CODE: 6,
+    }
+    if level_code in mapping:
+        return mapping[level_code]
+    upper = str(level_code or "").strip().upper()
+    if upper.startswith("L") and upper[1:].isdigit():
+        return max(1, min(6, int(upper[1:])))
+    return 1
+
+
+def _normalize_level_code(raw: Optional[str]) -> str:
+    if not raw:
+        return "L1"
+    upper = str(raw).strip().upper()
+    if upper in ("NOT ELIGIBLE", "NOT_ELIGIBLE", "INELIGIBLE", "NE", "N/A"):
+        return NOT_ELIGIBLE_LEVEL_CODE
+    if upper.startswith("L") and upper[1:].isdigit():
+        return upper
+    return str(raw).strip()
+
+
+class RoleCreatePayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    department: str = Field(..., min_length=1)
+    growth_pool_level: str = Field(default="L1")  # "L1" | "L2" | "L3" | "Not Eligible"
+    key: Optional[str] = None
+    description: Optional[str] = ""
+    hierarchy_level: Optional[int] = Field(None, ge=0, le=10)
+    copy_permissions_from: Optional[str] = None
+    reports_to_roles: Optional[List[str]] = None
+
+
+class RoleUpdatePayload(BaseModel):
+    name: Optional[str] = Field(None, min_length=2, max_length=100)
+    department: Optional[str] = None
+    growth_pool_level: Optional[str] = None
+    description: Optional[str] = None
+    hierarchy_level: Optional[int] = Field(None, ge=0, le=10)
+    is_active: Optional[bool] = None
+
+
 def _serialize_role(r: dict) -> dict:
     out = {k: v for k, v in r.items() if k != "_id"}
+    if not out.get("growth_pool_level"):
+        out["growth_pool_level"] = resolve_employee_level(
+            designation=out.get("name"),
+            rbac_role=out.get("key"),
+            role=out.get("key"),
+        )
     for f in ("created_at", "updated_at"):
         if isinstance(out.get(f), datetime):
             out[f] = out[f].isoformat()
@@ -171,6 +226,162 @@ async def get_role(
         "total_permissions": len(perm_keys),
         "total_ui_modules": len(role.get("ui_modules", [])),
     }
+
+
+@router.post("/roles")
+async def create_role(
+    payload: RoleCreatePayload,
+    current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
+):
+    """Creates a new department role with an assigned Growth Pool level (L1, L2, L3, Not Eligible)."""
+    dept = await departments_col.find_one({"key": payload.department}, {"_id": 0})
+    if not dept:
+        raise HTTPException(status_code=404, detail=f"Department '{payload.department}' not found")
+
+    level_code = _normalize_level_code(payload.growth_pool_level)
+    policy_doc = await growth_pool_policy_col.find_one({"is_active": True}, {"_id": 0, "level_factors": 1}) or {}
+    valid_levels = {lf.get("level_code") for lf in policy_doc.get("level_factors", []) if lf.get("level_code")}
+    if valid_levels and level_code not in valid_levels:
+        raise HTTPException(status_code=400, detail=f"Invalid growth_pool_level '{level_code}'. Valid levels: {sorted(valid_levels)}")
+
+    raw_slug = payload.key or payload.name
+    role_key = re.sub(r"[^a-z0-9]+", "_", raw_slug.strip().lower()).strip("_")
+    if not role_key:
+        raise HTTPException(status_code=400, detail="Role key could not be generated from name")
+
+    existing = await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1})
+    if existing:
+        # Try department-prefixed key if caller didn't supply explicit key
+        if payload.key:
+            raise HTTPException(status_code=400, detail=f"Role key '{role_key}' already exists")
+        role_key = f"{payload.department}_{role_key}"
+        if await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1}):
+            raise HTTPException(status_code=400, detail=f"Role '{payload.name}' already exists in this department")
+
+    # Inherit base permissions & ui_modules from a template role in the same department
+    template_role = None
+    if payload.copy_permissions_from:
+        template_role = await roles_col.find_one({"key": payload.copy_permissions_from}, {"_id": 0})
+    if not template_role:
+        dept_roles = []
+        async for dr in roles_col.find({"department": payload.department, "is_active": True}, {"_id": 0}):
+            dept_roles.append(dr)
+        if dept_roles:
+            target_h = payload.hierarchy_level if payload.hierarchy_level is not None else _hierarchy_from_level(level_code)
+            template_role = min(dept_roles, key=lambda r: abs(int(r.get("hierarchy_level", 1)) - target_h))
+
+    permissions = list(template_role.get("permissions", [])) if template_role else []
+    ui_modules = list(template_role.get("ui_modules", [])) if template_role else [
+        "my_profile", "my_tasks", "my_attendance", "my_leaves", "my_payslips",
+        "my_documents", "my_assets", "my_onboarding", "my_reimbursements", "announcements", "policies",
+    ]
+    reports_to_roles = payload.reports_to_roles if payload.reports_to_roles is not None else list(template_role.get("reports_to_roles", [])) if template_role else []
+
+    h_level = payload.hierarchy_level if payload.hierarchy_level is not None else _hierarchy_from_level(level_code)
+    now = datetime.now(timezone.utc)
+    doc = {
+        "key": role_key,
+        "name": payload.name.strip(),
+        "department": payload.department,
+        "user_type": "internal",
+        "hierarchy_level": h_level,
+        "growth_pool_level": level_code,
+        "description": (payload.description or f"{payload.name.strip()} ({level_code})").strip(),
+        "permissions": permissions,
+        "ui_modules": ui_modules,
+        "reports_to_roles": reports_to_roles,
+        "can_manage_roles": [],
+        "is_system": False,
+        "is_active": True,
+        "created_by": current_user.get("id"),
+        "created_at": now,
+        "updated_at": now,
+    }
+    await roles_col.insert_one(doc)
+    invalidate_cache()
+    return {"status": "success", "message": f"Role '{doc['name']}' created with level {level_code}", "role": _serialize_role(doc)}
+
+
+@router.patch("/roles/{role_key}")
+async def update_role(
+    role_key: str,
+    payload: RoleUpdatePayload,
+    current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
+):
+    """Updates an existing role (including its Growth Pool level) and syncs non-overridden employees."""
+    role = await roles_col.find_one({"key": role_key}, {"_id": 0})
+    if not role:
+        raise HTTPException(status_code=404, detail=f"Role '{role_key}' not found")
+
+    updates = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+    if payload.description is not None:
+        updates["description"] = payload.description.strip()
+    if payload.department is not None:
+        dept = await departments_col.find_one({"key": payload.department}, {"_id": 0, "key": 1})
+        if not dept:
+            raise HTTPException(status_code=404, detail=f"Department '{payload.department}' not found")
+        updates["department"] = payload.department
+    if payload.growth_pool_level is not None:
+        lvl = _normalize_level_code(payload.growth_pool_level)
+        policy_doc = await growth_pool_policy_col.find_one({"is_active": True}, {"_id": 0, "level_factors": 1}) or {}
+        valid_levels = {lf.get("level_code") for lf in policy_doc.get("level_factors", []) if lf.get("level_code")}
+        if valid_levels and lvl not in valid_levels:
+            raise HTTPException(status_code=400, detail=f"Invalid growth_pool_level '{lvl}'. Valid levels: {sorted(valid_levels)}")
+        updates["growth_pool_level"] = lvl
+        if payload.hierarchy_level is None and role.get("key") != "admin_owner":
+            updates["hierarchy_level"] = _hierarchy_from_level(lvl)
+    if payload.hierarchy_level is not None:
+        updates["hierarchy_level"] = payload.hierarchy_level
+    if payload.is_active is not None:
+        if role.get("key") == "admin_owner" and payload.is_active is False:
+            raise HTTPException(status_code=400, detail="Cannot deactivate admin_owner role")
+        updates["is_active"] = payload.is_active
+
+    if not updates:
+        return {"status": "success", "message": "No changes", "role": _serialize_role(role)}
+
+    updates["updated_at"] = datetime.now(timezone.utc)
+    await roles_col.update_one({"key": role_key}, {"$set": updates})
+
+    # Sync Growth Pool level to active employees on this role (unless manually overridden)
+    if "growth_pool_level" in updates:
+        await users_col.update_many(
+            {"rbac_role": role_key, "level_grade_manual_override": {"$ne": True}},
+            {"$set": {"level_grade": updates["growth_pool_level"]}},
+        )
+
+    invalidate_cache()
+    updated = await roles_col.find_one({"key": role_key}, {"_id": 0})
+    if "growth_pool_level" in updates or "department" in updates:
+        from routers.growth_pool import auto_recalculate_open_pools
+        await auto_recalculate_open_pools(
+            current_user=current_user,
+            reason=f"Role '{updated['name']}' updated ({updated.get('growth_pool_level')})",
+        )
+    return {"status": "success", "message": f"Role '{updated['name']}' updated", "role": _serialize_role(updated)}
+
+
+@router.delete("/roles/{role_key}")
+async def deactivate_role(
+    role_key: str,
+    current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
+):
+    """Deactivates a custom role if no active employees are assigned to it."""
+    role = await roles_col.find_one({"key": role_key}, {"_id": 0})
+    if not role:
+        raise HTTPException(status_code=404, detail=f"Role '{role_key}' not found")
+    if role.get("key") == "admin_owner" or role.get("is_system"):
+        raise HTTPException(status_code=400, detail="System-protected roles cannot be deleted")
+
+    active_count = await users_col.count_documents({"rbac_role": role_key, "status": "active"})
+    if active_count > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete role: {active_count} active employee(s) currently assigned")
+
+    await roles_col.update_one({"key": role_key}, {"$set": {"is_active": False, "updated_at": datetime.now(timezone.utc)}})
+    invalidate_cache()
+    return {"status": "success", "message": f"Role '{role.get('name')}' deactivated"}
 
 
 # ════════════════════════════════════════════════════════════

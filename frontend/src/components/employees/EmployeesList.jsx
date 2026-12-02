@@ -37,11 +37,21 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState({
     department: initialFilter?.department || 'all',
-    role: 'all',
-    status: 'all',
+    role: initialFilter?.role || 'all',
+    status: initialFilter?.status || 'all',
   });
   const [selectedId, setSelectedId] = useState(initialFilter?.employeeId || null);
   const token = localStorage.getItem('token');
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    setFilters(prev => ({
+      department: initialFilter.department ?? prev.department,
+      role: initialFilter.role ?? prev.role,
+      status: initialFilter.status ?? prev.status,
+    }));
+    if (initialFilter.employeeId) setSelectedId(initialFilter.employeeId);
+  }, [initialFilter]);
 
   const load = async () => {
     setLoading(true);
@@ -110,6 +120,7 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
             <SelectTrigger className="w-44" data-testid="filter-dept"><Filter className="h-3 w-3 mr-1" /><SelectValue placeholder="Department" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Departments</SelectItem>
+              <SelectItem value="unassigned">Unassigned</SelectItem>
               {departments.map(d => <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>)}
             </SelectContent>
           </Select>
@@ -117,7 +128,7 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
             <SelectTrigger className="w-44" data-testid="filter-role"><SelectValue placeholder="Role" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Roles</SelectItem>
-              {roles.filter(r => filters.department === 'all' || r.department === filters.department).map(r => <SelectItem key={r.key} value={r.key}>{r.name}</SelectItem>)}
+              {roles.filter(r => filters.department === 'all' || filters.department === 'unassigned' || r.department === filters.department).map(r => <SelectItem key={r.key} value={r.key}>{r.name}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={filters.status} onValueChange={(v) => setFilters({ ...filters, status: v })}>
@@ -125,6 +136,7 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
             <SelectContent>
               <SelectItem value="all">All Status</SelectItem>
               <SelectItem value="active">Active</SelectItem>
+              <SelectItem value="on_leave">On Leave</SelectItem>
               <SelectItem value="inactive">Inactive</SelectItem>
             </SelectContent>
           </Select>

@@ -117,6 +117,8 @@ from routers.admin_users import router as admin_users_router
 from routers.attendance import router as attendance_router
 from routers.policy6 import router as policy6_router
 from routers.leaves import router as leaves_router
+from routers.performance import router as performance_router
+from routers.growth_pool import router as growth_pool_router
 from routers.hr_admin import router as hr_admin_router
 from routers.totp import router as totp_router
 from routers.targets import router as targets_router
@@ -542,7 +544,7 @@ async def startup():
                 except Exception as e:
                     print(f"[HR Leave Scheduler ERROR] {e}")
 
-                # Automated Monthly Payslips
+                # Automated Monthly Payroll
                 try:
                     from routers.payroll import auto_generate_monthly_payslips
                     _digest_scheduler.add_job(
@@ -553,6 +555,22 @@ async def startup():
                     )
                 except Exception as e:
                     print(f"[Payroll Scheduler ERROR] {e}")
+
+                # Continuous Growth Pool Expense & NRR Auto-Sync
+                try:
+                    from routers.growth_pool import auto_sync_all_open_nrr_pools
+                    _digest_scheduler.add_job(
+                        auto_sync_all_open_nrr_pools,
+                        "interval",
+                        minutes=5,
+                        id="growth_pool_auto_sync",
+                        replace_existing=True,
+                    )
+                    import asyncio
+                    asyncio.create_task(auto_sync_all_open_nrr_pools(reason="Startup Expense & NRR Sync"))
+                    print("[Growth Pool Automation] 5-min Expense & NRR sync active")
+                except Exception as e:
+                    print(f"[Growth Pool Automation ERROR] {e}")
 
                 # Daily 11:00 PM IST Auto Punch-Out for unclosed employee shifts
                 try:
@@ -858,7 +876,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           legal_archive_router, agreement_templates_router, pa_agreements_router,
           eligibility_router, eligibility_kb_router, eligibility_profiles_router, eligibility_info_sheet_router, doc_expiry_router, visa_compare_router, share_links_router, audit_insights_router,
           employees_router, departments_router, rbac_admin_router, admin_users_router,
-          policy6_router, attendance_router, leaves_router, hr_admin_router, totp_router, express_sales_router, vendors_router,
+          policy6_router, attendance_router, leaves_router, performance_router, growth_pool_router, hr_admin_router, totp_router, express_sales_router, vendors_router,
           pa_allocations_router, sales_commission_router,
           cm_earnings_router, partner_earnings_router, vendor_portal_router, payouts_router, people_router,
           cockpit_router, website_sync_router, anz_intel_router, public_atlas_router,

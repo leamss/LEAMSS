@@ -194,6 +194,11 @@ async def hr_approve(claim_id: str, payload: ReimbAction, current_user: dict = D
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }}},
     )
+    try:
+        from routers.growth_pool import auto_sync_all_open_nrr_pools
+        await auto_sync_all_open_nrr_pools(reason="Reimbursement HR approved")
+    except Exception:
+        pass
     return {"message": "HR approved — will merge into next payslip"}
 
 

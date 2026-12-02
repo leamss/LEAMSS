@@ -110,6 +110,18 @@ wfh_acknowledgements_col = db["wfh_acknowledgements"]
 flexi_time_requests_col = db["flexi_time_requests"]
 unauthorised_absence_alerts_col = db["unauthorised_absence_alerts"]
 
+# Scorecards & Quarterly KPI Engine (Annexure 2)
+scorecards_col = db["scorecards"]
+scorecard_overrides_col = db["scorecard_overrides"]
+scorecard_approvals_col = db["scorecard_approvals"]
+kpi_master_col = db["kpi_master"]
+
+# LEAMSS Shared Success Incentive & Growth Pool Engine
+growth_pools_col = db["growth_pools"]
+growth_pool_policy_col = db["growth_pool_policy"]
+incentive_calculations_col = db["incentive_calculations"]
+growth_pool_audit_col = db["growth_pool_audit"]
+
 # LEAMSS Payroll, Salary & Benefits Management (Policy 8)
 salary_structures_col = db["salary_structures"]
 payslips_col = db["payslips"]

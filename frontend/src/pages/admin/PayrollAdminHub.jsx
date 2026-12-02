@@ -414,12 +414,15 @@ export default function PayrollAdminHub() {
       defaultOpen: true,
       items: [
         { id: 'hub-home', icon: Home, label: 'Hub Home', onClick: () => navigate('/admin/employees') },
+        { id: 'hub-performance', icon: Award, label: 'Performance Scorecard', onClick: () => navigate('/portal/performance') },
+        { id: 'hub-growth-pool', icon: Scale, label: 'Growth Pool (30:70)', onClick: () => navigate('/portal/growth-pool') },
       ],
     },
     {
       groupLabel: 'Admin & HR',
       defaultOpen: true,
       items: [
+        { id: 'nav-company-target', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
         { id: 'nav-hr-analytics', icon: BarChart3, label: 'HR Analytics', onClick: () => navigate('/admin/hr/analytics') },
         { id: 'nav-leave-approvals', icon: CheckSquare, label: 'Leave Approvals', onClick: () => navigate('/portal/leave-approvals') },
         { id: 'nav-attendance-report', icon: Clock, label: 'Attendance Report', onClick: () => navigate('/admin/workforce-report') },

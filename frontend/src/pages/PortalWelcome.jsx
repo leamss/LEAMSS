@@ -425,6 +425,9 @@ export default function PortalWelcome() {
   if (hasLeaveApprovalRight && !modules.includes('leave_approvals') && !modules.includes('leave_admin')) {
     modules.push('leave_approvals');
   }
+  if (!modules.includes('growth_pool')) {
+    modules.push('growth_pool');
+  }
 
   return (
     <div className="min-h-screen bg-slate-50" data-testid="portal-welcome">
@@ -945,7 +948,7 @@ export default function PortalWelcome() {
         )}
 
         {/* Stats cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4">
           <button onClick={() => isAccessUnlocked && navigate('/portal/my-tasks')} className={`text-left transition-transform ${isAccessUnlocked ? 'hover:scale-[1.02]' : 'opacity-60 cursor-not-allowed'}`} data-testid="stat-tasks-link">
             <StatCard icon={CheckSquare} label="My Tasks" value={taskCount === null ? '—' : taskCount} hint={taskCount > 0 ? 'open tasks' : 'all done!'} color="text-leamss-teal-600" testid="stat-tasks" />
           </button>
@@ -954,6 +957,9 @@ export default function PortalWelcome() {
           </button>
           <button onClick={() => isAccessUnlocked && navigate('/portal/attendance')} className={`text-left transition-transform ${isAccessUnlocked ? 'hover:scale-[1.02]' : 'opacity-60 cursor-not-allowed'}`} data-testid="stat-attendance-link">
             <StatCard icon={Clock} label="Attendance" value="View" hint="Punch & monthly" color="text-emerald-600" testid="stat-attendance" />
+          </button>
+          <button onClick={() => isAccessUnlocked && navigate('/portal/performance')} className={`text-left transition-transform ${isAccessUnlocked ? 'hover:scale-[1.02]' : 'opacity-60 cursor-not-allowed'}`} data-testid="stat-performance-link">
+            <StatCard icon={TrendingUp} label="Performance" value="Score" hint="KPIs & Day Factor" color="text-teal-600" testid="stat-performance" />
           </button>
           <StatCard icon={Sparkles} label="Modules" value={`${modules.length}`} hint={isAccessUnlocked ? "unlocked & ready" : "locked"} color="text-leamss-red-600" testid="stat-modules" />
         </div>

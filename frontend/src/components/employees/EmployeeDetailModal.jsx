@@ -41,7 +41,6 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
   const [deleting, setDeleting] = useState(false);
   const token = localStorage.getItem('token');
 
-  // Permission check helpers — same logic as backend
   const myUser = useMemo(() => {
     try { return JSON.parse(localStorage.getItem('user') || '{}'); }
     catch { return {}; }
@@ -122,23 +121,6 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
     }
   };
 
-  const handleManageMfa = async (action, mfaEnabledVal = null) => {
-    setMfaBusy(true);
-    try {
-      const res = await axios.post(`${API}/totp/employee/${employeeId}/manage`, {
-        action,
-        mfa_enabled: mfaEnabledVal,
-      }, { headers: { Authorization: `Bearer ${token}` } });
-      toast.success(res.data?.message || 'Employee MFA updated');
-      load();
-      onUpdated && onUpdated();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || 'Failed to update MFA');
-    } finally {
-      setMfaBusy(false);
-    }
-  };
-
   const changeRole = async () => {
     if (!roleChange.new_role) return toast.error('Pick a role');
     if (!roleChange.reason || roleChange.reason.trim().length < 20) return toast.error('Reason must be at least 20 characters');
@@ -194,6 +176,23 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
   };
 
   const copyText = (txt) => { navigator.clipboard.writeText(txt); toast.success('Copied!'); };
+
+  const handleManageMfa = async (action, mfaEnabledVal = null) => {
+    setMfaBusy(true);
+    try {
+      const res = await axios.post(`${API}/totp/employee/${employeeId}/manage`, {
+        action,
+        mfa_enabled: mfaEnabledVal,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success(res.data?.message || 'Employee MFA updated');
+      load();
+      onUpdated && onUpdated();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || 'Failed to update MFA');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
 
   const handleDeleteEmployee = async () => {
     setDeleting(true);
@@ -429,8 +428,15 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
               </div>
 
               <Card className="p-4 bg-teal-50 border-teal-200">
-                <p className="text-xs uppercase tracking-wider text-teal-700 font-semibold">Current Role</p>
-                <p className="text-lg font-bold text-teal-900 mt-1">{user.rbac_role}</p>
+                <p className="text-xs uppercase tracking-wider text-teal-700 font-semibold">Current Role & Growth Pool Level</p>
+                <div className="flex items-center gap-2 mt-1">
+                  <p className="text-lg font-bold text-teal-900">{user.rbac_role}</p>
+                  {user.level_grade && (
+                    <Badge variant="outline" className="font-mono text-xs bg-white text-teal-800 border-teal-300">
+                      {user.level_grade}
+                    </Badge>
+                  )}
+                </div>
                 <p className="text-xs text-teal-600 mt-1">{user.permissions?.length || 0} permissions · {user.ui_modules?.length || 0} UI modules</p>
               </Card>
 
@@ -550,7 +556,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                   setRoleChange({ ...roleChange, new_role: v, new_designation: selected?.name || '' });
                 }}>
                   <SelectTrigger data-testid="new-role-select"><SelectValue placeholder="Select new role..." /></SelectTrigger>
-                  <SelectContent>{roles.map(r => <SelectItem key={r.key} value={r.key}>{r.name} · {r.department}</SelectItem>)}</SelectContent>
+                  <SelectContent>{roles.map(r => <SelectItem key={r.key} value={r.key}>{r.name} · {r.department} ({r.growth_pool_level || 'L1'})</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               {roleChange.new_role && (
@@ -562,6 +568,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                       const newRole = roles.find(r => r.key === roleChange.new_role);
                       return (
                         <>
+                          <p>Growth Pool Level: <strong>{user.level_grade || 'Auto'}</strong> → <strong>{newRole?.growth_pool_level || 'L1'}</strong></p>
                           <p>Permissions: <strong>{user.permissions?.length || 0}</strong> → <strong>{newRole?.permissions?.length || 0}</strong></p>
                           {newRole?.department !== user.department && <p>Department: <strong>{user.department}</strong> → <strong>{newRole?.department}</strong></p>}
                           <p className="italic text-teal-700 pt-1">⚠️ Reports To may be reset if old manager invalid for new role</p>

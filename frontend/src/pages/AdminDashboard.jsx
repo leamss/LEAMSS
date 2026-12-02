@@ -18,7 +18,7 @@ import {
   Search, DollarSign, TrendingUp, CheckCircle, XCircle, Clock,
   MessageSquare, Filter, Calendar, RefreshCw, AlertTriangle, Copy, Mail, Gift,
   Menu, X, Bell, Loader2, CreditCard, BarChart3, Activity, Megaphone,
-  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2
+  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Award, Scale
 } from 'lucide-react';
 import BulkOperations from '@/pages/BulkOperations';
 import SLATracker from '@/pages/SLATracker';
@@ -1303,12 +1303,14 @@ const AdminDashboard = () => {
       ]
     },
     {
-      groupLabel: 'HR Settings',
+      groupLabel: 'HR & Performance',
       defaultOpen: false,
       items: [
+        { id: 'company-target-admin', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
+        { id: 'growth-pool-admin', icon: Scale, label: 'Growth Pool (30:70)', onClick: () => navigate('/admin/growth-pool') },
+        { id: 'performance-scorecards', icon: Award, label: 'Performance Scorecards', onClick: () => navigate('/portal/performance') },
         { id: 'hr-attendance-settings', icon: Settings, label: 'Attendance Settings', onClick: () => navigate('/admin/hr/settings') },
         { id: 'hr-holidays', icon: Calendar, label: 'Holiday Calendar', onClick: () => navigate('/admin/hr/holidays') },
-        { id: 'hr-leave-types', icon: FileText, label: 'Leave Types & Policies', onClick: () => navigate('/admin/hr/leave-types') },
         { id: 'hr-approvers', icon: Users, label: 'Approval Configuration', onClick: () => navigate('/admin/hr/approvers') },
         { id: 'hr-audit', icon: Activity, label: 'HR Audit Log', onClick: () => navigate('/admin/hr/audit') },
       ]
