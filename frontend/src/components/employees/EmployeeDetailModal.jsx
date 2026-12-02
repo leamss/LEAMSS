@@ -239,7 +239,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
               <p className="text-slate-600 text-sm mt-1">{user.designation || user.rbac_role} · {user.department || 'No dept'}</p>
               <p className="text-slate-500 text-xs mt-0.5">{user.email} · {user.mobile || 'No mobile'}</p>
             </div>
-            <div className="flex gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-1">
               <Button variant="outline" size="sm" onClick={() => setShowPreview(true)} className="text-amber-600 border-amber-200" data-testid="view-dashboard-btn">
                 <Eye className="h-3.5 w-3.5 mr-1" /> View Dashboard
               </Button>
