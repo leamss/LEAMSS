@@ -274,35 +274,58 @@ async def org_chart(
     return {"roots": roots, "total": len(users)}
 
 
+_GLOBAL_ADMIN_ROLES = ["admin", "admin_owner", "super_admin", "superadmin"]
+
+
 @router.get("/managers-for-role/{role_key}")
 async def managers_for_role(
     role_key: str,
-    current_user: dict = Depends(require_any_permission("employee.view.all", "user.view.all")),
+    current_user: dict = Depends(require_any_permission("employee.view.all", "user.view.all", _legacy_role="admin")),
 ):
     """Return active users whose role can be reports_to for the given role.
 
-    Logic: Look up role.reports_to_roles array, find active users whose
-    rbac_role is in that list. Used in cascading Add Employee form.
+    Always includes active global Admin / Owner accounts across all departments,
+    plus any active internal staff whose rbac_role/role matches role.reports_to_roles.
     """
     role = await roles_col.find_one({"key": role_key}, {"_id": 0})
     if not role:
         raise HTTPException(status_code=404, detail=f"Role '{role_key}' not found")
 
-    parent_roles = role.get("reports_to_roles", [])
-    if not parent_roles:
-        # Top-level role — no manager needed
-        return []
+    parent_roles = list(role.get("reports_to_roles") or [])
+    eligible_roles = list(dict.fromkeys([*parent_roles, *_GLOBAL_ADMIN_ROLES]))
+
+    active_staff_filter = {
+        "$and": [
+            {
+                "$or": [
+                    {"rbac_role": {"$in": eligible_roles}},
+                    {"role": {"$in": eligible_roles}},
+                ]
+            },
+            {
+                "$or": [
+                    {"status": "active"},
+                    {"employment_status": "active"},
+                ]
+            },
+            {"status": {"$ne": "inactive"}},
+            {"employment_status": {"$nin": ["inactive", "terminated", "resigned"]}},
+            {"user_type": {"$in": ["internal", "system", None, ""]}},
+        ]
+    }
 
     items = []
+    seen_ids = set()
     async for u in users_col.find(
-        {
-            "rbac_role": {"$in": parent_roles},
-            "status": "active",
-            "user_type": "internal",
-        },
-        {"_id": 0, "id": 1, "name": 1, "designation": 1, "email": 1, "rbac_role": 1, "department": 1, "avatar_url": 1},
+        active_staff_filter,
+        {"_id": 0, "id": 1, "name": 1, "designation": 1, "email": 1, "rbac_role": 1, "role": 1, "department": 1, "avatar_url": 1},
     ).sort("name", 1):
-        items.append(u)
+        uid = u.get("id")
+        if uid and uid not in seen_ids:
+            seen_ids.add(uid)
+            if not u.get("rbac_role") and u.get("role"):
+                u["rbac_role"] = u["role"]
+            items.append(u)
     return items
 
 
@@ -813,12 +836,16 @@ async def change_role(
     new_department = payload.new_department or role_doc.get("department") or user.get("department")
     new_designation = payload.new_designation or role_doc.get("name") or user.get("designation")
 
-    # Clear reports_to if old manager not valid for new role
+    # Clear reports_to if old manager not valid for new role (Admins remain valid across all roles)
     parent_roles = role_doc.get("reports_to_roles", [])
     new_reports_to = user.get("reports_to")
     if new_reports_to and parent_roles:
-        manager = await users_col.find_one({"id": new_reports_to}, {"_id": 0, "rbac_role": 1})
-        if not manager or manager.get("rbac_role") not in parent_roles:
+        manager = await users_col.find_one({"id": new_reports_to}, {"_id": 0, "rbac_role": 1, "role": 1})
+        if not manager or (
+            manager.get("rbac_role") not in parent_roles
+            and manager.get("rbac_role") not in _GLOBAL_ADMIN_ROLES
+            and manager.get("role") not in _GLOBAL_ADMIN_ROLES
+        ):
             new_reports_to = None
 
     await users_col.update_one(
