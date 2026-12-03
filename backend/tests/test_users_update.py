@@ -29,6 +29,9 @@ class AsgiClient:
     def put(self, path, **kwargs):
         return self.loop.run_until_complete(self._req("PUT", path, **kwargs))
 
+    def delete(self, path, **kwargs):
+        return self.loop.run_until_complete(self._req("DELETE", path, **kwargs))
+
 
 def _auth_headers(user_doc):
     return {"Authorization": f"Bearer {create_access_token(build_token_payload(user_doc))}"}
@@ -115,6 +118,23 @@ def test_update_user_email_conflict_and_success():
         updated = loop.run_until_complete(users_col.find_one({"id": admin_id}, {"_id": 0, "email": 1, "name": 1}))
         assert updated["email"] == new_email
         assert updated["name"] == "Rohit Alluri"
+
+        # 4) Delete conflicting client/partner user permanently -> frees their email for Admin reuse
+        r_del_self = client.delete(f"/api/users/{admin_id}", headers=_auth_headers(admin_doc))
+        assert r_del_self.status_code == 400
+
+        freed_email = f"{conflict_id}@leamss.test"
+        r_del_conflict = client.delete(f"/api/users/{conflict_id}", headers=_auth_headers(admin_doc))
+        assert r_del_conflict.status_code == 200, r_del_conflict.text
+
+        r_reuse = client.put(
+            f"/api/users/{admin_id}",
+            headers=_auth_headers(admin_doc),
+            json={"email": freed_email},
+        )
+        assert r_reuse.status_code == 200, r_reuse.text
+        updated2 = loop.run_until_complete(users_col.find_one({"id": admin_id}, {"_id": 0, "email": 1}))
+        assert updated2["email"] == freed_email
     finally:
         loop.run_until_complete(cleanup())
         loop.close()

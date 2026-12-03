@@ -148,8 +148,29 @@ async def update_user(user_id: str, data: dict, current_user: dict = Depends(get
 async def delete_user(user_id: str, current_user: dict = Depends(get_current_user)):
     if not _is_admin_actor(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
-    await users_col.update_one({"id": user_id}, {"$set": {"status": "inactive"}})
-    return {"message": "User deactivated"}
+    if user_id == current_user.get("id"):
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+
+    target = await users_col.find_one({"id": user_id}, {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "rbac_role": 1})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    target_email = str(target.get("email") or "").strip().lower()
+    target_role = str(target.get("rbac_role") or target.get("role") or "").strip().lower()
+    if target_email == "admin@leamss.com" or target_role in _ADMIN_ROLE_SET:
+        raise HTTPException(status_code=403, detail="Primary Admin accounts cannot be deleted")
+
+    await users_col.delete_one({"id": user_id})
+    await audit_logs_col.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        "action": "user_deleted",
+        "entity_type": "user",
+        "entity_id": user_id,
+        "new_value": {"user_name": target.get("name"), "user_email": target.get("email"), "user_role": target_role},
+        "created_at": datetime.now(timezone.utc),
+    })
+    return {"message": f"User {target.get('name') or target.get('email') or user_id} deleted permanently"}
 
 
 @router.put("/{user_id}/reset-password")
