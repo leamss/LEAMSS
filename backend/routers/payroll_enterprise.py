@@ -121,16 +121,21 @@ async def get_statutory_config_for_period(period: Optional[str] = None) -> Dict[
         py, pm = int(period[:4]), int(period[5:7])
         last_day = calendar.monthrange(py, pm)[1]
         ref_date = f"{py:04d}-{pm:02d}-{last_day:02d}"
-        cfg = await statutory_configs_col.find_one(
-            {"effective_from": {"$lte": ref_date}},
-            {"_id": 0},
-            sort=[("effective_from", -1), ("version", -1)],
-        )
-        if cfg:
-            return _serialize(cfg)
+    else:
+        ref_date = datetime.now(timezone.utc).date().isoformat()
 
     cfg = await statutory_configs_col.find_one(
-        {}, {"_id": 0}, sort=[("effective_from", -1), ("version", -1)]
+        {"status": {"$ne": "superseded"}, "effective_from": {"$lte": ref_date}},
+        {"_id": 0},
+        sort=[("effective_from", -1), ("version", -1)],
+    )
+    if cfg:
+        return _serialize(cfg)
+
+    cfg = await statutory_configs_col.find_one(
+        {"status": {"$ne": "superseded"}},
+        {"_id": 0},
+        sort=[("effective_from", 1), ("version", -1)],
     )
     return _serialize(cfg) if cfg else dict(DEFAULT_STATUTORY_CONFIG)
 
@@ -306,6 +311,8 @@ async def admin_payroll_dashboard(
         current_run = _serialize(await monthly_payroll_runs_col.find_one({"period": target_period}, {"_id": 0}))
 
     # Department-wise and Designation-wise Payroll Aggregations
+    effective_period = target_period or datetime.now(timezone.utc).strftime("%Y-%m")
+    active_stat_cfg = await get_statutory_config_for_period(effective_period)
     dept_summary_map: Dict[str, Dict[str, Any]] = {}
     desig_summary_map: Dict[str, Dict[str, Any]] = {}
     struct_by_emp = {s["employee_id"]: s for s in active_structures}
@@ -336,9 +343,16 @@ async def admin_payroll_dashboard(
         for eid in payroll_emp_ids:
             emp = emp_map.get(eid) or {}
             st = struct_by_emp.get(eid) or {}
+            live_sum = compute_structure_summary(
+                st.get("components") or {},
+                st.get("deductions") or {},
+                period=effective_period,
+                stat_cfg=active_stat_cfg,
+                gender=emp.get("gender"),
+            )
             dept = emp.get("department") or "Unassigned"
             desig = emp.get("designation") or "Unassigned"
-            empr = int(st.get("pf_employer_monthly_inr", 0) or 0) + int(st.get("esi_employer_monthly_inr", 0) or 0)
+            empr = int(live_sum.get("pf_employer_monthly_inr", 0) or 0) + int(live_sum.get("esi_employer_monthly_inr", 0) or 0)
             for key, bucket_map in [(dept, dept_summary_map), (desig, desig_summary_map)]:
                 b = bucket_map.setdefault(key, {
                     "key": key, "label": key, "department": dept, "employees": set(),
@@ -346,13 +360,13 @@ async def admin_payroll_dashboard(
                     "pt_inr": 0, "tds_inr": 0, "net_pay_inr": 0, "employer_stat_inr": 0,
                 })
                 b["employees"].add(eid)
-                b["gross_inr"] += int(st.get("gross_monthly_inr", 0) or 0)
-                b["deductions_inr"] += int(st.get("total_deductions_monthly_inr", 0) or 0)
-                b["pf_employee_inr"] += int(st.get("pf_employee_monthly_inr", 0) or 0)
-                b["esi_employee_inr"] += int(st.get("esi_employee_monthly_inr", 0) or 0)
-                b["pt_inr"] += int(st.get("professional_tax_inr", 0) or 0)
-                b["tds_inr"] += int(st.get("tds_monthly_inr", 0) or 0)
-                b["net_pay_inr"] += int(st.get("net_in_hand_monthly_inr", st.get("gross_monthly_inr", 0)) or 0)
+                b["gross_inr"] += int(live_sum.get("gross_monthly_inr", 0) or 0)
+                b["deductions_inr"] += int(live_sum.get("total_deductions_monthly_inr", 0) or 0)
+                b["pf_employee_inr"] += int(live_sum.get("pf_employee_monthly_inr", 0) or 0)
+                b["esi_employee_inr"] += int(live_sum.get("esi_employee_monthly_inr", 0) or 0)
+                b["pt_inr"] += int(live_sum.get("professional_tax_inr", 0) or 0)
+                b["tds_inr"] += int(live_sum.get("tds_monthly_inr", 0) or 0)
+                b["net_pay_inr"] += int(live_sum.get("net_in_hand_monthly_inr", live_sum.get("gross_monthly_inr", 0)) or 0)
                 b["employer_stat_inr"] += empr
 
     dept_summary = sorted(
@@ -366,6 +380,7 @@ async def admin_payroll_dashboard(
 
     return {
         "period": target_period,
+        "active_statutory_config": active_stat_cfg,
         "total_employees_on_payroll": len(payroll_emp_ids),
         "total_payslips": len(payslips),
         "total_monthly_gross_inr": total_gross,
@@ -498,24 +513,60 @@ async def create_statutory_settings_version(
 ):
     if not _is_hr_or_admin(current_user):
         raise HTTPException(status_code=403, detail="HR/Admin only")
-    if len(payload.effective_from) < 10:
+    eff_from = (payload.effective_from or "").strip()[:10]
+    if len(eff_from) < 10:
         raise HTTPException(status_code=400, detail="effective_from must be YYYY-MM-DD")
 
     latest = await statutory_configs_col.find_one({}, {"_id": 0, "version": 1}, sort=[("version", -1)])
     next_ver = int((latest or {}).get("version", 0)) + 1
+    now = datetime.now(timezone.utc)
+
+    # Ensure backdated or same-date versions cleanly supersede any existing active versions on/after eff_from
+    await statutory_configs_col.update_many(
+        {"status": {"$ne": "superseded"}, "effective_from": {"$gte": eff_from}},
+        {"$set": {"status": "superseded", "superseded_by_version": next_ver, "updated_at": now}},
+    )
+
+    doc_data = payload.model_dump()
+    doc_data["effective_from"] = eff_from
     doc = {
         "id": str(uuid.uuid4()),
         "version": next_ver,
         "status": "active",
-        **payload.model_dump(),
+        **doc_data,
         "created_by": current_user["id"],
         "created_by_name": current_user.get("name") or current_user.get("email"),
-        "created_at": datetime.now(timezone.utc),
+        "created_at": now,
     }
     await statutory_configs_col.insert_one(doc)
+
+    # Refresh cached summary fields on active salary structures if this rule is effective now
+    today_iso = now.date().isoformat()
+    if eff_from <= today_iso:
+        current_period = today_iso[:7]
+        active_now_cfg = await get_statutory_config_for_period(current_period)
+        active_structs = await salary_structures_col.find({"status": "active"}).to_list(1000)
+        if active_structs:
+            emp_ids = [s.get("employee_id") for s in active_structs if s.get("employee_id")]
+            emp_genders = {}
+            async for u in users_col.find({"id": {"$in": emp_ids}}, {"_id": 0, "id": 1, "gender": 1}):
+                emp_genders[u["id"]] = u.get("gender")
+            for s in active_structs:
+                recalc = compute_structure_summary(
+                    s.get("components") or {},
+                    s.get("deductions") or {},
+                    period=current_period,
+                    stat_cfg=active_now_cfg,
+                    gender=emp_genders.get(s.get("employee_id")),
+                )
+                await salary_structures_col.update_one(
+                    {"id": s["id"]},
+                    {"$set": {**recalc, "updated_at": now}},
+                )
+
     await log_payroll_audit("statutory_settings_updated", "statutory_configuration", doc["id"], current_user, {
         "version": next_ver,
-        "effective_from": payload.effective_from,
+        "effective_from": eff_from,
         "financial_year": payload.financial_year,
     })
     return _serialize(doc)

@@ -12,7 +12,7 @@ import { ShieldCheck, BookOpen, Save, Send, Eye, History, Calculator } from 'luc
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
-export function StatutoryComplianceTab({ auth }) {
+export function StatutoryComplianceTab({ auth, onConfigUpdated }) {
   const [cfg, setCfg] = useState(null);
   const [history, setHistory] = useState([]);
   const [gratuityList, setGratuityList] = useState([]);
@@ -63,6 +63,7 @@ export function StatutoryComplianceTab({ auth }) {
       }, auth);
       toast.success(`Published statutory settings version effective from ${cfg.effective_from}. Past payslips remain unchanged.`);
       await loadData();
+      if (onConfigUpdated) await onConfigUpdated();
     } catch (err) {
       toast.error(err?.response?.data?.detail || 'Failed to save statutory settings');
     } finally {
@@ -297,15 +298,29 @@ export function StatutoryComplianceTab({ auth }) {
           <History className="h-4 w-4 text-slate-600" /> Statutory Configuration History ({history.length})
         </h4>
         <div className="space-y-1.5 text-xs">
-          {history.map(h => (
-            <div key={h.id} className="p-2 rounded border border-slate-200 flex items-center justify-between flex-wrap gap-2">
-              <div>
-                <Badge className="bg-slate-100 text-slate-800 mr-2">v{h.version}</Badge>
-                <strong>Effective {h.effective_from}</strong> · FY {h.financial_year} · PF {h.pf?.employee_pct}%/{h.pf?.employer_pct}% (cap ₹{h.pf?.wage_ceiling_inr}) · ESI ≤₹{h.esi?.gross_ceiling_inr} · Cap {h.max_deduction_cap_pct}%
+          {history.map(h => {
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const isSuperseded = h.status === 'superseded';
+            const isScheduled = !isSuperseded && h.effective_from > todayIso;
+            const isActiveCurrent = cfg?.id === h.id;
+            return (
+              <div key={h.id} className={`p-2 rounded border flex items-center justify-between flex-wrap gap-2 ${isActiveCurrent ? 'border-teal-300 bg-teal-50/40' : 'border-slate-200'}`}>
+                <div className="flex items-center flex-wrap gap-1.5">
+                  <Badge className="bg-slate-100 text-slate-800">v{h.version}</Badge>
+                  {isActiveCurrent && <Badge className="bg-emerald-100 text-emerald-800">Active Now</Badge>}
+                  {isScheduled && <Badge className="bg-blue-100 text-blue-800">Scheduled</Badge>}
+                  {isSuperseded && <Badge className="bg-slate-100 text-slate-500">Superseded</Badge>}
+                  <span>
+                    <strong>Effective {h.effective_from}</strong> · FY {h.financial_year} ·{' '}
+                    {h.pf?.enabled === false ? 'PF Off' : `PF ${h.pf?.employee_pct}%/${h.pf?.employer_pct}% (cap ₹${h.pf?.wage_ceiling_inr})`} ·{' '}
+                    {h.esi?.enabled === false ? 'ESI Off' : `ESI ≤₹${h.esi?.gross_ceiling_inr}`} ·{' '}
+                    {h.professional_tax?.enabled === false ? 'PT Off' : 'PT On'} · Cap {h.max_deduction_cap_pct}%
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-400">By {h.created_by_name || 'System'}</span>
               </div>
-              <span className="text-[11px] text-slate-400">By {h.created_by_name || 'System'}</span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </Card>
     </div>

@@ -247,9 +247,24 @@ async def create_salary_structure(
 async def list_active_salary_structures(current_user: dict = Depends(get_current_user)):
     if not _is_manager_or_admin(current_user):
         raise HTTPException(status_code=403, detail="HR/admin only")
+    current_period = datetime.now(timezone.utc).strftime("%Y-%m")
+    stat_cfg = await get_statutory_config_for_period(current_period)
+    raw_items = await salary_structures_col.find({"status": "active"}, {"_id": 0}).to_list(1000)
+    emp_ids = [s.get("employee_id") for s in raw_items if s.get("employee_id")]
+    gender_map = {}
+    if emp_ids:
+        async for u in users_col.find({"id": {"$in": emp_ids}}, {"_id": 0, "id": 1, "gender": 1}):
+            gender_map[u["id"]] = u.get("gender")
     items = []
-    async for s in salary_structures_col.find({"status": "active"}, {"_id": 0}):
-        items.append(_serialize(s))
+    for s in raw_items:
+        live_sum = compute_structure_summary(
+            s.get("components") or {},
+            s.get("deductions") or {},
+            period=current_period,
+            stat_cfg=stat_cfg,
+            gender=gender_map.get(s.get("employee_id")),
+        )
+        items.append(_serialize({**s, **live_sum}))
     return items
 
 

@@ -460,7 +460,12 @@ export default function PayrollAdminHub() {
             <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
               <Calendar className="h-3.5 w-3.5 text-leamss-teal-600" />
               Next Payday: <strong className="text-slate-700">{dashboard?.upcoming_payroll?.target_pay_date || '1st working day'}</strong>
-              <span>· Statutory Rules: EPF 12% · ESI ≤₹21k · Maharashtra PT · TDS</span>
+              <span>
+                · Statutory Rules:{' '}
+                {dashboard?.active_statutory_config
+                  ? `${dashboard.active_statutory_config.pf?.enabled === false ? 'EPF Off' : `EPF ${dashboard.active_statutory_config.pf?.employee_pct ?? 12}%`} · ${dashboard.active_statutory_config.esi?.enabled === false ? 'ESI Off' : `ESI ≤₹${Math.round((dashboard.active_statutory_config.esi?.gross_ceiling_inr ?? 21000) / 1000)}k`} · ${dashboard.active_statutory_config.professional_tax?.enabled === false ? 'PT Off' : `${dashboard.active_statutory_config.professional_tax?.state || 'Maharashtra'} PT`} · TDS (Effective ${dashboard.active_statutory_config.effective_from || 'Active'})`
+                  : 'EPF 12% · ESI ≤₹21k · Maharashtra PT · TDS'}
+              </span>
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -894,7 +899,7 @@ export default function PayrollAdminHub() {
                 Policy 8 Governance (Sections 8.1 – 8.6)
               </Button>
             </div>
-            {statutoryView === 'statutory' ? <StatutoryComplianceTab auth={auth} /> : <Policy8ManagementTab auth={auth} />}
+            {statutoryView === 'statutory' ? <StatutoryComplianceTab auth={auth} onConfigUpdated={loadAll} /> : <Policy8ManagementTab auth={auth} />}
           </div>
         )}
 
