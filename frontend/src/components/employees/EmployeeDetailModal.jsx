@@ -87,14 +87,13 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
   const load = async () => {
     try {
       const auth = { headers: { Authorization: `Bearer ${token}` } };
-      const [u, h, a, r, dRes, pRes, empsRes] = await Promise.all([
+      const [u, h, a, r, dRes, pRes] = await Promise.all([
         axios.get(`${API}/employees/${employeeId}`, auth),
         axios.get(`${API}/employees/${employeeId}/history`, auth),
         axios.get(`${API}/employees/${employeeId}/activity?limit=30`, auth),
         axios.get(`${API}/roles?hide_admin=false`, auth).catch(() => axios.get(`${API}/departments/_meta/roles`, auth)),
         axios.get(`${API}/departments`, auth).catch(() => ({ data: [] })),
         axios.get(`${API}/growth-pool/policy-config`, auth).catch(() => ({ data: null })),
-        axios.get(`${API}/employees?limit=250`, auth).catch(() => ({ data: { items: [] } })),
       ]);
       const empData = u.data;
       setUser(empData);
@@ -105,7 +104,18 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
       if (pRes.data?.level_factors?.length) {
         setLevelOptions(pRes.data.level_factors);
       }
-      setManagerOptions((empsRes.data?.items || []).filter(m => m.id !== employeeId));
+      const empRole = empData.rbac_role || empData.role;
+      if (empRole) {
+        const qs = empData.level_grade ? `?level_grade=${encodeURIComponent(empData.level_grade)}` : '';
+        try {
+          const mgrRes = await axios.get(`${API}/employees/managers-for-role/${encodeURIComponent(empRole)}${qs}`, auth);
+          setManagerOptions((mgrRes.data || []).filter(m => m.id !== employeeId));
+        } catch {
+          setManagerOptions([]);
+        }
+      } else {
+        setManagerOptions([]);
+      }
       setEditForm({
         name: empData.name || '',
         mobile: empData.mobile || '',
@@ -134,15 +144,25 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [employeeId]);
 
   useEffect(() => {
-    if (!editing || !editForm.rbac_role) return;
+    if (!editing) return;
+    if (!editForm.rbac_role) {
+      setManagerOptions([]);
+      return;
+    }
     const auth = { headers: { Authorization: `Bearer ${token}` } };
     const qs = editForm.level_grade ? `?level_grade=${encodeURIComponent(editForm.level_grade)}` : '';
     axios.get(`${API}/employees/managers-for-role/${encodeURIComponent(editForm.rbac_role)}${qs}`, auth)
       .then((res) => {
         const list = (res.data || []).filter(m => m.id !== employeeId);
-        if (list.length > 0) setManagerOptions(list);
+        setManagerOptions(list);
+        setEditForm(prev => {
+          if (prev.reports_to && prev.reports_to !== '__none__' && !list.some(m => m.id === prev.reports_to)) {
+            return { ...prev, reports_to: '__none__' };
+          }
+          return prev;
+        });
       })
-      .catch(() => {});
+      .catch(() => setManagerOptions([]));
   }, [editing, editForm.rbac_role, editForm.level_grade, employeeId, token]);
 
   const deptRoles = useMemo(() => {
