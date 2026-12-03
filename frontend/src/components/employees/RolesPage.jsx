@@ -8,9 +8,8 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { toast } from 'sonner';
-import { 
-  Shield, Plus, Search, Users, ArrowUpRight, 
-  Layers, CheckCircle2, ChevronRight, Lock
+import {
+  Shield, Plus, Search, Users, Eye, Pencil, Trash2, Lock, Check, Layers, X
 } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -36,35 +35,69 @@ const LEVEL_LABELS = {
   6: { label: 'L6 · Owner / Board', color: 'bg-purple-50 text-purple-700' },
 };
 
-export default function RolesPage({ onNavigate }) {
+const DEFAULT_LEVEL_OPTIONS = [
+  { level_code: 'L1', level_name: 'Associate / Executive', level_factor: 1.0 },
+  { level_code: 'L2', level_name: 'Senior Executive / Specialist', level_factor: 1.25 },
+  { level_code: 'L3', level_name: 'Lead / Manager / Dept Head', level_factor: 1.5 },
+  { level_code: 'Not Eligible', level_name: 'Director / Owner', level_factor: 0.0 },
+];
+
+const defaultLevelForHierarchy = (h) => {
+  const num = Number(h) || 1;
+  if (num >= 5) return 'Not Eligible';
+  if (num >= 3) return 'L3';
+  if (num === 2) return 'L2';
+  return 'L1';
+};
+
+export default function RolesPage() {
   const [roles, setRoles] = useState([]);
   const [departments, setDepartments] = useState([]);
+  const [levelOptions, setLevelOptions] = useState(DEFAULT_LEVEL_OPTIONS);
+  const [permissionsGrouped, setPermissionsGrouped] = useState(null);
   const [selectedDept, setSelectedDept] = useState('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
 
-  // Add role dialog state
-  const [showAddModal, setShowAddModal] = useState(false);
+  // Create / Edit modal state
+  const [roleDialog, setRoleDialog] = useState({ open: false, mode: 'create', roleKey: null, isSystem: false });
   const [submitting, setSubmitting] = useState(false);
+  const [permSearch, setPermSearch] = useState('');
   const [form, setForm] = useState({
     name: '',
     department: 'it',
     hierarchy_level: '2',
+    growth_pool_level: 'L2',
     description: '',
+    copy_permissions_from: '__auto__',
+    reports_to_roles: [],
+    permissions: [],
   });
 
+  // View role details modal state
+  const [viewRole, setViewRole] = useState(null);
+  const [viewLoading, setViewLoading] = useState(false);
+
+  // Delete confirmation dialog state
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
   const token = localStorage.getItem('token');
-  const auth = { headers: { Authorization: `Bearer ${token}` } };
+  const authHeader = useMemo(() => ({ headers: { Authorization: `Bearer ${token}` } }), [token]);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [rRes, dRes] = await Promise.all([
-        axios.get(`${API}/roles?hide_admin=false`, auth),
-        axios.get(`${API}/departments`, auth),
+      const [rRes, dRes, pRes] = await Promise.all([
+        axios.get(`${API}/roles?hide_admin=false`, authHeader),
+        axios.get(`${API}/departments`, authHeader),
+        axios.get(`${API}/growth-pool/policy-config`, authHeader).catch(() => ({ data: null })),
       ]);
       setRoles(rRes.data || []);
       setDepartments(dRes.data || []);
+      if (pRes.data?.level_factors?.length) {
+        setLevelOptions(pRes.data.level_factors);
+      }
     } catch (err) {
       console.error(err);
       toast.error('Failed to load roles');
@@ -77,41 +110,198 @@ export default function RolesPage({ onNavigate }) {
     loadData();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleCreateRole = async (e) => {
+  const ensurePermissionsLoaded = async () => {
+    if (permissionsGrouped) return permissionsGrouped;
+    try {
+      const res = await axios.get(`${API}/permissions?grouped=true`, authHeader);
+      const grouped = res.data?.grouped || {};
+      setPermissionsGrouped(grouped);
+      return grouped;
+    } catch (err) {
+      console.error('Failed to load permissions catalog:', err);
+      return {};
+    }
+  };
+
+  const openCreateModal = () => {
+    const defaultDept = selectedDept !== 'all' ? selectedDept : (departments[0]?.key || 'it');
+    setForm({
+      name: '',
+      department: defaultDept,
+      hierarchy_level: '1',
+      growth_pool_level: 'L1',
+      description: '',
+      copy_permissions_from: '__auto__',
+      reports_to_roles: [],
+      permissions: [],
+    });
+    setPermSearch('');
+    setRoleDialog({ open: true, mode: 'create', roleKey: null, isSystem: false });
+  };
+
+  const openEditModal = async (role) => {
+    setPermSearch('');
+    setForm({
+      name: role.name || '',
+      department: role.department || 'it',
+      hierarchy_level: String(role.hierarchy_level ?? 1),
+      growth_pool_level: role.growth_pool_level || defaultLevelForHierarchy(role.hierarchy_level),
+      description: role.description || '',
+      copy_permissions_from: '__auto__',
+      reports_to_roles: Array.isArray(role.reports_to_roles) ? [...role.reports_to_roles] : [],
+      permissions: Array.isArray(role.permissions) ? [...role.permissions] : [],
+    });
+    setRoleDialog({
+      open: true,
+      mode: 'edit',
+      roleKey: role.key,
+      isSystem: Boolean(role.is_system || role.key === 'admin_owner'),
+    });
+    await ensurePermissionsLoaded();
+  };
+
+  const openViewModal = async (role) => {
+    setViewRole({ ...role });
+    setViewLoading(true);
+    try {
+      const res = await axios.get(`${API}/roles/${encodeURIComponent(role.key)}`, authHeader);
+      setViewRole(res.data);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || 'Failed to load role details');
+    } finally {
+      setViewLoading(false);
+    }
+  };
+
+  const toggleReportToRole = (roleKey) => {
+    setForm((prev) => {
+      const exists = prev.reports_to_roles.includes(roleKey);
+      return {
+        ...prev,
+        reports_to_roles: exists
+          ? prev.reports_to_roles.filter((k) => k !== roleKey)
+          : [...prev.reports_to_roles, roleKey],
+      };
+    });
+  };
+
+  const togglePermission = (permKey) => {
+    setForm((prev) => {
+      const exists = prev.permissions.includes(permKey);
+      return {
+        ...prev,
+        permissions: exists
+          ? prev.permissions.filter((k) => k !== permKey)
+          : [...prev.permissions, permKey],
+      };
+    });
+  };
+
+  const toggleCategoryPermissions = (catPerms) => {
+    const keys = catPerms.map((p) => p.key);
+    const allSelected = keys.every((k) => form.permissions.includes(k));
+    setForm((prev) => ({
+      ...prev,
+      permissions: allSelected
+        ? prev.permissions.filter((k) => !keys.includes(k))
+        : Array.from(new Set([...prev.permissions, ...keys])),
+    }));
+  };
+
+  const handleSaveRole = async (e) => {
     e.preventDefault();
-    if (!form.name.trim()) {
-      toast.error('Role name is required');
+    if (!form.name.trim() || form.name.trim().length < 2) {
+      toast.error('Role name must be at least 2 characters');
       return;
     }
     setSubmitting(true);
     try {
-      const res = await axios.post(`${API}/roles`, {
-        name: form.name.trim(),
-        department: form.department,
-        hierarchy_level: Number(form.hierarchy_level) || 1,
-        description: form.description || undefined,
-      }, auth);
-      toast.success(`Role '${res.data.name}' created successfully!`);
-      setShowAddModal(false);
-      setForm({ name: '', department: 'it', hierarchy_level: '2', description: '' });
-      loadData();
+      if (roleDialog.mode === 'create') {
+        const payload = {
+          name: form.name.trim(),
+          department: form.department,
+          hierarchy_level: Number(form.hierarchy_level) || 1,
+          growth_pool_level: form.growth_pool_level || defaultLevelForHierarchy(form.hierarchy_level),
+          description: form.description.trim() || undefined,
+          copy_permissions_from: form.copy_permissions_from !== '__auto__' ? form.copy_permissions_from : undefined,
+          reports_to_roles: form.reports_to_roles.length > 0 ? form.reports_to_roles : undefined,
+        };
+        const res = await axios.post(`${API}/roles`, payload, authHeader);
+        const createdName = res.data?.role?.name || form.name.trim();
+        toast.success(`Role '${createdName}' created successfully!`);
+      } else {
+        const isOwner = roleDialog.roleKey === 'admin_owner';
+        const payload = {
+          name: form.name.trim(),
+          department: isOwner ? undefined : form.department,
+          hierarchy_level: Number(form.hierarchy_level) || 1,
+          growth_pool_level: form.growth_pool_level,
+          description: form.description.trim(),
+          reports_to_roles: isOwner ? undefined : form.reports_to_roles,
+          permissions: isOwner ? undefined : form.permissions,
+        };
+        const res = await axios.patch(`${API}/roles/${encodeURIComponent(roleDialog.roleKey)}`, payload, authHeader);
+        toast.success(res.data?.message || `Role '${form.name.trim()}' updated!`);
+      }
+      setRoleDialog({ open: false, mode: 'create', roleKey: null, isSystem: false });
+      await loadData();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || 'Failed to create role');
+      toast.error(err?.response?.data?.detail || `Failed to ${roleDialog.mode === 'create' ? 'create' : 'update'} role`);
     } finally {
       setSubmitting(false);
     }
   };
 
+  const handleDeleteRole = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await axios.delete(`${API}/roles/${encodeURIComponent(deleteTarget.key)}`, authHeader);
+      toast.success(res.data?.message || `Role '${deleteTarget.name}' deleted`);
+      setDeleteTarget(null);
+      if (viewRole?.key === deleteTarget.key) {
+        setViewRole(null);
+      }
+      await loadData();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || 'Failed to delete role');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const filteredRoles = useMemo(() => {
-    return roles.filter(r => {
+    return roles.filter((r) => {
       const matchDept = selectedDept === 'all' || r.department === selectedDept;
-      const matchSearch = !search || 
-        r.name?.toLowerCase().includes(search.toLowerCase()) ||
-        r.key?.toLowerCase().includes(search.toLowerCase()) ||
-        r.description?.toLowerCase().includes(search.toLowerCase());
+      const q = search.trim().toLowerCase();
+      const matchSearch = !q ||
+        r.name?.toLowerCase().includes(q) ||
+        r.key?.toLowerCase().includes(q) ||
+        r.description?.toLowerCase().includes(q);
       return matchDept && matchSearch;
     });
   }, [roles, selectedDept, search]);
+
+  const filteredPermissionCategories = useMemo(() => {
+    if (!permissionsGrouped) return [];
+    const q = permSearch.trim().toLowerCase();
+    return Object.entries(permissionsGrouped)
+      .map(([cat, list]) => [
+        cat,
+        q
+          ? list.filter((p) =>
+              p.key?.toLowerCase().includes(q) ||
+              p.display_name?.toLowerCase().includes(q) ||
+              cat.toLowerCase().includes(q)
+            )
+          : list,
+      ])
+      .filter(([, list]) => list.length > 0);
+  }, [permissionsGrouped, permSearch]);
+
+  const availableManagerRoles = useMemo(() => {
+    return roles.filter((r) => r.key !== roleDialog.roleKey);
+  }, [roles, roleDialog.roleKey]);
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6" data-testid="roles-page">
@@ -120,15 +310,15 @@ export default function RolesPage({ onNavigate }) {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
             <Shield className="h-6 w-6 text-teal-700" />
-            Roles & Permissions
+            Roles &amp; Permissions
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Configure company job roles, hierarchy levels, and supervisory reporting structure.
+            Create, view, edit, and manage company job roles, hierarchy levels, reporting lines, and permissions.
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button 
-            onClick={() => setShowAddModal(true)} 
+          <Button
+            onClick={openCreateModal}
             className="bg-teal-700 hover:bg-teal-800 text-white shadow-sm flex items-center gap-2"
             data-testid="sidebar-add-role-btn"
           >
@@ -145,22 +335,22 @@ export default function RolesPage({ onNavigate }) {
             <button
               onClick={() => setSelectedDept('all')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                selectedDept === 'all' 
-                  ? 'bg-teal-700 text-white shadow-sm' 
+                selectedDept === 'all'
+                  ? 'bg-teal-700 text-white shadow-sm'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
               All Departments ({roles.length})
             </button>
-            {departments.map(d => {
-              const count = roles.filter(r => r.department === d.key).length;
+            {departments.map((d) => {
+              const count = roles.filter((r) => r.department === d.key).length;
               return (
                 <button
                   key={d.key}
                   onClick={() => setSelectedDept(d.key)}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                    selectedDept === d.key 
-                      ? 'bg-teal-700 text-white shadow-sm' 
+                    selectedDept === d.key
+                      ? 'bg-teal-700 text-white shadow-sm'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
@@ -194,20 +384,30 @@ export default function RolesPage({ onNavigate }) {
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredRoles.map(role => {
-            const levelInfo = LEVEL_LABELS[role.hierarchy_level] || { label: `L${role.hierarchy_level}`, color: 'bg-slate-100' };
+          {filteredRoles.map((role) => {
+            const levelInfo = LEVEL_LABELS[role.hierarchy_level] || { label: `L${role.hierarchy_level}`, color: 'bg-slate-100 text-slate-700' };
             const deptClass = DEPT_BADGES[role.department] || 'bg-slate-50 text-slate-700 border-slate-200';
-            const deptName = departments.find(d => d.key === role.department)?.name || role.department || 'General';
+            const deptName = departments.find((d) => d.key === role.department)?.name || role.department || 'General';
+            const isProtected = Boolean(role.is_system || role.key === 'admin_owner');
 
             return (
-              <Card key={role.key} className="p-5 border-slate-200 hover:shadow-md transition-shadow flex flex-col justify-between">
+              <Card
+                key={role.key}
+                className="p-5 border-slate-200 hover:shadow-md transition-shadow flex flex-col justify-between bg-white"
+                data-testid={`role-card-${role.key}`}
+              >
                 <div>
                   <div className="flex items-start justify-between gap-2 mb-2">
-                    <div>
-                      <h3 className="font-semibold text-slate-900 text-base">{role.name}</h3>
-                      <p className="font-mono text-[11px] text-slate-400">{role.key}</p>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h3 className="font-semibold text-slate-900 text-base truncate">{role.name}</h3>
+                        {isProtected && (
+                          <Lock className="h-3.5 w-3.5 text-slate-400 shrink-0" title="System-protected role" />
+                        )}
+                      </div>
+                      <p className="font-mono text-[11px] text-slate-400 truncate">{role.key}</p>
                     </div>
-                    <Badge variant="outline" className={`text-xs px-2 py-0.5 capitalize border ${deptClass}`}>
+                    <Badge variant="outline" className={`text-xs px-2 py-0.5 capitalize border shrink-0 ${deptClass}`}>
                       {deptName}
                     </Badge>
                   </div>
@@ -226,9 +426,16 @@ export default function RolesPage({ onNavigate }) {
                   </div>
 
                   <div className="flex items-center justify-between text-slate-500">
+                    <span>Growth Pool</span>
+                    <span className="font-mono font-semibold text-slate-700">
+                      {role.growth_pool_level || defaultLevelForHierarchy(role.hierarchy_level)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-slate-500">
                     <span>Reports To</span>
-                    <span className="font-medium text-slate-700 truncate max-w-[150px]">
-                      {role.reports_to_roles && role.reports_to_roles.length > 0 
+                    <span className="font-medium text-slate-700 truncate max-w-[160px]" title={(role.reports_to_roles || []).join(', ')}>
+                      {role.reports_to_roles && role.reports_to_roles.length > 0
                         ? role.reports_to_roles.join(', ')
                         : 'Top Level / Direct'}
                     </span>
@@ -236,9 +443,59 @@ export default function RolesPage({ onNavigate }) {
 
                   <div className="flex items-center justify-between text-slate-500">
                     <span>Permissions</span>
-                    <span className="text-teal-700 font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => openViewModal(role)}
+                      className="text-teal-700 hover:underline font-semibold"
+                    >
                       {role.permissions ? (role.permissions.includes('*') ? 'Full System (*)' : `${role.permissions.length} items`) : '0 items'}
-                    </span>
+                    </button>
+                  </div>
+
+                  {/* CRUD Action Bar */}
+                  <div className="pt-2.5 mt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => openViewModal(role)}
+                      className="h-7 px-2 text-xs text-slate-600 hover:text-teal-700"
+                      data-testid={`view-role-${role.key}`}
+                    >
+                      <Eye className="h-3.5 w-3.5 mr-1" /> View
+                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => openEditModal(role)}
+                        className="h-7 px-2.5 text-xs"
+                        data-testid={`edit-role-${role.key}`}
+                      >
+                        <Pencil className="h-3 w-3 mr-1" /> Edit
+                      </Button>
+                      {!isProtected ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setDeleteTarget(role)}
+                          className="h-7 px-2 text-xs text-rose-600 border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                          data-testid={`delete-role-${role.key}`}
+                          title="Delete custom role"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : (
+                        <span
+                          className="inline-flex items-center px-2 h-7 rounded border border-slate-200 bg-slate-50 text-[11px] text-slate-400"
+                          title="Built-in system roles can be edited but cannot be deleted"
+                        >
+                          System
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </Card>
@@ -247,71 +504,393 @@ export default function RolesPage({ onNavigate }) {
         </div>
       )}
 
-      {/* Add Role Dialog Modal */}
-      <Dialog open={showAddModal} onOpenChange={setShowAddModal}>
-        <DialogContent className="sm:max-w-md">
+      {/* Create / Edit Role Modal */}
+      <Dialog open={roleDialog.open} onOpenChange={(open) => !open && setRoleDialog({ open: false, mode: 'create', roleKey: null, isSystem: false })}>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Shield className="h-5 w-5 text-teal-700" />
-              Add New Role
+              {roleDialog.mode === 'create' ? 'Add New Role' : `Edit Role: ${form.name || roleDialog.roleKey}`}
             </DialogTitle>
           </DialogHeader>
 
-          <form onSubmit={handleCreateRole} className="space-y-4 py-2">
-            <div>
-              <Label>Role Name *</Label>
-              <Input
-                placeholder="e.g. QA Automation Engineer, Cloud Architect"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                required
-                autoFocus
-              />
+          <form onSubmit={handleSaveRole} className="space-y-4 py-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <Label>Role Name *</Label>
+                <Input
+                  placeholder="e.g. QA Automation Engineer, Cloud Architect"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  required
+                  data-testid="role-form-name"
+                />
+              </div>
+
+              <div>
+                <Label>Department *</Label>
+                <Select
+                  value={form.department}
+                  onValueChange={(v) => setForm({ ...form, department: v })}
+                  disabled={roleDialog.roleKey === 'admin_owner'}
+                >
+                  <SelectTrigger data-testid="role-form-dept"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {departments.map((d) => (
+                      <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <Label>Hierarchy Level *</Label>
+                <Select
+                  value={form.hierarchy_level}
+                  onValueChange={(v) => setForm((prev) => ({
+                    ...prev,
+                    hierarchy_level: v,
+                    growth_pool_level: roleDialog.mode === 'create' ? defaultLevelForHierarchy(v) : prev.growth_pool_level,
+                  }))}
+                  disabled={roleDialog.roleKey === 'admin_owner'}
+                >
+                  <SelectTrigger data-testid="role-form-hierarchy"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="1">L1 — Entry / Executive</SelectItem>
+                    <SelectItem value="2">L2 — Specialist / Mid-Level</SelectItem>
+                    <SelectItem value="3">L3 — Lead / Manager</SelectItem>
+                    <SelectItem value="4">L4 — Department Head</SelectItem>
+                    <SelectItem value="5">L5 — Executive Director</SelectItem>
+                    <SelectItem value="6">L6 — Owner / Board</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <Label>Growth Pool Level</Label>
+                <Select
+                  value={form.growth_pool_level}
+                  onValueChange={(v) => setForm({ ...form, growth_pool_level: v })}
+                  disabled={roleDialog.roleKey === 'admin_owner'}
+                >
+                  <SelectTrigger data-testid="role-form-growth-level"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {levelOptions.map((lf) => (
+                      <SelectItem key={lf.level_code} value={lf.level_code}>
+                        {lf.level_code} ({Number(lf.level_factor) === 0 ? 'Not Eligible' : `${Number(lf.level_factor).toFixed(2)}x`})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
 
             <div>
-              <Label>Department *</Label>
-              <Select value={form.department} onValueChange={(v) => setForm({ ...form, department: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {departments.map(d => (
-                    <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div>
-              <Label>Hierarchy Level *</Label>
-              <Select value={form.hierarchy_level} onValueChange={(v) => setForm({ ...form, hierarchy_level: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="1">L1 — Entry / Executive (Reports to L2/L3)</SelectItem>
-                  <SelectItem value="2">L2 — Specialist / Mid-Level (Reports to L3/L4)</SelectItem>
-                  <SelectItem value="3">L3 — Lead / Manager (Can supervise team)</SelectItem>
-                  <SelectItem value="4">L4 — Department Head (Reports to Top Admin)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div>
-              <Label>Description (Optional)</Label>
+              <Label>Description</Label>
               <Input
                 placeholder="Key responsibilities and access scope"
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
+                data-testid="role-form-description"
               />
             </div>
 
+            {roleDialog.mode === 'create' && (
+              <div>
+                <Label>Copy Base Permissions From (Optional)</Label>
+                <Select value={form.copy_permissions_from} onValueChange={(v) => setForm({ ...form, copy_permissions_from: v })}>
+                  <SelectTrigger data-testid="role-form-copy-from"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__auto__">Auto-inherit nearest role in department</SelectItem>
+                    {roles.filter((r) => r.key !== 'admin_owner').map((r) => (
+                      <SelectItem key={r.key} value={r.key}>
+                        {r.name} ({r.department})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            {roleDialog.roleKey !== 'admin_owner' && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <Label>Reports To Roles</Label>
+                  <span className="text-[11px] text-slate-400">
+                    {roleDialog.mode === 'create' && form.reports_to_roles.length === 0
+                      ? 'Auto-assigns higher-level roles in dept if left empty'
+                      : `${form.reports_to_roles.length} selected`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 max-h-36 overflow-y-auto">
+                  {availableManagerRoles.map((mr) => {
+                    const active = form.reports_to_roles.includes(mr.key);
+                    return (
+                      <button
+                        key={mr.key}
+                        type="button"
+                        onClick={() => toggleReportToRole(mr.key)}
+                        className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors flex items-center gap-1 ${
+                          active
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {active && <Check className="h-3 w-3" />}
+                        {mr.name} <span className="opacity-70">({mr.department})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {roleDialog.mode === 'edit' && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <Label>Permissions ({form.permissions.includes('*') ? 'Full System (*)' : `${form.permissions.length} selected`})</Label>
+                  {roleDialog.roleKey !== 'admin_owner' && (
+                    <div className="relative w-52">
+                      <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400" />
+                      <Input
+                        type="text"
+                        placeholder="Filter permissions..."
+                        value={permSearch}
+                        onChange={(e) => setPermSearch(e.target.value)}
+                        className="pl-7 h-7 text-xs"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {roleDialog.roleKey === 'admin_owner' ? (
+                  <div className="p-3 rounded-lg bg-purple-50 border border-purple-200 text-xs text-purple-800 flex items-center gap-2">
+                    <Lock className="h-4 w-4 shrink-0" />
+                    Admin Owner holds wildcard full system access (`*`) and cannot be restricted.
+                  </div>
+                ) : !permissionsGrouped ? (
+                  <div className="p-4 text-xs text-slate-400 border rounded-lg">Loading permissions catalog...</div>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg max-h-60 overflow-y-auto divide-y divide-slate-100">
+                    {filteredPermissionCategories.map(([cat, list]) => {
+                      const selectedInCat = list.filter((p) => form.permissions.includes(p.key)).length;
+                      const allInCat = selectedInCat === list.length && list.length > 0;
+                      return (
+                        <div key={cat} className="p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                              {cat.replace(/_/g, ' ')} ({selectedInCat}/{list.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleCategoryPermissions(list)}
+                              className="text-[11px] font-medium text-teal-700 hover:underline"
+                            >
+                              {allInCat ? 'Clear category' : 'Select all'}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {list.map((p) => {
+                              const checked = form.permissions.includes(p.key);
+                              return (
+                                <button
+                                  key={p.key}
+                                  type="button"
+                                  onClick={() => togglePermission(p.key)}
+                                  className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
+                                    checked
+                                      ? 'bg-teal-50 text-teal-800 border-teal-300 font-medium'
+                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                  }`}
+                                  title={p.key}
+                                >
+                                  {p.display_name || p.key}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <DialogFooter className="mt-4 flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setShowAddModal(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setRoleDialog({ open: false, mode: 'create', roleKey: null, isSystem: false })}
+              >
                 Cancel
               </Button>
-              <Button type="submit" disabled={submitting} className="bg-teal-700 hover:bg-teal-800 text-white">
-                {submitting ? 'Creating...' : 'Create Role'}
+              <Button type="submit" disabled={submitting} className="bg-teal-700 hover:bg-teal-800 text-white" data-testid="save-role-btn">
+                {submitting
+                  ? (roleDialog.mode === 'create' ? 'Creating...' : 'Saving...')
+                  : (roleDialog.mode === 'create' ? 'Create Role' : 'Save Changes')}
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* View Role Details Modal */}
+      <Dialog open={Boolean(viewRole)} onOpenChange={(open) => !open && setViewRole(null)}>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+          {viewRole && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center justify-between gap-2 pr-6">
+                  <span className="flex items-center gap-2">
+                    <Shield className="h-5 w-5 text-teal-700" />
+                    {viewRole.name}
+                  </span>
+                  <Badge variant="outline" className="font-mono text-xs">{viewRole.key}</Badge>
+                </DialogTitle>
+              </DialogHeader>
+
+              <div className="space-y-4 text-sm">
+                <p className="text-slate-600 text-xs">{viewRole.description || 'Standard departmental authorization profile.'}</p>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-400 text-[11px]">Department</p>
+                    <p className="font-semibold text-slate-800 capitalize mt-0.5">{viewRole.department || '—'}</p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-400 text-[11px]">Hierarchy / GP</p>
+                    <p className="font-semibold text-slate-800 mt-0.5">
+                      L{viewRole.hierarchy_level ?? 1} · {viewRole.growth_pool_level || 'L1'}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-400 text-[11px]">Active Staff</p>
+                    <p className="font-semibold text-slate-800 mt-0.5 flex items-center gap-1">
+                      <Users className="h-3.5 w-3.5 text-teal-700" />
+                      {viewLoading ? '...' : (viewRole.user_count ?? 0)}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-400 text-[11px]">UI Modules</p>
+                    <p className="font-semibold text-slate-800 mt-0.5 flex items-center gap-1">
+                      <Layers className="h-3.5 w-3.5 text-teal-700" />
+                      {viewRole.total_ui_modules ?? (viewRole.ui_modules?.length || 0)}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-semibold text-slate-700 mb-1.5">Reports To</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {viewRole.reports_to_roles?.length ? (
+                      viewRole.reports_to_roles.map((rk) => (
+                        <Badge key={rk} variant="secondary" className="text-xs font-mono">{rk}</Badge>
+                      ))
+                    ) : (
+                      <span className="text-xs text-slate-400 italic">Top Level / Direct</span>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-semibold text-slate-700 mb-1.5">
+                    Permissions ({viewRole.permissions?.includes('*') ? 'Full System (*)' : (viewRole.total_permissions ?? viewRole.permissions?.length ?? 0)})
+                  </p>
+                  {viewLoading ? (
+                    <div className="p-4 text-xs text-slate-400">Loading permissions...</div>
+                  ) : viewRole.permissions_grouped ? (
+                    <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                      {Object.entries(viewRole.permissions_grouped).map(([cat, list]) => (
+                        <div key={cat} className="p-2.5">
+                          <p className="text-[11px] font-bold uppercase text-slate-500 mb-1.5">{cat.replace(/_/g, ' ')}</p>
+                          <div className="flex flex-wrap gap-1">
+                            {list.map((p) => (
+                              <Badge key={p.key} variant="outline" className="text-[11px] bg-teal-50/50 text-teal-800 border-teal-200">
+                                {p.display_name || p.key}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {(viewRole.permissions || []).map((pk) => (
+                        <Badge key={pk} variant="outline" className="text-[11px] font-mono">{pk}</Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <DialogFooter className="mt-4 flex justify-between gap-2">
+                {!viewRole.is_system && viewRole.key !== 'admin_owner' ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="text-rose-600 border-rose-200 hover:bg-rose-50"
+                    onClick={() => {
+                      const target = viewRole;
+                      setViewRole(null);
+                      setDeleteTarget(target);
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 mr-1" /> Delete Role
+                  </Button>
+                ) : <div />}
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" onClick={() => setViewRole(null)}>Close</Button>
+                  <Button
+                    type="button"
+                    className="bg-teal-700 hover:bg-teal-800 text-white"
+                    onClick={() => {
+                      const target = viewRole;
+                      setViewRole(null);
+                      openEditModal(target);
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5 mr-1" /> Edit Role
+                  </Button>
+                </div>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Role Confirmation Dialog */}
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-rose-700">
+              <Trash2 className="h-5 w-5" /> Delete Role
+            </DialogTitle>
+          </DialogHeader>
+          {deleteTarget && (
+            <div className="space-y-2 text-sm text-slate-600">
+              <p>
+                Are you sure you want to delete the custom role <strong>{deleteTarget.name}</strong> (<span className="font-mono text-xs">{deleteTarget.key}</span>)?
+              </p>
+              <p className="text-xs text-slate-500">
+                Roles with active employees currently assigned cannot be deleted until those employees are reassigned.
+              </p>
+            </div>
+          )}
+          <DialogFooter className="mt-4 flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleDeleteRole}
+              disabled={deleting}
+              className="bg-rose-600 hover:bg-rose-700 text-white"
+              data-testid="confirm-delete-role-btn"
+            >
+              {deleting ? 'Deleting...' : 'Delete Role'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

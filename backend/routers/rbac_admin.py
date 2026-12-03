@@ -89,6 +89,7 @@ class RoleCreatePayload(BaseModel):
     hierarchy_level: Optional[int] = Field(None, ge=0, le=10)
     copy_permissions_from: Optional[str] = None
     reports_to_roles: Optional[List[str]] = None
+    permissions: Optional[List[str]] = None
 
 
 class RoleUpdatePayload(BaseModel):
@@ -97,6 +98,9 @@ class RoleUpdatePayload(BaseModel):
     growth_pool_level: Optional[str] = None
     description: Optional[str] = None
     hierarchy_level: Optional[int] = Field(None, ge=0, le=10)
+    reports_to_roles: Optional[List[str]] = None
+    permissions: Optional[List[str]] = None
+    ui_modules: Optional[List[str]] = None
     is_active: Optional[bool] = None
 
 
@@ -238,7 +242,12 @@ async def create_role(
     if not dept:
         raise HTTPException(status_code=404, detail=f"Department '{payload.department}' not found")
 
-    level_code = _normalize_level_code(payload.growth_pool_level)
+    raw_level = payload.growth_pool_level
+    if "growth_pool_level" not in getattr(payload, "model_fields_set", set()) and payload.hierarchy_level is not None:
+        h_to_lvl = {1: "L1", 2: "L2", 3: "L3", 4: "L3", 5: NOT_ELIGIBLE_LEVEL_CODE, 6: NOT_ELIGIBLE_LEVEL_CODE}
+        raw_level = h_to_lvl.get(payload.hierarchy_level, "L1")
+
+    level_code = _normalize_level_code(raw_level)
     policy_doc = await growth_pool_policy_col.find_one({"is_active": True}, {"_id": 0, "level_factors": 1}) or {}
     valid_levels = {lf.get("level_code") for lf in policy_doc.get("level_factors", []) if lf.get("level_code")}
     if valid_levels and level_code not in valid_levels:
@@ -249,14 +258,19 @@ async def create_role(
     if not role_key:
         raise HTTPException(status_code=400, detail="Role key could not be generated from name")
 
-    existing = await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1})
-    if existing:
+    existing = await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1, "is_active": 1})
+    if existing and existing.get("is_active") is not False:
         # Try department-prefixed key if caller didn't supply explicit key
         if payload.key:
             raise HTTPException(status_code=400, detail=f"Role key '{role_key}' already exists")
         role_key = f"{payload.department}_{role_key}"
-        if await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1}):
+        prefixed_existing = await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1, "is_active": 1})
+        if prefixed_existing and prefixed_existing.get("is_active") is not False:
             raise HTTPException(status_code=400, detail=f"Role '{payload.name}' already exists in this department")
+    if existing and existing.get("is_active") is False:
+        await roles_col.delete_one({"key": role_key})
+    elif existing and prefixed_existing and prefixed_existing.get("is_active") is False:
+        await roles_col.delete_one({"key": role_key})
 
     h_level = payload.hierarchy_level if payload.hierarchy_level is not None else _hierarchy_from_level(level_code)
 
@@ -271,7 +285,10 @@ async def create_role(
     if not template_role and dept_roles:
         template_role = min(dept_roles, key=lambda r: abs(int(r.get("hierarchy_level", 1)) - h_level))
 
-    permissions = list(template_role.get("permissions", [])) if template_role else []
+    if payload.permissions is not None:
+        permissions = list(dict.fromkeys([p.strip() for p in payload.permissions if p and p.strip()]))
+    else:
+        permissions = list(template_role.get("permissions", [])) if template_role else []
     ui_modules = list(template_role.get("ui_modules", [])) if template_role else [
         "my_profile", "my_tasks", "my_attendance", "my_leaves", "my_payslips",
         "my_documents", "my_assets", "my_onboarding", "my_reimbursements", "announcements", "policies",
@@ -342,6 +359,15 @@ async def update_role(
             updates["hierarchy_level"] = _hierarchy_from_level(lvl)
     if payload.hierarchy_level is not None:
         updates["hierarchy_level"] = payload.hierarchy_level
+    if payload.reports_to_roles is not None:
+        updates["reports_to_roles"] = list(dict.fromkeys([r.strip() for r in payload.reports_to_roles if r and r.strip()]))
+    if payload.permissions is not None:
+        if role.get("key") == "admin_owner":
+            updates["permissions"] = ["*"]
+        else:
+            updates["permissions"] = list(dict.fromkeys([p.strip() for p in payload.permissions if p and p.strip()]))
+    if payload.ui_modules is not None:
+        updates["ui_modules"] = list(dict.fromkeys([m.strip() for m in payload.ui_modules if m and m.strip()]))
     if payload.is_active is not None:
         if role.get("key") == "admin_owner" and payload.is_active is False:
             raise HTTPException(status_code=400, detail="Cannot deactivate admin_owner role")
@@ -360,6 +386,21 @@ async def update_role(
             {"$set": {"level_grade": updates["growth_pool_level"]}},
         )
 
+    # Sync updated base permissions to employees on this role (preserving custom grants/revocations)
+    if "permissions" in updates:
+        base_perms = updates["permissions"]
+        if base_perms == ["*"]:
+            await users_col.update_many({"rbac_role": role_key}, {"$set": {"permissions": ["*"]}})
+        else:
+            async for u in users_col.find(
+                {"rbac_role": role_key},
+                {"_id": 0, "id": 1, "custom_permissions_granted": 1, "custom_permissions_revoked": 1},
+            ):
+                granted = u.get("custom_permissions_granted") or []
+                revoked = set(u.get("custom_permissions_revoked") or [])
+                effective = [p for p in dict.fromkeys([*base_perms, *granted]) if p not in revoked]
+                await users_col.update_one({"id": u["id"]}, {"$set": {"permissions": effective}})
+
     invalidate_cache()
     updated = await roles_col.find_one({"key": role_key}, {"_id": 0})
     if "growth_pool_level" in updates or "department" in updates:
@@ -376,20 +417,30 @@ async def deactivate_role(
     role_key: str,
     current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
 ):
-    """Deactivates a custom role if no active employees are assigned to it."""
+    """Deletes or deactivates a custom role if no active employees are assigned to it."""
     role = await roles_col.find_one({"key": role_key}, {"_id": 0})
     if not role:
         raise HTTPException(status_code=404, detail=f"Role '{role_key}' not found")
     if role.get("key") == "admin_owner" or role.get("is_system"):
         raise HTTPException(status_code=400, detail="System-protected roles cannot be deleted")
 
-    active_count = await users_col.count_documents({"rbac_role": role_key, "status": "active"})
+    active_count = await users_col.count_documents({
+        "$or": [{"rbac_role": role_key}, {"role": role_key}],
+        "status": {"$ne": "inactive"},
+        "employment_status": {"$nin": ["inactive", "terminated", "resigned"]},
+    })
     if active_count > 0:
         raise HTTPException(status_code=400, detail=f"Cannot delete role: {active_count} active employee(s) currently assigned")
 
-    await roles_col.update_one({"key": role_key}, {"$set": {"is_active": False, "updated_at": datetime.now(timezone.utc)}})
+    total_refs = await users_col.count_documents({"$or": [{"rbac_role": role_key}, {"role": role_key}]})
+    if total_refs == 0:
+        await roles_col.delete_one({"key": role_key})
+        msg = f"Role '{role.get('name')}' deleted"
+    else:
+        await roles_col.update_one({"key": role_key}, {"$set": {"is_active": False, "updated_at": datetime.now(timezone.utc)}})
+        msg = f"Role '{role.get('name')}' deactivated"
     invalidate_cache()
-    return {"status": "success", "message": f"Role '{role.get('name')}' deactivated"}
+    return {"status": "success", "message": msg}
 
 
 # ════════════════════════════════════════════════════════════
@@ -400,7 +451,7 @@ async def list_permissions(
     resource: Optional[str] = None,
     risk_level: Optional[str] = None,
     grouped: bool = Query(True, description="Return permissions grouped by category"),
-    current_user: dict = Depends(require_any_permission("system.update.any", "user.view.all")),
+    current_user: dict = Depends(require_any_permission("system.update.any", "user.view.all", "employee.update.all", "employee.view.all")),
 ):
     """List all permissions in the catalog. Admin-only by default."""
     cache_key = f"permissions:{resource}:{risk_level}:{grouped}"
