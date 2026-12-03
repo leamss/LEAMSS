@@ -444,31 +444,77 @@ async def org_chart(
 _GLOBAL_ADMIN_ROLES = ["admin", "admin_owner", "super_admin", "superadmin"]
 
 
+def _rank_from_level_code(level_code: Optional[str]) -> Optional[int]:
+    if not level_code:
+        return None
+    upper = str(level_code).strip().upper()
+    if upper in ("NOT ELIGIBLE", "NOT_ELIGIBLE", "INELIGIBLE", "NE", "N/A"):
+        return 6
+    if upper.startswith("L") and upper[1:].isdigit():
+        return int(upper[1:])
+    return None
+
+
+def _role_hierarchy_rank(role_doc: Optional[dict]) -> int:
+    if not role_doc:
+        return 1
+    h = role_doc.get("hierarchy_level")
+    if isinstance(h, (int, float)) and h >= 0:
+        return int(h)
+    code_rank = _rank_from_level_code(role_doc.get("growth_pool_level"))
+    return code_rank if code_rank is not None else 1
+
+
 @router.get("/managers-for-role/{role_key}")
 async def managers_for_role(
     role_key: str,
+    level_grade: Optional[str] = Query(None, description="Optional employee Growth Pool level (e.g. L1, L2, L3)"),
     current_user: dict = Depends(require_any_permission("employee.view.all", "user.view.all", _legacy_role="admin")),
 ):
-    """Return active users whose role can be reports_to for the given role.
+    """Return active users whose role or level can manage the given role.
 
     Always includes active global Admin / Owner accounts across all departments,
-    plus any active internal staff whose rbac_role/role matches role.reports_to_roles.
+    active internal staff matching role.reports_to_roles, and any active internal
+    staff in the same department at a strictly higher hierarchy/level rank.
     """
     role = await roles_col.find_one({"key": role_key}, {"_id": 0})
     if not role:
         raise HTTPException(status_code=404, detail=f"Role '{role_key}' not found")
 
+    dept = role.get("department")
+    target_rank = _role_hierarchy_rank(role)
+    override_rank = _rank_from_level_code(level_grade)
+    effective_target_rank = override_rank if override_rank is not None else target_rank
+
+    dept_role_ranks: dict = {}
+    higher_dept_roles: list = []
+    if dept:
+        async for dr in roles_col.find(
+            {"department": dept, "is_active": {"$ne": False}},
+            {"_id": 0, "key": 1, "hierarchy_level": 1, "growth_pool_level": 1},
+        ):
+            r_key = dr.get("key")
+            if not r_key:
+                continue
+            r_rank = _role_hierarchy_rank(dr)
+            dept_role_ranks[r_key] = r_rank
+            if r_rank > effective_target_rank:
+                higher_dept_roles.append(r_key)
+
     parent_roles = list(role.get("reports_to_roles") or [])
-    eligible_roles = list(dict.fromkeys([*parent_roles, *_GLOBAL_ADMIN_ROLES]))
+    eligible_roles = list(dict.fromkeys([*parent_roles, *higher_dept_roles, *_GLOBAL_ADMIN_ROLES]))
+    eligible_role_set = set(eligible_roles)
+
+    role_or_dept_clauses = [
+        {"rbac_role": {"$in": eligible_roles}},
+        {"role": {"$in": eligible_roles}},
+    ]
+    if dept:
+        role_or_dept_clauses.append({"department": dept})
 
     active_staff_filter = {
         "$and": [
-            {
-                "$or": [
-                    {"rbac_role": {"$in": eligible_roles}},
-                    {"role": {"$in": eligible_roles}},
-                ]
-            },
+            {"$or": role_or_dept_clauses},
             {
                 "$or": [
                     {"status": "active"},
@@ -485,14 +531,43 @@ async def managers_for_role(
     seen_ids = set()
     async for u in users_col.find(
         active_staff_filter,
-        {"_id": 0, "id": 1, "name": 1, "designation": 1, "email": 1, "rbac_role": 1, "role": 1, "department": 1, "avatar_url": 1},
+        {
+            "_id": 0,
+            "id": 1,
+            "name": 1,
+            "designation": 1,
+            "email": 1,
+            "rbac_role": 1,
+            "role": 1,
+            "department": 1,
+            "level_grade": 1,
+            "avatar_url": 1,
+        },
     ).sort("name", 1):
         uid = u.get("id")
-        if uid and uid not in seen_ids:
-            seen_ids.add(uid)
-            if not u.get("rbac_role") and u.get("role"):
-                u["rbac_role"] = u["role"]
-            items.append(u)
+        if not uid or uid in seen_ids:
+            continue
+
+        u_rbac = u.get("rbac_role")
+        u_role = u.get("role")
+        if u_rbac not in eligible_role_set and u_role not in eligible_role_set:
+            if not dept or u.get("department") != dept:
+                continue
+            if u_rbac in dept_role_ranks:
+                r_rank = dept_role_ranks[u_rbac]
+            elif u_role in dept_role_ranks:
+                r_rank = dept_role_ranks[u_role]
+            else:
+                r_rank = 1
+            g_rank = _rank_from_level_code(u.get("level_grade")) or 1
+            if max(r_rank, g_rank) <= effective_target_rank:
+                continue
+
+        seen_ids.add(uid)
+        if not u_rbac and u_role:
+            u["rbac_role"] = u_role
+        u.pop("level_grade", None)
+        items.append(u)
     return items
 
 
@@ -1074,15 +1149,29 @@ async def change_role(
         role=legacy_role,
     )
 
-    # Clear reports_to if old manager not valid for new role (Admins remain valid across all roles)
+    # Clear reports_to if old manager not valid for new role (Admins & higher same-dept managers remain valid)
     parent_roles = role_doc.get("reports_to_roles", [])
     new_reports_to = user.get("reports_to")
     if new_reports_to and parent_roles:
-        manager = await users_col.find_one({"id": new_reports_to}, {"_id": 0, "rbac_role": 1, "role": 1})
+        manager = await users_col.find_one(
+            {"id": new_reports_to},
+            {"_id": 0, "rbac_role": 1, "role": 1, "department": 1, "level_grade": 1},
+        )
+        same_dept_higher = False
+        if manager and new_department and manager.get("department") == new_department:
+            new_role_rank = _role_hierarchy_rank(role_doc)
+            mgr_role_key = manager.get("rbac_role") or manager.get("role")
+            mgr_role_doc = (
+                await roles_col.find_one({"key": mgr_role_key}, {"_id": 0, "hierarchy_level": 1, "growth_pool_level": 1})
+                if mgr_role_key else None
+            )
+            mgr_rank = max(_role_hierarchy_rank(mgr_role_doc), _rank_from_level_code(manager.get("level_grade")) or 1)
+            same_dept_higher = mgr_rank > new_role_rank
         if not manager or (
             manager.get("rbac_role") not in parent_roles
             and manager.get("rbac_role") not in _GLOBAL_ADMIN_ROLES
             and manager.get("role") not in _GLOBAL_ADMIN_ROLES
+            and not same_dept_higher
         ):
             new_reports_to = None
 

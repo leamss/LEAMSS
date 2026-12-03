@@ -258,26 +258,34 @@ async def create_role(
         if await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1}):
             raise HTTPException(status_code=400, detail=f"Role '{payload.name}' already exists in this department")
 
+    h_level = payload.hierarchy_level if payload.hierarchy_level is not None else _hierarchy_from_level(level_code)
+
+    dept_roles = []
+    async for dr in roles_col.find({"department": payload.department, "is_active": True}, {"_id": 0}):
+        dept_roles.append(dr)
+
     # Inherit base permissions & ui_modules from a template role in the same department
     template_role = None
     if payload.copy_permissions_from:
         template_role = await roles_col.find_one({"key": payload.copy_permissions_from}, {"_id": 0})
-    if not template_role:
-        dept_roles = []
-        async for dr in roles_col.find({"department": payload.department, "is_active": True}, {"_id": 0}):
-            dept_roles.append(dr)
-        if dept_roles:
-            target_h = payload.hierarchy_level if payload.hierarchy_level is not None else _hierarchy_from_level(level_code)
-            template_role = min(dept_roles, key=lambda r: abs(int(r.get("hierarchy_level", 1)) - target_h))
+    if not template_role and dept_roles:
+        template_role = min(dept_roles, key=lambda r: abs(int(r.get("hierarchy_level", 1)) - h_level))
 
     permissions = list(template_role.get("permissions", [])) if template_role else []
     ui_modules = list(template_role.get("ui_modules", [])) if template_role else [
         "my_profile", "my_tasks", "my_attendance", "my_leaves", "my_payslips",
         "my_documents", "my_assets", "my_onboarding", "my_reimbursements", "announcements", "policies",
     ]
-    reports_to_roles = payload.reports_to_roles if payload.reports_to_roles is not None else list(template_role.get("reports_to_roles", [])) if template_role else []
+    if payload.reports_to_roles is not None:
+        reports_to_roles = payload.reports_to_roles
+    else:
+        higher_roles = sorted(
+            [r for r in dept_roles if int(r.get("hierarchy_level", 1)) > h_level],
+            key=lambda r: int(r.get("hierarchy_level", 1)),
+        )
+        higher_keys = [r["key"] for r in higher_roles if r.get("key")]
+        reports_to_roles = list(dict.fromkeys([*higher_keys, "admin_owner"]))
 
-    h_level = payload.hierarchy_level if payload.hierarchy_level is not None else _hierarchy_from_level(level_code)
     now = datetime.now(timezone.utc)
     doc = {
         "key": role_key,

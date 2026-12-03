@@ -99,16 +99,17 @@ export default function AddEmployeeForm({ onNavigate }) {
     })();
   }, [form.department, token]);
 
-  // When role changes — fetch valid managers for "reports_to"
+  // When role or level changes — fetch valid managers for "reports_to"
   useEffect(() => {
     if (!form.role) { setManagers([]); return; }
     (async () => {
       try {
-        const m = await axios.get(`${API}/employees/managers-for-role/${form.role}`, { headers: { Authorization: `Bearer ${token}` } });
+        const qs = form.level_grade ? `?level_grade=${encodeURIComponent(form.level_grade)}` : '';
+        const m = await axios.get(`${API}/employees/managers-for-role/${form.role}${qs}`, { headers: { Authorization: `Bearer ${token}` } });
         setManagers(m.data);
       } catch (err) { console.error(err); setManagers([]); }
     })();
-  }, [form.role, token]);
+  }, [form.role, form.level_grade, token]);
 
   const selectedRoleObj = useMemo(() => availableRoles.find(r => r.key === form.role), [form.role, availableRoles]);
 

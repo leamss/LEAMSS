@@ -29,6 +29,9 @@ class AsgiClient:
     def get(self, path, **kwargs):
         return self.loop.run_until_complete(self._req("GET", path, **kwargs))
 
+    def post(self, path, **kwargs):
+        return self.loop.run_until_complete(self._req("POST", path, **kwargs))
+
     def patch(self, path, **kwargs):
         return self.loop.run_until_complete(self._req("PATCH", path, **kwargs))
 
@@ -161,6 +164,177 @@ def test_admin_visible_for_all_roles_and_departments():
         assert r3.status_code == 200, r3.text
         updated_emp = loop.run_until_complete(users_col.find_one({"id": emp_id}, {"_id": 0, "reports_to": 1}))
         assert updated_emp["reports_to"] == admin_internal_id
+    finally:
+        loop.run_until_complete(cleanup())
+        loop.close()
+
+
+def test_same_dept_higher_level_and_custom_role_managers():
+    loop = asyncio.new_event_loop()
+    client = AsgiClient(app, loop)
+    prefix = f"test-it-{uuid.uuid4().hex[:8]}"
+    dept_key = f"{prefix}_it"
+    other_dept = f"{prefix}_mkt"
+
+    admin_id = f"{prefix}-adm"
+    it_admin_id = f"{prefix}-it-admin"
+    it_exec_id = f"{prefix}-it-exec"
+    it_promoted_id = f"{prefix}-it-prom"
+    other_head_id = f"{prefix}-mkt-head"
+
+    it_admin_role = f"{prefix}_it_admin"
+    it_sec_role = f"{prefix}_sec_analyst"
+    it_exec_role = f"{prefix}_it_exec"
+    other_head_role = f"{prefix}_mkt_head"
+    created_role_key = f"{prefix}_custom_jr"
+    now = datetime.now(timezone.utc)
+
+    users = [
+        {
+            "id": admin_id,
+            "employee_id": f"{prefix.upper()}-A",
+            "name": "Global Admin",
+            "email": f"{admin_id}@leamss.test",
+            "role": "admin",
+            "rbac_role": "admin",
+            "permissions": ["*"],
+            "department": "admin",
+            "user_type": "internal",
+            "status": "active",
+            "employment_status": "active",
+            "created_at": now,
+        },
+        {
+            "id": it_admin_id,
+            "employee_id": f"{prefix.upper()}-IT3",
+            "name": "Pranali IT Admin",
+            "email": f"{it_admin_id}@leamss.test",
+            "role": it_admin_role,
+            "rbac_role": it_admin_role,
+            "department": dept_key,
+            "designation": "IT Admin",
+            "level_grade": "L1",  # Simulate stale L1 grade on higher-hierarchy it_admin role
+            "user_type": "internal",
+            "status": "active",
+            "employment_status": "active",
+            "created_at": now,
+        },
+        {
+            "id": it_exec_id,
+            "employee_id": f"{prefix.upper()}-IT1",
+            "name": "IT Support Exec",
+            "email": f"{it_exec_id}@leamss.test",
+            "role": it_exec_role,
+            "rbac_role": it_exec_role,
+            "department": dept_key,
+            "designation": "IT Executive",
+            "level_grade": "L1",
+            "reports_to": it_admin_id,
+            "reporting_manager_id": it_admin_id,
+            "user_type": "internal",
+            "status": "active",
+            "employment_status": "active",
+            "created_at": now,
+        },
+        {
+            "id": it_promoted_id,
+            "employee_id": f"{prefix.upper()}-ITP",
+            "name": "Promoted IT Lead",
+            "email": f"{it_promoted_id}@leamss.test",
+            "role": it_exec_role,
+            "rbac_role": it_exec_role,
+            "department": dept_key,
+            "designation": "IT Lead",
+            "level_grade": "L3",
+            "user_type": "internal",
+            "status": "active",
+            "employment_status": "active",
+            "created_at": now,
+        },
+        {
+            "id": other_head_id,
+            "employee_id": f"{prefix.upper()}-MK4",
+            "name": "Other Dept Head",
+            "email": f"{other_head_id}@leamss.test",
+            "role": other_head_role,
+            "rbac_role": other_head_role,
+            "department": other_dept,
+            "designation": "Marketing Head",
+            "level_grade": "L3",
+            "user_type": "internal",
+            "status": "active",
+            "employment_status": "active",
+            "created_at": now,
+        },
+    ]
+    roles = [
+        {"key": it_admin_role, "name": "IT Admin", "department": dept_key, "hierarchy_level": 3, "reports_to_roles": ["admin_owner"], "permissions": ["employee.view.own"], "ui_modules": [], "is_active": True},
+        {"key": it_sec_role, "name": "Security Analyst", "department": dept_key, "hierarchy_level": 2, "reports_to_roles": ["admin_owner", "admin"], "permissions": ["employee.view.own"], "ui_modules": [], "is_active": True},
+        {"key": it_exec_role, "name": "IT Executive", "department": dept_key, "hierarchy_level": 1, "growth_pool_level": "L1", "reports_to_roles": ["admin_owner"], "permissions": ["employee.view.own"], "ui_modules": [], "is_active": True},
+        {"key": other_head_role, "name": "Marketing Head", "department": other_dept, "hierarchy_level": 4, "growth_pool_level": "L3", "reports_to_roles": ["admin_owner"], "permissions": ["employee.view.own"], "ui_modules": [], "is_active": True},
+    ]
+
+    async def seed():
+        await db["departments"].insert_one({"key": dept_key, "name": "Test IT", "is_active": True})
+        await users_col.insert_many(users)
+        await db["roles"].insert_many(roles)
+
+    async def cleanup():
+        await users_col.delete_many({"id": {"$in": [admin_id, it_admin_id, it_exec_id, it_promoted_id, other_head_id]}})
+        await db["roles"].delete_many({"department": dept_key})
+        await db["roles"].delete_one({"key": other_head_role})
+        await db["departments"].delete_one({"key": dept_key})
+        await db["user_role_history"].delete_many({"user_id": it_exec_id})
+
+    loop.run_until_complete(seed())
+    try:
+        headers = _auth_headers(users[0])
+
+        # 1) Lower role whose reports_to_roles omitted it_admin still shows it_admin & higher-level same-dept users
+        r1 = client.get(f"/api/employees/managers-for-role/{it_sec_role}", headers=headers)
+        assert r1.status_code == 200, r1.text
+        ids1 = {m["id"] for m in r1.json()}
+        assert it_admin_id in ids1
+        assert it_promoted_id in ids1
+        assert admin_id in ids1
+        assert it_exec_id not in ids1
+        assert other_head_id not in ids1
+
+        # 2) Creating a custom L1 role in the dept auto-populates reports_to_roles with higher-level dept roles
+        r2 = client.post(
+            "/api/roles",
+            headers=headers,
+            json={"name": "Custom Junior Dev", "key": created_role_key, "department": dept_key, "growth_pool_level": "L1"},
+        )
+        assert r2.status_code == 200, r2.text
+        created_role = r2.json()["role"]
+        created_actual_key = created_role["key"]
+        assert it_admin_role in created_role.get("reports_to_roles", [])
+
+        r3 = client.get(f"/api/employees/managers-for-role/{created_actual_key}", headers=headers)
+        assert r3.status_code == 200, r3.text
+        ids3 = {m["id"] for m in r3.json()}
+        assert it_admin_id in ids3
+        assert it_exec_id not in ids3
+
+        # 3) Level override query param lets a lower-grade employee under the same role key report to it_admin
+        r4 = client.get(f"/api/employees/managers-for-role/{it_admin_role}?level_grade=L1", headers=headers)
+        assert r4.status_code == 200, r4.text
+        assert it_admin_id in {m["id"] for m in r4.json()}
+
+        r5 = client.get(f"/api/employees/managers-for-role/{it_admin_role}?level_grade=L3", headers=headers)
+        assert r5.status_code == 200, r5.text
+        assert it_admin_id not in {m["id"] for m in r5.json()}
+
+        # 4) Role change within same department preserves higher-level same-dept manager
+        r6 = client.patch(
+            f"/api/employees/{it_exec_id}/role",
+            headers=headers,
+            json={"new_role": it_sec_role, "reason": "Promotion to security analyst"},
+        )
+        assert r6.status_code == 200, r6.text
+        updated_emp = loop.run_until_complete(users_col.find_one({"id": it_exec_id}, {"_id": 0, "reports_to": 1}))
+        assert updated_emp["reports_to"] == it_admin_id
     finally:
         loop.run_until_complete(cleanup())
         loop.close()
