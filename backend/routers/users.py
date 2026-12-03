@@ -3,6 +3,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends
+from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 from core.database import users_col, audit_logs_col
 from core.auth import get_current_user, get_password_hash
@@ -19,13 +20,26 @@ def _is_admin_actor(current_user: dict) -> bool:
     return role in _ADMIN_ROLE_SET or rbac_role in _ADMIN_ROLE_SET or "*" in perms or "user.update.any" in perms
 
 
+def _build_user_lookup(identifier: str) -> dict:
+    clauses = [{"id": identifier}, {"email": identifier.strip().lower()}]
+    try:
+        if ObjectId.is_valid(identifier):
+            clauses.append({"_id": ObjectId(identifier)})
+    except Exception:
+        pass
+    return {"$or": clauses}
+
+
 @router.get("")
 async def get_users(role: str = None, current_user: dict = Depends(get_current_user)):
     query = {}
     if role:
         query["role"] = role
-    users = await users_col.find(query, {"_id": 0, "password": 0}).to_list(500)
+    users = await users_col.find(query, {"password": 0}).to_list(500)
     for u in users:
+        raw_oid = u.pop("_id", None)
+        if not u.get("id") and raw_oid is not None:
+            u["id"] = str(raw_oid)
         for k, v in list(u.items()):
             if isinstance(v, datetime):
                 u[k] = v.isoformat()
@@ -151,22 +165,29 @@ async def delete_user(user_id: str, current_user: dict = Depends(get_current_use
     if user_id == current_user.get("id"):
         raise HTTPException(status_code=400, detail="You cannot delete your own account")
 
-    target = await users_col.find_one({"id": user_id}, {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "rbac_role": 1})
+    lookup = _build_user_lookup(user_id)
+    target = await users_col.find_one(lookup, {"id": 1, "name": 1, "email": 1, "role": 1, "rbac_role": 1})
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if target.get("id") and target["id"] == current_user.get("id"):
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
 
     target_email = str(target.get("email") or "").strip().lower()
     target_role = str(target.get("rbac_role") or target.get("role") or "").strip().lower()
     if target_email == "admin@leamss.com" or target_role in _ADMIN_ROLE_SET:
         raise HTTPException(status_code=403, detail="Primary Admin accounts cannot be deleted")
 
-    await users_col.delete_one({"id": user_id})
+    del_clauses = [{"_id": target["_id"]}]
+    if target.get("id"):
+        del_clauses.append({"id": target["id"]})
+    await users_col.delete_many({"$or": del_clauses})
     await audit_logs_col.insert_one({
         "id": str(uuid.uuid4()),
         "user_id": current_user["id"],
         "action": "user_deleted",
         "entity_type": "user",
-        "entity_id": user_id,
+        "entity_id": target.get("id") or user_id,
         "new_value": {"user_name": target.get("name"), "user_email": target.get("email"), "user_role": target_role},
         "created_at": datetime.now(timezone.utc),
     })

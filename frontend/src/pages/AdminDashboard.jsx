@@ -1096,14 +1096,22 @@ const AdminDashboard = () => {
     }
   };
 
-  const handleDeleteUser = async (userId) => {
+  const handleDeleteUser = async (userOrId) => {
+    const targetId = typeof userOrId === 'string' ? userOrId : (userOrId?.id || userOrId?.email);
+    if (!targetId) {
+      toast.error('User ID missing');
+      return;
+    }
     if (!window.confirm('Are you sure you want to delete this user?')) return;
     try {
-      await axios.delete(`${API}/users/${userId}`, getAuthHeader());
-      toast.success('User deleted!');
+      const res = await axios.delete(`${API}/users/${encodeURIComponent(targetId)}`, getAuthHeader());
+      setAllUsers((prev) => prev.filter((u) => u.id !== targetId && u.email !== targetId));
+      toast.success(res.data?.message || 'User deleted!');
+      await loadUsers();
       loadData();
     } catch (error) {
-      toast.error('Failed to delete user');
+      const msg = error?.response?.data?.detail || error?.message || 'Failed to delete user';
+      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     }
   };
 
@@ -2539,7 +2547,7 @@ const AdminDashboard = () => {
                                 {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
                                 {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
                                 <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
-                                {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>}
+                                {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id || usr.email}`}><Trash2 className="h-4 w-4" /></Button>}
                               </div>
                             </div>
                           ))}

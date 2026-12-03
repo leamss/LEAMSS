@@ -26,6 +26,9 @@ class AsgiClient:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             return await client.request(method, path, **kwargs)
 
+    def get(self, path, **kwargs):
+        return self.loop.run_until_complete(self._req("GET", path, **kwargs))
+
     def put(self, path, **kwargs):
         return self.loop.run_until_complete(self._req("PUT", path, **kwargs))
 
@@ -79,6 +82,7 @@ def test_update_user_email_conflict_and_success():
 
     async def cleanup():
         await users_col.delete_many({"id": {"$in": [admin_id, conflict_id, emp_id]}})
+        await users_col.delete_many({"email": f"{prefix}-legacy@leamss.test"})
 
     loop.run_until_complete(seed())
     try:
@@ -135,6 +139,23 @@ def test_update_user_email_conflict_and_success():
         assert r_reuse.status_code == 200, r_reuse.text
         updated2 = loop.run_until_complete(users_col.find_one({"id": admin_id}, {"_id": 0, "email": 1}))
         assert updated2["email"] == freed_email
+
+        # 5) Legacy user without 'id' field gets ObjectId fallback from GET /api/users and deletes cleanly
+        legacy_email = f"{prefix}-legacy@leamss.test"
+        loop.run_until_complete(users_col.insert_one({
+            "name": "Legacy Client",
+            "email": legacy_email,
+            "role": "client",
+            "status": "active",
+            "created_at": now,
+        }))
+        r_list = client.get("/api/users", headers=_auth_headers(admin_doc))
+        assert r_list.status_code == 200
+        legacy_row = next((u for u in r_list.json() if u.get("email") == legacy_email), None)
+        assert legacy_row is not None and legacy_row.get("id")
+        r_del_legacy = client.delete(f"/api/users/{legacy_row['id']}", headers=_auth_headers(admin_doc))
+        assert r_del_legacy.status_code == 200, r_del_legacy.text
+        assert loop.run_until_complete(users_col.find_one({"email": legacy_email})) is None
     finally:
         loop.run_until_complete(cleanup())
         loop.close()
