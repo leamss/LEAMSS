@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Body, UploadFile, 
 from core.database import db, users_col, cases_col, sales_col
 from core.auth import get_current_user, get_current_user_optional, get_password_hash
 from core.services import log_activity, create_notification
+from core.website_sync import sync_from_production_atlas_api
 from datetime import datetime, timezone, timedelta, date
 import uuid
 import re
@@ -58,6 +59,159 @@ async def _next_lead_number():
     """Generate a sequential lead number like LD006672."""
     count = await leads_col.count_documents({})
     return f"LD{(count + 6620):06d}"
+
+
+COUNTRY_REPORT_META = {
+    "AU": {
+        "name": "Australia",
+        "flag": "🇦🇺",
+        "pass_mark": 65,
+        "max_score": 100,
+        "pathways": [
+            {
+                "name": "Subclass 189 (Skilled Independent PR)",
+                "desc": "Direct, independent Permanent Residency without employer or state sponsorship. Settle anywhere in Australia.",
+                "req": "65+ Points (Competitive cutoff varies by ANZSCO)",
+                "badge": "Highest Recommended Match",
+            },
+            {
+                "name": "Subclass 190 (Skilled Nominated PR)",
+                "desc": "State/Territory nominated Permanent Residency. Awards +5 bonus points with a 2-year state settlement commitment.",
+                "req": "60+ Points (+5 State Points = 65 PR Qualified)",
+            },
+            {
+                "name": "Subclass 491 (Skilled Work Regional)",
+                "desc": "5-year provisional regional pathway. Awards +15 bonus points, leading to direct Permanent Residency (Subclass 191) after 3 years.",
+                "req": "50+ Points (+15 Regional Points = 65 Qualified)",
+            },
+        ],
+    },
+    "CA": {
+        "name": "Canada",
+        "flag": "🇨🇦",
+        "pass_mark": 67,
+        "max_score": 100,
+        "pathways": [
+            {
+                "name": "Federal Skilled Worker Program (FSWP)",
+                "desc": "Primary Express Entry pathway for foreign skilled professionals scoring 67+ FSWP selection grid points.",
+                "req": "67+ FSWP Points + Competitive CRS Score",
+                "badge": "Highest Recommended Match",
+            },
+            {
+                "name": "Provincial Nominee Program (PNP)",
+                "desc": "Provincial nomination grants +600 CRS points, virtually guaranteeing an Invitation to Apply in the next Express Entry draw.",
+                "req": "67+ Points + Active Express Entry Profile",
+            },
+            {
+                "name": "Canadian Experience Class / Category-Based Draws",
+                "desc": "Targeted Express Entry draws for STEM, Healthcare, Trades, and French-language candidates.",
+                "req": "1+ Year Experience / Category Eligibility",
+            },
+        ],
+    },
+    "NZ": {
+        "name": "New Zealand",
+        "flag": "🇳🇿",
+        "pass_mark": 6,
+        "max_score": 6,
+        "pathways": [
+            {
+                "name": "Skilled Migrant Category (SMC 6-Point Visa)",
+                "desc": "Direct points pathway claiming 3–6 points for qualifications or occupational registration plus NZ skilled work.",
+                "req": "6 Points + Accredited Employer Job Offer",
+                "badge": "Highest Recommended Match",
+            },
+            {
+                "name": "Green List Tier 1 (Straight to Residence)",
+                "desc": "Direct permanent residence application from offshore or onshore for high-demand Tier 1 occupations.",
+                "req": "Green List Tier 1 Occupation + Job Offer",
+            },
+            {
+                "name": "Green List Tier 2 (Work to Residence)",
+                "desc": "24-month work-to-residence pathway via Accredited Employer Work Visa (AEWV) for Tier 2 occupations.",
+                "req": "24 Months Eligible NZ Work Experience",
+            },
+        ],
+    },
+}
+
+
+def _resolve_country_code(lead: dict, parsed_country: str = "") -> str:
+    coi = str(lead.get("country_of_interest") or lead.get("country") or "").strip().upper()
+    if coi in COUNTRY_REPORT_META:
+        return coi
+    combined = f"{coi} {parsed_country} {lead.get('service_interested') or ''} {lead.get('message') or ''}".lower()
+    if "new zealand" in combined or coi.lower() == "nz":
+        return "NZ"
+    if "canada" in combined or coi.lower() == "ca":
+        return "CA"
+    return "AU"
+
+
+def _enrich_lead_report(lead: dict) -> dict:
+    """Ensure leads originating from calculators or points reports have structured assessment_report."""
+    if not lead:
+        return lead
+    score_data = lead.get("score_data") or {}
+    msg = str(lead.get("message") or "")
+    service = str(lead.get("service_interested") or "")
+
+    existing_rep = lead.get("assessment_report")
+    if isinstance(existing_rep, dict) and existing_rep:
+        c_code = existing_rep.get("country") if existing_rep.get("country") in COUNTRY_REPORT_META else _resolve_country_code(lead, existing_rep.get("country_name") or "")
+        c_meta = COUNTRY_REPORT_META[c_code]
+        if not existing_rep.get("breakdown") and score_data.get("breakdown"):
+            existing_rep["breakdown"] = score_data["breakdown"]
+        if not existing_rep.get("pathways"):
+            existing_rep["pathways"] = c_meta["pathways"]
+        if not existing_rep.get("country_flag"):
+            existing_rep["country_flag"] = c_meta["flag"]
+        if not existing_rep.get("country_name"):
+            existing_rep["country_name"] = c_meta["name"]
+        return lead
+
+    if "Score:" in msg or "Points Assessment" in service or score_data.get("total") is not None:
+        m = re.search(r"Score:\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?(?:\s+for\s+([A-Za-z\s]+?))?(?:\.|$)", msg, re.IGNORECASE)
+        score_val = score_data.get("total")
+        unit_val = score_data.get("unit") or "Points"
+        parsed_country = ""
+        if m:
+            if score_val is None:
+                score_val = float(m.group(1)) if "." in m.group(1) else int(m.group(1))
+            unit_val = m.group(2) or unit_val
+            parsed_country = (m.group(3) or "").strip()
+        c_code = _resolve_country_code(lead, parsed_country)
+        c_meta = COUNTRY_REPORT_META[c_code]
+        pass_mark = score_data.get("passMark") or c_meta["pass_mark"]
+        max_score = score_data.get("maxScore") or c_meta["max_score"]
+        qualifies = score_val >= pass_mark if score_val is not None else False
+        created_date = datetime.now(timezone.utc).strftime("%d %b %Y")
+        if lead.get("created_at"):
+            try:
+                created_date = datetime.fromisoformat(str(lead["created_at"]).replace("Z", "+00:00")).strftime("%d %b %Y")
+            except Exception:
+                created_date = str(lead["created_at"])[:10]
+
+        lead["assessment_report"] = {
+            "country": c_code,
+            "country_name": c_meta["name"],
+            "country_flag": c_meta["flag"],
+            "headline": f"{c_meta['name']} Immigration Points Assessment Report",
+            "client_name": lead.get("name") or "Valued Applicant",
+            "client_email": lead.get("email"),
+            "client_phone": lead.get("phone"),
+            "date": created_date,
+            "score": score_val,
+            "max_score": max_score,
+            "pass_mark": pass_mark,
+            "unit": unit_val,
+            "qualifies": qualifies,
+            "summary": f"Dear {lead.get('name') or 'Applicant'}, your profile was evaluated for {c_meta['name']} skilled migration. Your profile scored a total of {score_val} {unit_val}. {'You meet the minimum statutory criteria for invitation rounds.' if qualifies else f'You require additional points to meet the statutory pass mark ({pass_mark} {unit_val}).'} Below is your complete parameter breakdown and verified visa pathways.",
+            "breakdown": score_data.get("breakdown") or [],
+            "pathways": c_meta["pathways"],
+        }
+    return lead
 
 
 def calculate_lead_score(lead: dict) -> tuple:
@@ -596,8 +750,17 @@ async def get_leads(
         if report_status == "paid_pending" and not (paid and not has_report):
             continue
 
-        enriched_leads.append(lead)
+        enriched_leads.append(_enrich_lead_report(lead))
     return enriched_leads
+
+
+@router.post("/sync-website")
+async def sync_website_atlas_leads(current_user: dict = Depends(get_current_user)):
+    """Pull latest eligibility calculator & public atlas leads from live website API."""
+    role = str(current_user.get("rbac_role") or current_user.get("role") or "").strip().lower()
+    if role not in ["admin", "admin_owner", "super_admin", "sales_manager", "sales_head"] and "*" not in (current_user.get("permissions") or []):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    return await sync_from_production_atlas_api(limit=100)
 
 
 @router.get("/pipeline-stats")

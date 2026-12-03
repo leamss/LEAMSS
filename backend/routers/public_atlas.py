@@ -1316,7 +1316,9 @@ async def export_recent_atlas_leads(limit: int = 100):
         {"$or": [
             {"tags": {"$in": ["atlas", "public_atlas", "eligibility_quiz"]}},
             {"lead_category": "ATLAS"},
-            {"source": {"$in": ["public_atlas", "eligibility_quiz", "eligibility_pre_score"]}},
+            {"source": {"$in": ["public_atlas", "eligibility_quiz", "eligibility_pre_score", "eligibility_calculator", "Website"]}},
+            {"assessment_report": {"$exists": True, "$ne": None}},
+            {"service_interested": {"$regex": r"Points Assessment", "$options": "i"}},
             {"website_page_url": {"$regex": r"/atlas/|/start#quiz", "$options": "i"}}
         ]},
         {"_id": 0}

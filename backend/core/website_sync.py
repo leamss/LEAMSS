@@ -251,8 +251,8 @@ async def upsert_website_lead(data: Dict[str, Any]) -> Tuple[Dict[str, Any], boo
             "paid_at": mapped["paid_at"] or existing.get("paid_at"),
             "sales_person_name": mapped["sales_person_name"] or existing.get("sales_person_name"),
             "reference": mapped["reference"] or existing.get("reference"),
-            "source": "Navratri Offer (leamss.com)",
-            "service_interested": mapped.get("service_interested") or existing.get("service_interested") or "Navratri Special Offer",
+            "source": existing.get("source") if ("points assessment" in str(existing.get("service_interested") or "").lower() or existing.get("source") == "eligibility_calculator") else "Navratri Offer (leamss.com)",
+            "service_interested": existing.get("service_interested") if ("points assessment" in str(existing.get("service_interested") or "").lower() and mapped.get("service_interested") == "Navratri Special Offer") else (mapped.get("service_interested") or existing.get("service_interested") or "Navratri Special Offer"),
             "utm_campaign": mapped.get("utm_campaign") or existing.get("utm_campaign") or "navratri_offers_2026",
             "is_navratri": True,
             "stage": new_stage,
@@ -552,3 +552,87 @@ async def reconcile_navratri_leads() -> Dict[str, Any]:
     except Exception as e:
         logger.warning(f"Reconcile error: {e}")
         return {"status": "error", "error": str(e)}
+
+
+PROD_ATLAS_SYNC_URL = os.environ.get(
+    "PROD_ATLAS_SYNC_URL",
+    "https://api.leamss.com/api/public-atlas/export-recent",
+)
+
+
+async def sync_from_production_atlas_api(limit: int = 100) -> Dict[str, Any]:
+    """Pull recent Public Atlas & Eligibility Calculator leads from production API into local CRM."""
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(PROD_ATLAS_SYNC_URL, params={"limit": limit})
+            if resp.status_code != 200:
+                return {"status": "error", "error": f"HTTP {resp.status_code}", "synced": 0}
+            payload = resp.json() or {}
+    except Exception as exc:
+        logger.warning(f"Atlas API sync skipped ({exc})")
+        return {"status": "error", "error": str(exc), "synced": 0}
+
+    rows = payload.get("atlas") or []
+    created = 0
+    updated = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_id = row.get("id")
+        lead_num = row.get("lead_number")
+        email = (row.get("email") or "").strip().lower()
+        service = row.get("service_interested") or ""
+
+        lookup_clauses = []
+        if row_id:
+            lookup_clauses.append({"id": row_id})
+        if lead_num:
+            lookup_clauses.append({"lead_number": lead_num})
+        if email and service:
+            lookup_clauses.append({"email": email, "service_interested": service})
+
+        existing = await leads_col.find_one({"$or": lookup_clauses}) if lookup_clauses else None
+
+        doc = dict(row)
+        doc.pop("_id", None)
+        for dt_field in ("created_at", "updated_at", "last_contacted_at"):
+            parsed = _parse_dt(doc.get(dt_field))
+            if parsed is not None:
+                doc[dt_field] = parsed
+
+        if existing:
+            patch = {}
+            for k in (
+                "name", "email", "phone", "service_interested", "country_of_interest",
+                "country", "message", "source", "atlas_code", "atlas_title",
+                "score_data", "assessment_report", "tags", "website_page_url", "website_page_title",
+            ):
+                if doc.get(k) is not None and not existing.get(k):
+                    patch[k] = doc[k]
+            if doc.get("assessment_report") and (
+                not existing.get("assessment_report")
+                or (
+                    not existing["assessment_report"].get("breakdown")
+                    and doc["assessment_report"].get("breakdown")
+                )
+            ):
+                patch["assessment_report"] = doc["assessment_report"]
+            if doc.get("score_data") and not existing.get("score_data"):
+                patch["score_data"] = doc["score_data"]
+            if patch:
+                patch["updated_at"] = datetime.now(timezone.utc)
+                await leads_col.update_one({"_id": existing["_id"]}, {"$set": patch})
+                updated += 1
+        else:
+            if not doc.get("id"):
+                doc["id"] = str(uuid.uuid4())
+            if not doc.get("created_at"):
+                doc["created_at"] = datetime.now(timezone.utc)
+            if not doc.get("updated_at"):
+                doc["updated_at"] = datetime.now(timezone.utc)
+            await leads_col.insert_one(doc)
+            created += 1
+
+    return {"status": "success", "fetched": len(rows), "created": created, "updated": updated, "synced": created + updated}
