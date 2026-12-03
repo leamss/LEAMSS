@@ -44,10 +44,23 @@ def mask_email(email_str: Optional[str]) -> str:
     return f"{masked_user}@{domain}"
 
 
+_ADMIN_ACCOUNT_ROLES = {"admin", "admin_owner", "super_admin", "superadmin"}
+
+
+def _is_admin_account(user: dict) -> bool:
+    email_clean = (user.get("email") or "").strip().lower()
+    role_val = str(user.get("role") or "").strip().lower()
+    rbac_val = str(user.get("rbac_role") or "").strip().lower()
+    return (
+        email_clean == "admin@leamss.com"
+        or role_val in _ADMIN_ACCOUNT_ROLES
+        or rbac_val in _ADMIN_ACCOUNT_ROLES
+    )
+
+
 async def _resolve_reporting_manager(user: dict, is_internal: bool = True) -> Optional[dict]:
     """Resolve the live reporting manager document for a user from reports_to / reporting_manager_id."""
     import re
-    email_clean = (user.get("email") or "").strip().lower()
     raw_ref = user.get("reports_to") or user.get("reporting_manager_id")
     ref = str(raw_ref).strip() if raw_ref is not None else ""
     if ref and ref.lower() not in ("none", "null", ""):
@@ -65,7 +78,7 @@ async def _resolve_reporting_manager(user: dict, is_internal: bool = True) -> Op
             return mgr
 
     # Fallback to system admin if internal employee has no reporting manager assigned
-    if is_internal and email_clean != "admin@leamss.com":
+    if is_internal and not _is_admin_account(user):
         return await users_col.find_one(
             {"$or": [{"email": "admin@leamss.com"}, {"rbac_role": "admin"}, {"role": "admin"}], "status": "active"},
             {"_id": 0, "password": 0},
@@ -82,15 +95,14 @@ async def evaluate_and_dispatch_mfa(
 ) -> tuple[bool, Optional[dict]]:
     """
     Evaluates whether MFA challenge is required:
-    - System administrator (admin@leamss.com) bypasses device login OTP.
+    - System administrators (admin / admin_owner / super_admin or admin@leamss.com) bypass Reporting Manager login OTP.
     - Internal employees require OTP on first-time login or any new/untrusted device
       unless two_fa_required is explicitly set to False.
     - When triggered for an employee, the verification code is dispatched ONLY to their
       current Reporting Manager (email + in-app notification + manager MFA controls) and
       never exposed on the employee's login response.
     """
-    email_clean = (user.get("email") or "").strip().lower()
-    if email_clean == "admin@leamss.com":
+    if _is_admin_account(user):
         return False, None
 
     is_internal = (

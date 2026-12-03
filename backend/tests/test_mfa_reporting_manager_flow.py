@@ -355,3 +355,52 @@ def test_mfa_reporting_manager_routing_reset_and_reassignment():
     finally:
         loop.run_until_complete(cleanup_db())
         loop.close()
+
+
+def test_renamed_admin_bypasses_reporting_manager_otp():
+    loop = asyncio.new_event_loop()
+    client = AsgiClient(app, loop)
+    prefix = f"test-adm-login-{uuid.uuid4().hex[:8]}"
+    admin_id = f"{prefix}-admin"
+    admin_email = f"{prefix}-rohit@leamss.test"
+    admin_pwd = "AdminPass@123"
+    now = datetime.now(timezone.utc)
+
+    admin_doc = {
+        "id": admin_id,
+        "employee_id": f"{prefix.upper()}-ADM",
+        "name": "Rohit Alluri",
+        "email": admin_email,
+        "password": get_password_hash(admin_pwd),
+        "role": "admin",
+        "rbac_role": "admin",
+        "user_type": "internal",
+        "status": "active",
+        "first_login_completed": False,
+        "created_at": now,
+    }
+
+    async def seed():
+        await users_col.insert_one(admin_doc)
+
+    async def cleanup():
+        await users_col.delete_many({"id": admin_id})
+
+    loop.run_until_complete(seed())
+    try:
+        res = client.post(
+            "/api/auth/login",
+            json={
+                "email": admin_email,
+                "password": admin_pwd,
+                "device_id": "fresh-device-id",
+                "device_name": "Chrome on MacBook",
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body.get("mfa_required") is not True, f"Renamed admin should bypass Reporting Manager OTP, got: {body}"
+        assert body.get("token"), f"Expected token directly, got: {body}"
+    finally:
+        loop.run_until_complete(cleanup())
+        loop.close()
