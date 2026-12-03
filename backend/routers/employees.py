@@ -442,6 +442,13 @@ async def org_chart(
 
 
 _GLOBAL_ADMIN_ROLES = ["admin", "admin_owner", "super_admin", "superadmin"]
+_GLOBAL_ADMIN_ROLES_LOWER = {r.lower() for r in _GLOBAL_ADMIN_ROLES}
+_GLOBAL_ADMIN_ROLE_QUERY = [
+    "admin", "Admin", "ADMIN",
+    "admin_owner", "Admin_Owner", "ADMIN_OWNER",
+    "super_admin", "Super_Admin", "SUPER_ADMIN",
+    "superadmin", "SuperAdmin", "SUPERADMIN",
+]
 
 
 def _rank_from_level_code(level_code: Optional[str]) -> Optional[int]:
@@ -502,28 +509,44 @@ async def managers_for_role(
                 higher_dept_roles.append(r_key)
 
     parent_roles = list(role.get("reports_to_roles") or [])
-    eligible_roles = list(dict.fromkeys([*parent_roles, *higher_dept_roles, *_GLOBAL_ADMIN_ROLES]))
-    eligible_role_set = set(eligible_roles)
+    staff_roles = list(dict.fromkeys([*parent_roles, *higher_dept_roles]))
+    eligible_role_set = set([*staff_roles, *_GLOBAL_ADMIN_ROLE_QUERY])
 
-    role_or_dept_clauses = [
-        {"rbac_role": {"$in": eligible_roles}},
-        {"role": {"$in": eligible_roles}},
+    admin_match_clause = {
+        "$or": [
+            {"rbac_role": {"$in": _GLOBAL_ADMIN_ROLE_QUERY}},
+            {"role": {"$in": _GLOBAL_ADMIN_ROLE_QUERY}},
+            {"permissions": "*"},
+        ]
+    }
+    staff_role_or_dept_clauses = [
+        {"rbac_role": {"$in": staff_roles}},
+        {"role": {"$in": staff_roles}},
     ]
     if dept:
-        role_or_dept_clauses.append({"department": dept})
+        staff_role_or_dept_clauses.append({"department": dept})
 
     active_staff_filter = {
         "$and": [
-            {"$or": role_or_dept_clauses},
+            {
+                "$or": [
+                    admin_match_clause,
+                    {
+                        "$and": [
+                            {"$or": staff_role_or_dept_clauses},
+                            {"user_type": {"$in": ["internal", "system", None, ""]}},
+                        ]
+                    },
+                ]
+            },
             {
                 "$or": [
                     {"status": "active"},
                     {"employment_status": "active"},
                 ]
             },
-            {"status": {"$ne": "inactive"}},
-            {"employment_status": {"$nin": ["inactive", "terminated", "resigned"]}},
-            {"user_type": {"$in": ["internal", "system", None, ""]}},
+            {"status": {"$nin": ["inactive", "suspended", "deleted"]}},
+            {"employment_status": {"$nin": ["inactive", "terminated", "resigned", "suspended"]}},
         ]
     }
 
@@ -541,6 +564,7 @@ async def managers_for_role(
             "role": 1,
             "department": 1,
             "level_grade": 1,
+            "permissions": 1,
             "avatar_url": 1,
         },
     ).sort("name", 1):
@@ -550,7 +574,13 @@ async def managers_for_role(
 
         u_rbac = u.get("rbac_role")
         u_role = u.get("role")
-        if u_rbac not in eligible_role_set and u_role not in eligible_role_set:
+        u_perms = u.get("permissions") or []
+        is_global_admin = (
+            str(u_rbac or "").strip().lower() in _GLOBAL_ADMIN_ROLES_LOWER
+            or str(u_role or "").strip().lower() in _GLOBAL_ADMIN_ROLES_LOWER
+            or "*" in u_perms
+        )
+        if not is_global_admin and u_rbac not in eligible_role_set and u_role not in eligible_role_set:
             if not dept or u.get("department") != dept:
                 continue
             if u_rbac in dept_role_ranks:
@@ -567,6 +597,7 @@ async def managers_for_role(
         if not u_rbac and u_role:
             u["rbac_role"] = u_role
         u.pop("level_grade", None)
+        u.pop("permissions", None)
         items.append(u)
     return items
 
@@ -1169,8 +1200,8 @@ async def change_role(
             same_dept_higher = mgr_rank > new_role_rank
         if not manager or (
             manager.get("rbac_role") not in parent_roles
-            and manager.get("rbac_role") not in _GLOBAL_ADMIN_ROLES
-            and manager.get("role") not in _GLOBAL_ADMIN_ROLES
+            and str(manager.get("rbac_role") or "").strip().lower() not in _GLOBAL_ADMIN_ROLES_LOWER
+            and str(manager.get("role") or "").strip().lower() not in _GLOBAL_ADMIN_ROLES_LOWER
             and not same_dept_higher
         ):
             new_reports_to = None

@@ -156,6 +156,20 @@ def test_update_user_email_conflict_and_success():
         r_del_legacy = client.delete(f"/api/users/{legacy_row['id']}", headers=_auth_headers(admin_doc))
         assert r_del_legacy.status_code == 200, r_del_legacy.text
         assert loop.run_until_complete(users_col.find_one({"email": legacy_email})) is None
+
+        # 6) Promoting a partner/client user to Admin via PUT /api/users/{id} syncs rbac_role, user_type, permissions
+        loop.run_until_complete(users_col.update_one({"id": emp_id}, {"$set": {"user_type": "partner", "rbac_role": "partner"}}))
+        r_promote = client.put(
+            f"/api/users/{emp_id}",
+            headers=_auth_headers(admin_doc),
+            json={"role": "admin"},
+        )
+        assert r_promote.status_code == 200, r_promote.text
+        promoted = loop.run_until_complete(users_col.find_one({"id": emp_id}, {"_id": 0, "role": 1, "rbac_role": 1, "user_type": 1, "permissions": 1}))
+        assert promoted["role"] == "admin"
+        assert promoted["rbac_role"] == "admin"
+        assert promoted["user_type"] == "internal"
+        assert "*" in promoted.get("permissions", [])
     finally:
         loop.run_until_complete(cleanup())
         loop.close()

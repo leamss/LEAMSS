@@ -58,22 +58,40 @@ async def get_user(user_id: str, current_user: dict = Depends(get_current_user))
 
 @router.post("")
 async def create_user(data: dict, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] != "admin":
+    if not _is_admin_actor(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
-    
-    existing = await users_col.find_one({"email": data["email"]})
+
+    normalized_email = str(data.get("email") or "").strip().lower()
+    if not normalized_email or "@" not in normalized_email:
+        raise HTTPException(status_code=400, detail="Valid email address is required")
+
+    existing = await users_col.find_one({"email": {"$regex": f"^{re.escape(normalized_email)}$", "$options": "i"}})
     if existing:
         raise HTTPException(status_code=400, detail="Email already exists")
-    
+
+    role_val = str(data.get("role") or "client").strip().lower()
+    is_admin_role = role_val in _ADMIN_ROLE_SET
+    user_type = "internal" if is_admin_role else (role_val if role_val in ("partner", "client") else "internal")
+
     user = {
-        "id": str(uuid.uuid4()), "email": data["email"],
+        "id": str(uuid.uuid4()),
+        "email": normalized_email,
         "password": get_password_hash(data.get("password", "User@123")),
-        "name": data["name"], "role": data.get("role", "client"),
-        "mobile": data.get("mobile", ""), "status": "active",
+        "name": str(data.get("name") or "").strip(),
+        "role": role_val,
+        "rbac_role": role_val,
+        "user_type": user_type,
+        "mobile": data.get("mobile", ""),
+        "status": "active",
+        "employment_status": "active" if user_type == "internal" else None,
+        "permissions": ["*"] if is_admin_role else [],
+        "department": "admin" if is_admin_role else data.get("department"),
         "commission_rate": data.get("commission_rate", 0.0),
         "commission_rate_history": [],
-        "created_at": datetime.now(timezone.utc)
+        "created_at": datetime.now(timezone.utc),
     }
+    if user["employment_status"] is None:
+        user.pop("employment_status")
     await users_col.insert_one(user)
     return {"id": user["id"], "message": "User created"}
 
@@ -92,6 +110,24 @@ async def update_user(user_id: str, data: dict, current_user: dict = Depends(get
         if field in data:
             val = data[field]
             update[field] = val.strip() if isinstance(val, str) else val
+
+    if "role" in update and isinstance(update["role"], str):
+        role_lower = update["role"].lower()
+        update["role"] = role_lower
+        update["rbac_role"] = role_lower
+        if role_lower in _ADMIN_ROLE_SET:
+            if user.get("user_type") != "system":
+                update["user_type"] = "internal"
+            update["permissions"] = ["*"]
+            update["employment_status"] = update.get("status") or user.get("status") or "active"
+            if not user.get("department") or user.get("user_type") in ("partner", "client", "external"):
+                update["department"] = "admin"
+        elif role_lower in ("partner", "client"):
+            update["user_type"] = role_lower
+
+    if "status" in update and update["status"] in ("active", "inactive", "suspended"):
+        if update.get("user_type") == "internal" or user.get("user_type") == "internal":
+            update["employment_status"] = update["status"]
 
     if "email" in data and data["email"] is not None:
         normalized_email = str(data["email"]).strip().lower()

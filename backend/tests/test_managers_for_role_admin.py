@@ -338,3 +338,79 @@ def test_same_dept_higher_level_and_custom_role_managers():
     finally:
         loop.run_until_complete(cleanup())
         loop.close()
+
+
+def test_promoted_admin_with_legacy_user_type_visible_while_partner_excluded():
+    loop = asyncio.new_event_loop()
+    client = AsgiClient(app, loop)
+    prefix = f"test-prom-{uuid.uuid4().hex[:8]}"
+
+    admin_id = f"{prefix}-adm"
+    promoted_partner_admin_id = f"{prefix}-prom-adm"
+    regular_partner_id = f"{prefix}-reg-ptr"
+    role_key = f"{prefix}_sales_exec"
+    now = datetime.now(timezone.utc)
+
+    docs = [
+        {
+            "id": admin_id,
+            "name": "Primary Admin",
+            "email": f"{admin_id}@leamss.test",
+            "role": "admin",
+            "rbac_role": "admin",
+            "permissions": ["*"],
+            "status": "active",
+            "user_type": "internal",
+            "created_at": now,
+        },
+        {
+            "id": promoted_partner_admin_id,
+            "name": "Promoted Partner Admin",
+            "email": f"{promoted_partner_admin_id}@leamss.test",
+            "role": "admin",
+            "rbac_role": "partner",
+            "user_type": "partner",
+            "status": "active",
+            "created_at": now,
+        },
+        {
+            "id": regular_partner_id,
+            "name": "Regular Partner",
+            "email": f"{regular_partner_id}@leamss.test",
+            "role": "partner",
+            "rbac_role": "partner",
+            "user_type": "partner",
+            "status": "active",
+            "created_at": now,
+        },
+    ]
+
+    async def seed():
+        await users_col.insert_many(docs)
+        await db["roles"].insert_one({
+            "key": role_key,
+            "name": "Sales Executive",
+            "department": "sales",
+            "hierarchy_level": 1,
+            "reports_to_roles": [],
+            "permissions": ["employee.view.own"],
+            "ui_modules": [],
+            "is_active": True,
+        })
+
+    async def cleanup():
+        await users_col.delete_many({"id": {"$in": [admin_id, promoted_partner_admin_id, regular_partner_id]}})
+        await db["roles"].delete_one({"key": role_key})
+
+    loop.run_until_complete(seed())
+    try:
+        headers = _auth_headers(docs[0])
+        r = client.get(f"/api/employees/managers-for-role/{role_key}", headers=headers)
+        assert r.status_code == 200, r.text
+        ids = {m["id"] for m in r.json()}
+        assert admin_id in ids
+        assert promoted_partner_admin_id in ids
+        assert regular_partner_id not in ids
+    finally:
+        loop.run_until_complete(cleanup())
+        loop.close()
