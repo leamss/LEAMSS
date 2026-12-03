@@ -105,9 +105,21 @@ class EmployeeUpdate(BaseModel):
     reporting_manager_id: Optional[str] = None
     team_id: Optional[str] = None
     department: Optional[str] = None
+    role: Optional[str] = None
+    rbac_role: Optional[str] = None
+    level_grade: Optional[str] = None
+    date_of_joining: Optional[str] = None
+    date_of_birth: Optional[str] = None
+    gender: Optional[str] = None
     work_location: Optional[str] = None
     work_mode: Optional[str] = None
     employment_type: Optional[str] = None
+    employment_status: Optional[str] = None
+    status: Optional[str] = None
+    address: Optional[str] = None
+    pan_number: Optional[str] = None
+    uan_number: Optional[str] = None
+    bank_account: Optional[dict] = None
     emergency_contact: Optional[dict] = None
     avatar_url: Optional[str] = None
 
@@ -1082,12 +1094,83 @@ async def update_employee(
         if not dept:
             raise HTTPException(status_code=400, detail=f"Department '{updates['department']}' not found")
 
+    # Handle Role change (rbac_role / role) cleanly right from employee CRUD update
+    requested_role = updates.pop("rbac_role", None) or updates.pop("role", None)
+    new_role_doc = None
+    if requested_role is not None:
+        requested_role = str(requested_role).strip()
+        if requested_role:
+            new_role_doc = await roles_col.find_one({"key": requested_role}, {"_id": 0})
+            if not new_role_doc:
+                raise HTTPException(status_code=404, detail=f"Role '{requested_role}' not found")
+            if requested_role != user.get("rbac_role"):
+                legacy_role_map = {"admin_owner": "admin", "case_manager": "case_manager"}
+                updates["rbac_role"] = requested_role
+                updates["role"] = legacy_role_map.get(requested_role, requested_role)
+                updates["permissions"] = new_role_doc.get("permissions", [])
+                updates["ui_modules"] = new_role_doc.get("ui_modules", [])
+                if "department" not in updates and new_role_doc.get("department"):
+                    updates["department"] = new_role_doc["department"]
+
+    # Handle Growth Pool Level override / sync
+    if "level_grade" in updates:
+        lg_clean = str(updates["level_grade"]).strip()
+        if lg_clean:
+            ref_role_key = updates.get("rbac_role") or user.get("rbac_role")
+            ref_role_doc = new_role_doc or (
+                await roles_col.find_one({"key": ref_role_key}, {"_id": 0}) if ref_role_key else None
+            )
+            role_default_level = (
+                (ref_role_doc or {}).get("growth_pool_level")
+                or resolve_employee_level(
+                    designation=updates.get("designation") or user.get("designation"),
+                    rbac_role=ref_role_key,
+                    role=updates.get("role") or user.get("role"),
+                )
+            )
+            updates["level_grade"] = lg_clean
+            updates["level_grade_manual_override"] = (lg_clean != role_default_level)
+        else:
+            updates.pop("level_grade", None)
+    elif new_role_doc and updates.get("rbac_role") and not user.get("level_grade_manual_override"):
+        updates["level_grade"] = new_role_doc.get("growth_pool_level") or resolve_employee_level(
+            designation=updates.get("designation") or new_role_doc.get("name"),
+            rbac_role=updates["rbac_role"],
+            role=updates.get("role"),
+        )
+
+    # Parse date_of_joining if provided as YYYY-MM-DD
+    if "date_of_joining" in updates and isinstance(updates["date_of_joining"], str):
+        doj_str = updates["date_of_joining"].strip()
+        if doj_str:
+            try:
+                updates["date_of_joining"] = datetime.fromisoformat(doj_str.replace("Z", "+00:00"))
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid date_of_joining format")
+        else:
+            updates.pop("date_of_joining", None)
+
+    # Keep employment_status and status aligned
+    if "employment_status" in updates and "status" not in updates:
+        updates["status"] = "active" if updates["employment_status"] == "active" else "inactive"
+    elif "status" in updates and "employment_status" not in updates:
+        updates["employment_status"] = "active" if updates["status"] == "active" else updates["status"]
+
     now = datetime.now(timezone.utc)
     updates["updated_at"] = now
     update_ops = {"$set": updates}
     if manager_changed:
         update_ops["$unset"] = {"current_mfa_challenge": ""}
     await users_col.update_one({"id": employee_id}, update_ops)
+
+    if updates.get("rbac_role") and updates["rbac_role"] != user.get("rbac_role"):
+        await _log_role_change(
+            employee_id,
+            user.get("rbac_role"),
+            updates["rbac_role"],
+            current_user["id"],
+            "Updated via Employee Profile Edit",
+        )
 
     if manager_changed:
         try:
@@ -1129,7 +1212,7 @@ async def update_employee(
         "created_at": datetime.now(timezone.utc),
     })
 
-    if any(k in updates for k in ("department", "designation", "employment_type")):
+    if any(k in updates for k in ("department", "designation", "employment_type", "level_grade", "rbac_role", "employment_status")):
         from routers.growth_pool import auto_recalculate_open_pools
         await auto_recalculate_open_pools(
             current_user=current_user,

@@ -23,15 +23,25 @@ const TABS = [
   { key: 'activity', label: 'Activity', icon: Activity },
 ];
 
+const DEFAULT_LEVEL_OPTIONS = [
+  { level_code: 'L1', level_factor: 1.0 },
+  { level_code: 'L2', level_factor: 1.25 },
+  { level_code: 'L3', level_factor: 1.5 },
+  { level_code: 'Not Eligible', level_factor: 0.0 },
+];
+
 export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [history, setHistory] = useState([]);
   const [activity, setActivity] = useState([]);
   const [roles, setRoles] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [levelOptions, setLevelOptions] = useState(DEFAULT_LEVEL_OPTIONS);
   const [activeTab, setActiveTab] = useState('profile');
   const [editing, setEditing] = useState(false);
   const [editForm, setEditForm] = useState({});
+  const [savingProfile, setSavingProfile] = useState(false);
   const [managerOptions, setManagerOptions] = useState([]);
   const [roleChange, setRoleChange] = useState({ open: false, new_role: '', new_designation: '', effective_date: '', reason: '' });
   const [resetPwdDialog, setResetPwdDialog] = useState({ open: false, delivery: 'show_once', reason: '' });
@@ -76,25 +86,44 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
 
   const load = async () => {
     try {
-      const [u, h, a, r, empsRes] = await Promise.all([
-        axios.get(`${API}/employees/${employeeId}`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`${API}/employees/${employeeId}/history`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`${API}/employees/${employeeId}/activity?limit=30`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`${API}/departments/_meta/roles`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`${API}/employees?limit=250`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => ({ data: { items: [] } })),
+      const auth = { headers: { Authorization: `Bearer ${token}` } };
+      const [u, h, a, r, dRes, pRes, empsRes] = await Promise.all([
+        axios.get(`${API}/employees/${employeeId}`, auth),
+        axios.get(`${API}/employees/${employeeId}/history`, auth),
+        axios.get(`${API}/employees/${employeeId}/activity?limit=30`, auth),
+        axios.get(`${API}/roles?hide_admin=false`, auth).catch(() => axios.get(`${API}/departments/_meta/roles`, auth)),
+        axios.get(`${API}/departments`, auth).catch(() => ({ data: [] })),
+        axios.get(`${API}/growth-pool/policy-config`, auth).catch(() => ({ data: null })),
+        axios.get(`${API}/employees?limit=250`, auth).catch(() => ({ data: { items: [] } })),
       ]);
-      setUser(u.data);
+      const empData = u.data;
+      setUser(empData);
       setHistory(h.data);
       setActivity(a.data);
-      setRoles(r.data);
+      setRoles(r.data || []);
+      setDepartments(dRes.data || []);
+      if (pRes.data?.level_factors?.length) {
+        setLevelOptions(pRes.data.level_factors);
+      }
       setManagerOptions((empsRes.data?.items || []).filter(m => m.id !== employeeId));
       setEditForm({
-        name: u.data.name || '',
-        mobile: u.data.mobile || '',
-        designation: u.data.designation || '',
-        work_location: u.data.work_location || '',
-        work_mode: u.data.work_mode || 'onsite',
-        reports_to: u.data.reports_to || u.data.reporting_manager_id || '__none__',
+        name: empData.name || '',
+        mobile: empData.mobile || '',
+        department: empData.department || '',
+        rbac_role: empData.rbac_role || empData.role || '',
+        designation: empData.designation || '',
+        level_grade: empData.level_grade || 'L1',
+        reports_to: empData.reports_to || empData.reporting_manager_id || '__none__',
+        date_of_joining: empData.date_of_joining ? String(empData.date_of_joining).slice(0, 10) : '',
+        employment_type: empData.employment_type || 'full_time',
+        work_mode: empData.work_mode || 'onsite',
+        work_location: empData.work_location || '',
+        employment_status: empData.employment_status || empData.status || 'active',
+        date_of_birth: empData.date_of_birth ? String(empData.date_of_birth).slice(0, 10) : '',
+        gender: empData.gender || '',
+        pan_number: empData.pan_number || '',
+        uan_number: empData.uan_number || '',
+        address: empData.address || '',
       });
     } catch (err) {
       console.error(err);
@@ -104,20 +133,60 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [employeeId]);
 
+  useEffect(() => {
+    if (!editing || !editForm.rbac_role) return;
+    const auth = { headers: { Authorization: `Bearer ${token}` } };
+    const qs = editForm.level_grade ? `?level_grade=${encodeURIComponent(editForm.level_grade)}` : '';
+    axios.get(`${API}/employees/managers-for-role/${encodeURIComponent(editForm.rbac_role)}${qs}`, auth)
+      .then((res) => {
+        const list = (res.data || []).filter(m => m.id !== employeeId);
+        if (list.length > 0) setManagerOptions(list);
+      })
+      .catch(() => {});
+  }, [editing, editForm.rbac_role, editForm.level_grade, employeeId, token]);
+
+  const deptRoles = useMemo(() => {
+    if (!editForm.department) return roles;
+    const filtered = roles.filter(r => r.department === editForm.department || r.key === editForm.rbac_role);
+    return filtered.length > 0 ? filtered : roles;
+  }, [roles, editForm.department, editForm.rbac_role]);
+
   const saveProfile = async () => {
+    if (!editForm.name || editForm.name.trim().length < 2) {
+      toast.error('Name must be at least 2 characters');
+      return;
+    }
+    setSavingProfile(true);
     try {
       const payload = {
-        ...editForm,
+        name: editForm.name.trim(),
+        mobile: editForm.mobile || '',
+        department: editForm.department || undefined,
+        rbac_role: editForm.rbac_role || undefined,
+        level_grade: editForm.level_grade || undefined,
+        designation: editForm.designation || '',
         reports_to: editForm.reports_to === '__none__' ? '' : editForm.reports_to,
+        date_of_joining: editForm.date_of_joining || undefined,
+        employment_type: editForm.employment_type || undefined,
+        work_mode: editForm.work_mode || undefined,
+        work_location: editForm.work_location || '',
+        employment_status: isProtectedAdminTarget ? undefined : (editForm.employment_status || undefined),
+        date_of_birth: editForm.date_of_birth || undefined,
+        gender: editForm.gender || undefined,
+        pan_number: editForm.pan_number || undefined,
+        uan_number: editForm.uan_number || undefined,
+        address: editForm.address || undefined,
       };
       await axios.patch(`${API}/employees/${employeeId}`, payload, { headers: { Authorization: `Bearer ${token}` } });
-      toast.success('Profile updated');
+      toast.success('Employee updated');
       setEditing(false);
-      load();
+      await load();
       onUpdated && onUpdated();
     } catch (err) {
       const msg = err?.response?.data?.detail || 'Update failed';
       toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -288,52 +357,200 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                   <Button size="sm" variant="outline" onClick={() => setEditing(true)} disabled={!canManage} title={!canManage ? "Admin only" : ""} data-testid="edit-profile-btn"><Edit className="h-3.5 w-3.5 mr-1" /> Edit</Button>
                 ) : (
                   <div className="flex gap-2">
-                    <Button size="sm" variant="outline" onClick={() => setEditing(false)} data-testid="cancel-edit">Cancel</Button>
-                    <Button size="sm" onClick={saveProfile} className="bg-teal-700 hover:bg-teal-800 text-white" data-testid="save-profile">Save</Button>
+                    <Button size="sm" variant="outline" onClick={() => setEditing(false)} disabled={savingProfile} data-testid="cancel-edit">Cancel</Button>
+                    <Button size="sm" onClick={saveProfile} disabled={savingProfile} className="bg-teal-700 hover:bg-teal-800 text-white" data-testid="save-profile">{savingProfile ? 'Saving...' : 'Save'}</Button>
                   </div>
                 )}
               </div>
 
               {editing ? (
-                <div className="grid grid-cols-2 gap-4">
-                  <div><Label>Name</Label><Input value={editForm.name} onChange={e => setEditForm({...editForm, name: e.target.value})} data-testid="edit-name" /></div>
-                  <div><Label>Mobile</Label><Input value={editForm.mobile} onChange={e => setEditForm({...editForm, mobile: e.target.value})} data-testid="edit-mobile" /></div>
-                  <div><Label>Designation</Label><Input value={editForm.designation} onChange={e => setEditForm({...editForm, designation: e.target.value})} data-testid="edit-designation" /></div>
-                  <div><Label>Work Location</Label><Input value={editForm.work_location} onChange={e => setEditForm({...editForm, work_location: e.target.value})} data-testid="edit-location" /></div>
-                  <div><Label>Work Mode</Label>
-                    <Select value={editForm.work_mode} onValueChange={v => setEditForm({...editForm, work_mode: v})}>
-                      <SelectTrigger data-testid="edit-work-mode"><SelectValue /></SelectTrigger>
-                      <SelectContent>{['onsite', 'remote', 'hybrid'].map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <Label>Name *</Label>
+                    <Input value={editForm.name || ''} onChange={e => setEditForm({ ...editForm, name: e.target.value })} data-testid="edit-name" />
+                  </div>
+                  <div>
+                    <Label>Email ID <span className="text-[10px] text-slate-400 font-normal">(Locked)</span></Label>
+                    <Input value={user.email || ''} disabled className="bg-slate-100 text-slate-500 cursor-not-allowed" data-testid="edit-email-locked" />
+                  </div>
+                  <div>
+                    <Label>Mobile</Label>
+                    <Input value={editForm.mobile || ''} onChange={e => setEditForm({ ...editForm, mobile: e.target.value })} data-testid="edit-mobile" />
+                  </div>
+                  <div>
+                    <Label>Department</Label>
+                    <Select
+                      value={editForm.department || ''}
+                      onValueChange={v => {
+                        const rolesInDept = roles.filter(r => r.department === v);
+                        const keepCurrent = rolesInDept.find(r => r.key === editForm.rbac_role);
+                        const nextRole = keepCurrent || rolesInDept[0];
+                        setEditForm({
+                          ...editForm,
+                          department: v,
+                          rbac_role: nextRole ? nextRole.key : editForm.rbac_role,
+                          designation: nextRole && !keepCurrent ? nextRole.name : editForm.designation,
+                          level_grade: nextRole && !keepCurrent ? (nextRole.growth_pool_level || 'L1') : editForm.level_grade,
+                        });
+                      }}
+                      disabled={isProtectedAdminTarget}
+                    >
+                      <SelectTrigger data-testid="edit-department"><SelectValue placeholder="Select department" /></SelectTrigger>
+                      <SelectContent>
+                        {departments.map(d => (
+                          <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
-                  <div><Label>Reporting Manager</Label>
-                    <Select value={editForm.reports_to || '__none__'} onValueChange={v => setEditForm({...editForm, reports_to: v})}>
+                  <div>
+                    <Label>Role</Label>
+                    <Select
+                      value={editForm.rbac_role || ''}
+                      onValueChange={v => {
+                        const picked = roles.find(r => r.key === v);
+                        setEditForm({
+                          ...editForm,
+                          rbac_role: v,
+                          department: picked?.department || editForm.department,
+                          designation: picked?.name || editForm.designation,
+                          level_grade: picked?.growth_pool_level || editForm.level_grade,
+                        });
+                      }}
+                      disabled={isProtectedAdminTarget}
+                    >
+                      <SelectTrigger data-testid="edit-role"><SelectValue placeholder="Select role" /></SelectTrigger>
+                      <SelectContent>
+                        {deptRoles.map(r => (
+                          <SelectItem key={r.key} value={r.key}>
+                            {r.name} ({r.growth_pool_level || `L${r.hierarchy_level || 1}`})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Growth Pool Level</Label>
+                    <Select
+                      value={editForm.level_grade || 'L1'}
+                      onValueChange={v => setEditForm({ ...editForm, level_grade: v })}
+                    >
+                      <SelectTrigger data-testid="edit-level-grade"><SelectValue placeholder="Select level" /></SelectTrigger>
+                      <SelectContent>
+                        {levelOptions.map(lf => (
+                          <SelectItem key={lf.level_code} value={lf.level_code}>
+                            {lf.level_code} — {Number(lf.level_factor) === 0 ? 'Not Eligible' : `${Number(lf.level_factor).toFixed(2)}x`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Designation</Label>
+                    <Input value={editForm.designation || ''} onChange={e => setEditForm({ ...editForm, designation: e.target.value })} data-testid="edit-designation" />
+                  </div>
+                  <div>
+                    <Label>Reporting Manager</Label>
+                    <Select value={editForm.reports_to || '__none__'} onValueChange={v => setEditForm({ ...editForm, reports_to: v })}>
                       <SelectTrigger data-testid="edit-reports-to"><SelectValue placeholder="Select manager" /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="__none__">— None / Admin Fallback —</SelectItem>
                         {managerOptions.map(m => (
                           <SelectItem key={m.id} value={m.id}>
-                            {m.name} ({m.employee_id || m.email})
+                            {m.name} ({m.designation || m.rbac_role || m.employee_id || m.email})
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div>
+                    <Label>Date of Joining</Label>
+                    <Input type="date" value={editForm.date_of_joining || ''} onChange={e => setEditForm({ ...editForm, date_of_joining: e.target.value })} data-testid="edit-doj" />
+                  </div>
+                  <div>
+                    <Label>Employment Type</Label>
+                    <Select value={editForm.employment_type || 'full_time'} onValueChange={v => setEditForm({ ...editForm, employment_type: v })}>
+                      <SelectTrigger data-testid="edit-emp-type"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {['full_time', 'part_time', 'contract', 'intern'].map(t => (
+                          <SelectItem key={t} value={t}>{t.replace('_', ' ')}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Work Mode</Label>
+                    <Select value={editForm.work_mode || 'onsite'} onValueChange={v => setEditForm({ ...editForm, work_mode: v })}>
+                      <SelectTrigger data-testid="edit-work-mode"><SelectValue /></SelectTrigger>
+                      <SelectContent>{['onsite', 'remote', 'hybrid'].map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Work Location</Label>
+                    <Input value={editForm.work_location || ''} onChange={e => setEditForm({ ...editForm, work_location: e.target.value })} data-testid="edit-location" />
+                  </div>
+                  <div>
+                    <Label>Employment Status</Label>
+                    <Select
+                      value={editForm.employment_status || 'active'}
+                      onValueChange={v => setEditForm({ ...editForm, employment_status: v })}
+                      disabled={isProtectedAdminTarget}
+                    >
+                      <SelectTrigger data-testid="edit-emp-status"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="active">Active</SelectItem>
+                        <SelectItem value="on_leave">On Leave</SelectItem>
+                        <SelectItem value="inactive">Inactive</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Gender</Label>
+                    <Select value={editForm.gender || '__unset__'} onValueChange={v => setEditForm({ ...editForm, gender: v === '__unset__' ? '' : v })}>
+                      <SelectTrigger data-testid="edit-gender"><SelectValue placeholder="Select gender" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__unset__">— Not specified —</SelectItem>
+                        <SelectItem value="male">Male</SelectItem>
+                        <SelectItem value="female">Female</SelectItem>
+                        <SelectItem value="other">Other</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Date of Birth</Label>
+                    <Input type="date" value={editForm.date_of_birth || ''} onChange={e => setEditForm({ ...editForm, date_of_birth: e.target.value })} data-testid="edit-dob" />
+                  </div>
+                  <div>
+                    <Label>PAN Number</Label>
+                    <Input value={editForm.pan_number || ''} onChange={e => setEditForm({ ...editForm, pan_number: e.target.value.toUpperCase() })} placeholder="ABCDE1234F" data-testid="edit-pan" />
+                  </div>
+                  <div>
+                    <Label>UAN Number</Label>
+                    <Input value={editForm.uan_number || ''} onChange={e => setEditForm({ ...editForm, uan_number: e.target.value })} placeholder="12-digit UAN" data-testid="edit-uan" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Label>Address</Label>
+                    <Input value={editForm.address || ''} onChange={e => setEditForm({ ...editForm, address: e.target.value })} placeholder="Residential address" data-testid="edit-address" />
                   </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
                   {[
                     ['Employee ID', user.employee_id],
+                    ['Email ID', user.email || '—'],
+                    ['Role', user.rbac_role || user.role || '—'],
+                    ['Growth Pool Level', user.level_grade || 'L1'],
                     ['Designation', user.designation || '—'],
-                    ['Department', user.department],
+                    ['Department', user.department || '—'],
                     ['Date of Joining', user.date_of_joining ? new Date(user.date_of_joining).toLocaleDateString() : '—'],
                     ['Employment Type', user.employment_type || '—'],
                     ['Work Mode', user.work_mode || '—'],
                     ['Work Location', user.work_location || '—'],
                     ['Reports To', user.manager?.name || '—'],
+                    ['Gender', user.gender || '—'],
                     ['MFA Required', user.two_fa_required !== false ? 'Enabled' : 'Disabled'],
                     ['Authenticator Paired', user.two_fa_enabled ? 'Yes' : 'No'],
-                    ['User Type', user.user_type],
+                    ['User Type', user.user_type || 'internal'],
                   ].map(([k, v]) => (
                     <div key={k} className="border-b border-slate-100 pb-2">
                       <p className="text-xs text-slate-500 uppercase tracking-wider">{k}</p>
