@@ -356,7 +356,7 @@ const PartnerDashboard = ({ mode = "partner" }) => {
   return (
     <DashboardShell
       user={user}
-      roleLabel="Partner"
+      roleLabel={mode === 'sales' ? 'Sales Portal' : 'Partner'}
       navGroups={partnerNavGroups}
       activeTab={activeTab}
       pageTitle={partnerPageTitle}
@@ -591,7 +591,7 @@ const PartnerDashboard = ({ mode = "partner" }) => {
                   <SalesWidgetsRow />
                 </div>
               )}
-              <PartnerHome user={user} onNavigate={(tab, filter) => { setActiveTab(tab); setPreAssessFilter(filter || null); }} />
+              <PartnerHome user={user} mode={mode} onNavigate={(tab, filter) => { setActiveTab(tab); setPreAssessFilter(filter || null); }} />
             </>
           )}
 
