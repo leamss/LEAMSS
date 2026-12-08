@@ -22,6 +22,7 @@ const ACTIVITY_ICONS = {
   break: Coffee,
   long_break: Utensils,
   training: BookOpen,
+  personal_work: User,
   other: Clock,
   punched_out: Clock,
 };
@@ -34,6 +35,7 @@ const ACTIVITY_COLORS = {
   break: 'bg-slate-100 text-slate-700 border-slate-300',
   long_break: 'bg-orange-50 text-orange-800 border-orange-300',
   training: 'bg-cyan-50 text-cyan-800 border-cyan-300',
+  personal_work: 'bg-rose-50 text-rose-800 border-rose-300',
   other: 'bg-purple-50 text-purple-800 border-purple-300',
   punched_out: 'bg-slate-100 text-slate-500 border-slate-200',
 };
@@ -260,6 +262,11 @@ export default function ActivityAuditModal({
                         {totals.client_call > 0 && (
                           <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300 font-mono">
                             📞 Calls: {fmt(totals.client_call)}
+                          </Badge>
+                        )}
+                        {totals.personal_work > 0 && (
+                          <Badge variant="outline" className="bg-rose-50 text-rose-800 border-rose-300 font-mono">
+                            👤 Personal Work: {fmt(totals.personal_work)}
                           </Badge>
                         )}
                         {totalMins > 0 && (

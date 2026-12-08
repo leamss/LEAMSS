@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import {
   Clock, LogIn, LogOut, AlertTriangle, CheckCircle2,
   Loader2, Calendar, Check, Send, Info, MapPin,
-  ExternalLink, Globe, Building, Laptop, Users, MessageSquare,
+  ExternalLink, Globe, Building, Laptop, Users, User, MessageSquare,
   PhoneCall, Coffee, Utensils, BookOpen, Sparkles, History,
   ChevronDown, ChevronUp, Plus
 } from 'lucide-react';
@@ -668,6 +668,9 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         const progress = Math.min(100, (elapsed / minRequired) * 100);
         const isLate = log.is_late;
         const expectedOut = data.expected_clock_out_at;
+        const excessBreakMins = data.excess_break_minutes ?? data.activity_summary?.excess_break_minutes ?? 0;
+        const personalWorkMins = data.personal_work_minutes ?? data.activity_summary?.personal_work_minutes ?? 0;
+        const extraReqMins = data.extra_required_minutes ?? (excessBreakMins + personalWorkMins);
         const canPunchOut = elapsed >= minRequired;
         const liveOtMinutes = data.overtime_minutes !== undefined
           ? data.overtime_minutes
@@ -772,6 +775,19 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                       ? `✅ ${totalSpan} hours complete (${activeShift.lunch_break_hours || 1}h lunch included) — you can punch out!`
                       : `${fmtDuration(data.remaining_minutes)} remaining`}
                   </p>
+                  {extraReqMins > 0 && (
+                    <div className="mt-1.5 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5 text-[11px] text-rose-800 flex items-center gap-1.5 flex-wrap" data-testid="extra-work-required-banner">
+                      <AlertTriangle className="h-3.5 w-3.5 text-rose-600 flex-shrink-0" />
+                      <span>
+                        <strong>+{fmtDuration(extraReqMins)}</strong> added to complete {totalSpan}h working day
+                        {' '}({[
+                          excessBreakMins > 0 ? `Break >1h: +${fmtDuration(excessBreakMins)}` : null,
+                          personalWorkMins > 0 ? `Personal Work: +${fmtDuration(personalWorkMins)}` : null,
+                        ].filter(Boolean).join(' · ')})
+                        {expectedOut ? <> · Stay until <strong>{fmtTime(expectedOut)}</strong></> : null}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-2 flex gap-3 text-xs flex-wrap">
@@ -865,6 +881,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                           { id: 'long_break', label: 'Lunch Break', icon: Utensils, activeColor: 'bg-orange-600 text-white border-orange-600', hoverColor: 'hover:bg-orange-50 hover:border-orange-300 text-orange-800' },
                           { id: 'client_call', label: 'Client Call', icon: PhoneCall, activeColor: 'bg-amber-600 text-white border-amber-600', hoverColor: 'hover:bg-amber-50 hover:border-amber-300 text-amber-800' },
                           { id: 'training', label: 'Training', icon: BookOpen, activeColor: 'bg-cyan-600 text-white border-cyan-600', hoverColor: 'hover:bg-cyan-50 hover:border-cyan-300 text-cyan-800' },
+                          { id: 'personal_work', label: 'Personal Work', icon: User, activeColor: 'bg-rose-600 text-white border-rose-600', hoverColor: 'hover:bg-rose-50 hover:border-rose-300 text-rose-800' },
                           { id: 'other', label: 'Other Work', icon: Clock, activeColor: 'bg-purple-600 text-white border-purple-600', hoverColor: 'hover:bg-purple-50 hover:border-purple-300 text-purple-800' },
                         ].map(act => {
                           const Icon = act.icon;
@@ -919,8 +936,12 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                         <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
                           📞 Calls: <strong>{actFmt.client_call || '0m'}</strong>
                         </span>
-                        <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
+                        <span className={`px-2 py-0.5 rounded border font-mono ${excessBreakMins > 0 ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-white border-slate-200 text-slate-700'}`}>
                           ☕ Breaks: <strong>{actFmt.total_break || '0m'}</strong>
+                          {excessBreakMins > 0 && <span className="ml-1 text-[10px] font-semibold text-rose-700">(+{fmtDuration(excessBreakMins)} over 1h)</span>}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border font-mono ${personalWorkMins > 0 ? 'bg-rose-50 border-rose-300 text-rose-800' : 'bg-white border-slate-200 text-slate-700'}`}>
+                          👤 Personal: <strong>{actFmt.personal_work || '0m'}</strong>
                         </span>
                       </div>
 
@@ -1255,6 +1276,9 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                     </span>
                     <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-mono">
                       🍽️ Lunch: <strong>{actFmt.long_break || '0m'}</strong>
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border font-mono ${(actSummary.personal_work_minutes || 0) > 0 ? 'bg-rose-50 border-rose-300 text-rose-800' : 'bg-white border-slate-200 text-slate-700'}`}>
+                      👤 Personal: <strong>{actFmt.personal_work || '0m'}</strong>
                     </span>
                   </div>
 

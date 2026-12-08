@@ -331,10 +331,19 @@ async def punch_out(
     gross_minutes = max(0, int((now_local - punch_in_at).total_seconds() // 60))
     exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
     configured_meal = int(settings.get("meal_break_minutes", 60) or 60)
+
+    # Compute exact activity summary up to punch-out (including active break / personal work interval)
+    pre_curr_act = log.get("current_activity", "working")
+    pre_curr_started = log.get("current_activity_started_at") or log.get("punch_in_at")
+    pre_timeline = list(log.get("activity_timeline") or [])
+    pre_summary = compute_activity_summary(pre_timeline, pre_curr_act, pre_curr_started, now_local)
+
     net_info = compute_net_working_minutes(
         gross_minutes,
         meal_break_minutes=configured_meal,
         exclude_meal_break=exclude_meal,
+        actual_break_minutes=pre_summary.get("total_break_minutes", 0),
+        personal_work_minutes=pre_summary.get("personal_work_minutes", 0),
     )
     total_minutes = net_info["net_minutes"]
     meal_break_minutes = net_info["meal_break_minutes"]
@@ -361,6 +370,12 @@ async def punch_out(
 
     if short_hours and not payload.confirm_short_hours:
         shortfall = ot_info["shortfall_minutes"]
+        deduction_parts = ["1h meal break"]
+        if net_info["excess_break_minutes"] > 0:
+            deduction_parts.append(f"+{net_info['excess_break_minutes']}m excess break (>1h)")
+        if net_info["personal_work_minutes"] > 0:
+            deduction_parts.append(f"+{net_info['personal_work_minutes']}m personal work")
+        deduction_note = ", ".join(deduction_parts)
         return {
             "requires_confirmation": True,
             "short_hours": True,
@@ -368,8 +383,11 @@ async def punch_out(
             "total_minutes": total_minutes,
             "gross_minutes": gross_minutes,
             "meal_break_minutes": meal_break_minutes,
+            "excess_break_minutes": net_info["excess_break_minutes"],
+            "personal_work_minutes": net_info["personal_work_minutes"],
+            "extra_required_minutes": net_info["extra_required_minutes"],
             "min_required_minutes": min_required,
-            "message": f"⚠️ You'll be short by {shortfall} minutes ({shortfall // 60}h {shortfall % 60}m) after 1h meal break exclusion. Manager approval may be required.",
+            "message": f"⚠️ You'll be short by {shortfall} minutes ({shortfall // 60}h {shortfall % 60}m) after {deduction_note} exclusion. Manager approval may be required.",
         }
 
     status = "short_hours" if short_hours else "complete"
@@ -395,6 +413,10 @@ async def punch_out(
         "notes_out": payload.notes,
         "gross_minutes": gross_minutes,
         "meal_break_minutes": meal_break_minutes,
+        "actual_break_minutes": net_info["actual_break_minutes"],
+        "excess_break_minutes": net_info["excess_break_minutes"],
+        "personal_work_minutes": net_info["personal_work_minutes"],
+        "extra_required_minutes": net_info["extra_required_minutes"],
         "total_minutes": total_minutes,
         "daily_target_minutes": min_required,
         "short_hours": short_hours,
@@ -825,6 +847,10 @@ async def current_status(current_user: dict = Depends(get_current_user)):
             "activity_timeline": timeline,
             "activity_summary": completed_summary,
             "ai_efficiency": log.get("ai_efficiency"),
+            "excess_break_minutes": log.get("excess_break_minutes", completed_summary.get("excess_break_minutes", 0)),
+            "personal_work_minutes": log.get("personal_work_minutes", completed_summary.get("personal_work_minutes", 0)),
+            "extra_required_minutes": log.get("extra_required_minutes", completed_summary.get("extra_work_required_minutes", 0)),
+            "total_break_minutes": completed_summary.get("total_break_minutes", 0),
             "overtime_minutes": log.get("overtime_minutes", 0),
             "overtime_hours": log.get("overtime_hours", 0.0),
             "overtime_str": log.get("overtime_str", "0h 0m"),
@@ -837,10 +863,13 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     if punch_in_at.tzinfo is None:
         punch_in_at = punch_in_at.replace(tzinfo=IST_TIMEZONE)
     gross_elapsed = max(0, int((now_local - punch_in_at).total_seconds() // 60))
+    live_summary = compute_activity_summary(timeline, curr_act, curr_started, now_local)
     net_live = compute_net_working_minutes(
         gross_elapsed,
         meal_break_minutes=configured_meal,
         exclude_meal_break=exclude_meal,
+        actual_break_minutes=live_summary.get("total_break_minutes", 0),
+        personal_work_minutes=live_summary.get("personal_work_minutes", 0),
     )
     elapsed = net_live["net_minutes"]
     shift_span = daily_target_hours
@@ -851,9 +880,8 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         overtime_enabled=ot_enabled,
     )
     min_required = ot_live["daily_target_minutes"]
-    expected_out = punch_in_at + timedelta(minutes=min_required + configured_meal)
+    expected_out = punch_in_at + timedelta(minutes=min_required + configured_meal + net_live["extra_required_minutes"])
 
-    live_summary = compute_activity_summary(timeline, curr_act, curr_started, now_local)
     weekly_summary = await compute_weekly_hours_summary(
         user_id=user_id,
         target_date=now_local.date(),
@@ -871,6 +899,10 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         "elapsed_minutes": elapsed,
         "gross_elapsed_minutes": gross_elapsed,
         "applied_meal_break_minutes": net_live["meal_break_minutes"],
+        "total_break_minutes": live_summary.get("total_break_minutes", 0),
+        "excess_break_minutes": net_live["excess_break_minutes"],
+        "personal_work_minutes": net_live["personal_work_minutes"],
+        "extra_required_minutes": net_live["extra_required_minutes"],
         "min_required_minutes": min_required,
         "remaining_minutes": max(0, min_required - elapsed),
         "overtime_minutes": ot_live["overtime_minutes"],
@@ -954,16 +986,36 @@ async def change_activity(
 
     summary = compute_activity_summary(timeline, new_act, now_local.isoformat(), now_local)
 
+    update_activity_fields = {
+        "current_activity": new_act,
+        "current_activity_started_at": now_local.isoformat(),
+        "current_activity_notes": payload.notes,
+        "activity_timeline": timeline,
+        "activity_summary": summary,
+        "excess_break_minutes": summary.get("excess_break_minutes", 0),
+        "personal_work_minutes": summary.get("personal_work_minutes", 0),
+        "extra_required_minutes": summary.get("extra_work_required_minutes", 0),
+        "updated_at": datetime.now(timezone.utc),
+    }
+    try:
+        settings = await get_settings()
+        exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+        configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
+        active_shift = await get_employee_active_shift(user_id, now_local.date())
+        daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+        p_in = datetime.fromisoformat(log["punch_in_at"])
+        if p_in.tzinfo is None:
+            p_in = p_in.replace(tzinfo=IST_TIMEZONE)
+        extra_req = int(summary.get("extra_work_required_minutes", 0) or 0)
+        update_activity_fields["expected_clock_out_at"] = (
+            p_in + timedelta(minutes=int(round(daily_hrs * 60)) + configured_meal + extra_req)
+        ).isoformat()
+    except Exception:
+        pass
+
     await attendance_logs_col.update_one(
         {"user_id": user_id, "date": today_str},
-        {"$set": {
-            "current_activity": new_act,
-            "current_activity_started_at": now_local.isoformat(),
-            "current_activity_notes": payload.notes,
-            "activity_timeline": timeline,
-            "activity_summary": summary,
-            "updated_at": datetime.now(timezone.utc),
-        }}
+        {"$set": update_activity_fields},
     )
 
     # Insert immutable audit log
@@ -1981,6 +2033,9 @@ async def get_team_attendance_history(
             "current_activity_notes": log.get("current_activity_notes"),
             "activity_timeline": timeline,
             "activity_summary": act_summary,
+            "excess_break_minutes": log.get("excess_break_minutes", act_summary.get("excess_break_minutes", 0) if act_summary else 0),
+            "personal_work_minutes": log.get("personal_work_minutes", act_summary.get("personal_work_minutes", 0) if act_summary else 0),
+            "extra_required_minutes": log.get("extra_required_minutes", act_summary.get("extra_work_required_minutes", 0) if act_summary else 0),
             "ai_efficiency": ai_eff,
             "performance_rate": perf_rate,
             "performance_rate_label": perf_label,

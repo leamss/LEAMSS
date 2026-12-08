@@ -668,14 +668,31 @@ def compute_net_working_minutes(
     gross_span_minutes: int,
     meal_break_minutes: int = 60,
     exclude_meal_break: bool = True,
+    actual_break_minutes: int = 0,
+    personal_work_minutes: int = 0,
 ) -> dict:
-    """Exclude the 1-hour meal break from actual working hours when span is >= 5h (300m)."""
+    """Compute net working minutes after:
+    - Standard 1-hour (60 min) meal/break exclusion when span >= 5h (300m)
+    - Any overall break time (Short Break + Lunch Break) exceeding the 1-hour allowance
+      (e.g., 61m overall break -> 1m excess deducted so employee works +1m extra)
+    - All Personal Work minutes (from minute 1; excluded from working hours and added to required shift duration)
+    """
     gross = max(0, int(gross_span_minutes or 0))
-    meal = max(0, int(meal_break_minutes or 0)) if (exclude_meal_break and gross >= 300) else 0
-    net = max(0, gross - meal)
+    allowed_break = max(0, int(meal_break_minutes or 0))
+    actual_break = max(0, int(actual_break_minutes or 0))
+    personal_mins = max(0, int(personal_work_minutes or 0))
+
+    meal = allowed_break if (exclude_meal_break and gross >= 300) else 0
+    excess_break = max(0, actual_break - allowed_break) if allowed_break > 0 else actual_break
+    extra_required = excess_break + personal_mins
+    net = max(0, gross - meal - extra_required)
     return {
         "gross_minutes": gross,
         "meal_break_minutes": meal,
+        "actual_break_minutes": actual_break,
+        "excess_break_minutes": excess_break,
+        "personal_work_minutes": personal_mins,
+        "extra_required_minutes": extra_required,
         "net_minutes": net,
     }
 
@@ -2369,33 +2386,8 @@ async def auto_punch_out_unclosed_shifts(
         cutoff_dt = datetime.combine(shift_date, time(cutoff_h, cutoff_m, 0), tzinfo=IST_TIMEZONE)
         effective_out_dt = cutoff_dt if cutoff_dt >= punch_in_at else punch_in_at
         gross_minutes = max(0, int((effective_out_dt - punch_in_at).total_seconds() // 60))
-        net_info = compute_net_working_minutes(
-            gross_minutes,
-            meal_break_minutes=configured_meal,
-            exclude_meal_break=exclude_meal,
-        )
-        total_minutes = net_info["net_minutes"]
-        meal_break_minutes = net_info["meal_break_minutes"]
 
-        user_doc = await users_col.find_one({"id": u_id}, {"_id": 0, "password": 0}) or {"id": u_id}
-        active_shift = await get_employee_active_shift(u_id, shift_date)
-        min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
-
-        ot_info = compute_daily_overtime(
-            total_minutes,
-            daily_target_hours=min_span,
-            grace_minutes=ot_grace,
-            overtime_enabled=ot_enabled,
-        )
-        ot_approval = await evaluate_approved_overtime_for_date(
-            user_doc,
-            lg_date_str,
-            ot_info["overtime_minutes"],
-            settings=settings,
-        )
-        status = "short_hours" if ot_info["short_hours"] else "complete"
-
-        # Close open activity timeline interval at cutoff IST
+        # Close open activity timeline interval at cutoff IST before calculating net working minutes
         curr_act = lg.get("current_activity", "working")
         curr_started = lg.get("current_activity_started_at") or lg.get("punch_in_at")
         timeline = list(lg.get("activity_timeline") or [])
@@ -2420,6 +2412,34 @@ async def auto_punch_out_unclosed_shifts(
                 pass
 
         summary = compute_activity_summary(timeline, "punched_out", None, effective_out_dt) if compute_activity_summary else {}
+        net_info = compute_net_working_minutes(
+            gross_minutes,
+            meal_break_minutes=configured_meal,
+            exclude_meal_break=exclude_meal,
+            actual_break_minutes=summary.get("total_break_minutes", 0) if summary else 0,
+            personal_work_minutes=summary.get("personal_work_minutes", 0) if summary else 0,
+        )
+        total_minutes = net_info["net_minutes"]
+        meal_break_minutes = net_info["meal_break_minutes"]
+
+        user_doc = await users_col.find_one({"id": u_id}, {"_id": 0, "password": 0}) or {"id": u_id}
+        active_shift = await get_employee_active_shift(u_id, shift_date)
+        min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+
+        ot_info = compute_daily_overtime(
+            total_minutes,
+            daily_target_hours=min_span,
+            grace_minutes=ot_grace,
+            overtime_enabled=ot_enabled,
+        )
+        ot_approval = await evaluate_approved_overtime_for_date(
+            user_doc,
+            lg_date_str,
+            ot_info["overtime_minutes"],
+            settings=settings,
+        )
+        status = "short_hours" if ot_info["short_hours"] else "complete"
+
         ai_insights = None
         if generate_rule_based_ai_insights and summary:
             try:
@@ -2442,6 +2462,10 @@ async def auto_punch_out_unclosed_shifts(
             "notes_out": f"Automatically punched out at {cutoff_label} IST",
             "gross_minutes": gross_minutes,
             "meal_break_minutes": meal_break_minutes,
+            "actual_break_minutes": net_info["actual_break_minutes"],
+            "excess_break_minutes": net_info["excess_break_minutes"],
+            "personal_work_minutes": net_info["personal_work_minutes"],
+            "extra_required_minutes": net_info["extra_required_minutes"],
             "total_minutes": total_minutes,
             "daily_target_minutes": ot_info["daily_target_minutes"],
             "short_hours": ot_info["short_hours"],

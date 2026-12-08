@@ -530,6 +530,7 @@ export default function TeamAttendanceHistory() {
                           const isWorking = rec.current_activity === 'working';
                           const isMeeting = rec.current_activity === 'meeting';
                           const isBreak = rec.current_activity === 'break' || rec.current_activity === 'long_break';
+                          const isPersonal = rec.current_activity === 'personal_work';
                           const isDiscussion = rec.current_activity === 'discussion';
 
                           return (
@@ -538,12 +539,14 @@ export default function TeamAttendanceHistory() {
                                 isWorking ? 'bg-emerald-50 text-emerald-800 border-emerald-300' :
                                 isMeeting ? 'bg-blue-50 text-blue-800 border-blue-300' :
                                 isDiscussion ? 'bg-indigo-50 text-indigo-800 border-indigo-300' :
+                                isPersonal ? 'bg-rose-50 text-rose-800 border-rose-300' :
                                 isBreak ? 'bg-amber-50 text-amber-800 border-amber-300' :
                                 'bg-slate-50 text-slate-700 border-slate-300'
                               }`}>
                                 {isWorking ? <Laptop className="h-2.5 w-2.5 text-emerald-600" /> :
                                  isMeeting ? <Users className="h-2.5 w-2.5 text-blue-600" /> :
                                  isDiscussion ? <MessageSquare className="h-2.5 w-2.5 text-indigo-600" /> :
+                                 isPersonal ? <User className="h-2.5 w-2.5 text-rose-600" /> :
                                  isBreak ? <Coffee className="h-2.5 w-2.5 text-amber-600" /> :
                                  <Clock className="h-2.5 w-2.5 text-slate-500" />}
                                 <span>{actMeta.label || (rec.status === 'in_progress' ? 'Desk Work' : 'Punched Out')}</span>
@@ -600,11 +603,15 @@ export default function TeamAttendanceHistory() {
                                     {stats.meeting_percentage > 0 && <div style={{ width: `${stats.meeting_percentage}%` }} className="bg-blue-500 h-full" title={`Meeting: ${stats.meeting_percentage}%`} />}
                                     {stats.discussion_percentage > 0 && <div style={{ width: `${stats.discussion_percentage}%` }} className="bg-indigo-500 h-full" title={`Discussion: ${stats.discussion_percentage}%`} />}
                                     {stats.break_percentage > 0 && <div style={{ width: `${stats.break_percentage}%` }} className="bg-amber-400 h-full" title={`Breaks: ${stats.break_percentage}%`} />}
+                                    {stats.personal_work_percentage > 0 && <div style={{ width: `${stats.personal_work_percentage}%` }} className="bg-rose-500 h-full" title={`Personal Work: ${stats.personal_work_percentage}%`} />}
                                   </div>
                                   <div className="flex items-center gap-1 text-[10px] font-mono text-slate-500 flex-wrap">
                                     <span>💼 {stats.working_formatted || actFmt.working || '0m'} ({stats.working_percentage}%)</span>
                                     {stats.meeting_percentage > 0 && <span>· 👥 {stats.meeting_formatted}</span>}
                                     {stats.break_percentage > 0 && <span>· ☕ {stats.break_formatted}</span>}
+                                    {(stats.personal_work_minutes > 0 || (actFmt.personal_work && actFmt.personal_work !== '0m')) && (
+                                      <span className="text-rose-700 font-semibold">· 👤 {stats.personal_work_formatted || actFmt.personal_work}</span>
+                                    )}
                                   </div>
                                 </div>
                               ) : (
@@ -612,6 +619,7 @@ export default function TeamAttendanceHistory() {
                                   {actFmt.working && <span>💼 {actFmt.working}</span>}
                                   {actFmt.meeting && actFmt.meeting !== '0m' && <span>· 👥 {actFmt.meeting}</span>}
                                   {actFmt.total_break && actFmt.total_break !== '0m' && <span>· ☕ {actFmt.total_break}</span>}
+                                  {actFmt.personal_work && actFmt.personal_work !== '0m' && <span className="text-rose-700 font-semibold">· 👤 {actFmt.personal_work}</span>}
                                 </div>
                               )}
 

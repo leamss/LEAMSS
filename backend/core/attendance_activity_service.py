@@ -66,6 +66,13 @@ ACTIVITIES = {
         "color": "cyan",
         "description": "Skill building, policy learning, process certification",
     },
+    "personal_work": {
+        "id": "personal_work",
+        "label": "Personal Work",
+        "category": "personal",
+        "color": "rose",
+        "description": "Personal errands or non-work time (excluded from 8h working hours; adds to required shift time)",
+    },
     "other": {
         "id": "other",
         "label": "Other Work",
@@ -116,6 +123,7 @@ def compute_activity_summary(
         "break_minutes": 0,
         "long_break_minutes": 0,
         "training_minutes": 0,
+        "personal_work_minutes": 0,
         "other_minutes": 0,
     }
 
@@ -153,10 +161,15 @@ def compute_activity_summary(
         + summary["other_minutes"]
     )
     break_mins = summary["break_minutes"] + summary["long_break_minutes"]
-    total_mins = productive_mins + break_mins
+    personal_mins = summary["personal_work_minutes"]
+    excess_break_mins = max(0, break_mins - 60)
+    extra_work_required_mins = excess_break_mins + personal_mins
+    total_mins = productive_mins + break_mins + personal_mins
 
     summary["total_productive_minutes"] = productive_mins
     summary["total_break_minutes"] = break_mins
+    summary["excess_break_minutes"] = excess_break_mins
+    summary["extra_work_required_minutes"] = extra_work_required_mins
     summary["total_active_minutes"] = total_mins
     summary["formatted"] = {
         "working": fmt_mins_to_str(summary["working_minutes"]),
@@ -166,6 +179,9 @@ def compute_activity_summary(
         "break": fmt_mins_to_str(summary["break_minutes"]),
         "long_break": fmt_mins_to_str(summary["long_break_minutes"]),
         "training": fmt_mins_to_str(summary["training_minutes"]),
+        "personal_work": fmt_mins_to_str(personal_mins),
+        "excess_break": fmt_mins_to_str(excess_break_mins),
+        "extra_work_required": fmt_mins_to_str(extra_work_required_mins),
         "total_productive": fmt_mins_to_str(productive_mins),
         "total_break": fmt_mins_to_str(break_mins),
         "total_active": fmt_mins_to_str(total_mins),
@@ -185,6 +201,7 @@ def generate_rule_based_ai_insights(
     """High-quality heuristic AI efficiency analysis ensuring reliable output even offline."""
     prod_mins = summary.get("total_productive_minutes", 0)
     break_mins = summary.get("total_break_minutes", 0)
+    personal_mins = summary.get("personal_work_minutes", 0)
     meeting_mins = summary.get("meeting_minutes", 0)
     disc_mins = summary.get("discussion_minutes", 0)
     working_mins = summary.get("working_minutes", 0)
@@ -194,6 +211,7 @@ def generate_rule_based_ai_insights(
     disc_ratio = (disc_mins / total_mins) * 100
     work_ratio = (working_mins / total_mins) * 100
     break_ratio = (break_mins / total_mins) * 100
+    personal_ratio = (personal_mins / total_mins) * 100
 
     focus_more = []
     do_less = []
@@ -296,6 +314,9 @@ def generate_rule_based_ai_insights(
         "break_minutes": break_mins,
         "break_percentage": round(break_ratio, 1),
         "break_formatted": summary.get("formatted", {}).get("total_break", "0m"),
+        "personal_work_minutes": personal_mins,
+        "personal_work_percentage": round(personal_ratio, 1),
+        "personal_work_formatted": summary.get("formatted", {}).get("personal_work", "0m"),
         "productive_minutes": prod_mins,
         "productive_formatted": summary.get("formatted", {}).get("total_productive", "0m"),
         "total_active_minutes": total_mins,
@@ -356,6 +377,7 @@ Activity Breakdown Today:
 - Client Calls / Consultations: {formatted.get("client_call", "0h")} ({summary.get("client_call_minutes", 0)} mins)
 - Tea / Short Breaks: {formatted.get("break", "0h")} ({summary.get("break_minutes", 0)} mins)
 - Lunch / Long Break: {formatted.get("long_break", "0h")} ({summary.get("long_break_minutes", 0)} mins)
+- Personal Work (Non-Working): {formatted.get("personal_work", "0m")} ({summary.get("personal_work_minutes", 0)} mins)
 - Training / Learning: {formatted.get("training", "0h")} ({summary.get("training_minutes", 0)} mins)
 - Total Productive Work: {formatted.get("total_productive", "0h")}
 - Number of Activity Switches Today: {switches_count}
