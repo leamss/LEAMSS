@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { recordPortalLogout } from '../utils/authLogout';
 import {
   LogOut, User, KeyRound, Bell, Calendar, CheckSquare, Sparkles,
   Building2, Briefcase, Shield, TrendingUp, Megaphone, Users, Receipt,
@@ -330,7 +331,8 @@ export default function PortalWelcome() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await recordPortalLogout('portal_welcome');
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     navigate('/');

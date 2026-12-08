@@ -8,7 +8,7 @@ import {
   Clock, Calendar, User, Shield, CheckCircle2, AlertTriangle,
   RotateCcw, Sparkles, X, Globe, History, Check, ArrowRight,
   TrendingUp, MessageSquare, Users, Coffee, Utensils, Laptop,
-  PhoneCall, BookOpen, Loader2, Award
+  PhoneCall, BookOpen, Loader2, Award, LogIn, LogOut
 } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -24,6 +24,8 @@ const ACTIVITY_ICONS = {
   training: BookOpen,
   personal_work: User,
   other: Clock,
+  login: LogIn,
+  logout: LogOut,
   punched_out: Clock,
 };
 
@@ -37,6 +39,8 @@ const ACTIVITY_COLORS = {
   training: 'bg-cyan-50 text-cyan-800 border-cyan-300',
   personal_work: 'bg-rose-50 text-rose-800 border-rose-300',
   other: 'bg-purple-50 text-purple-800 border-purple-300',
+  login: 'bg-sky-50 text-sky-800 border-sky-300',
+  logout: 'bg-slate-100 text-slate-700 border-slate-300',
   punched_out: 'bg-slate-100 text-slate-500 border-slate-200',
 };
 
@@ -230,10 +234,22 @@ export default function ActivityAuditModal({
                     };
 
                     const totalMins = Object.values(totals).reduce((a, b) => a + b, 0);
+                    const loginCount = auditLogs.filter((l) => l.action === 'login').length;
+                    const logoutCount = auditLogs.filter((l) => l.action === 'logout').length;
 
                     return (
                       <div className="flex items-center gap-2 flex-wrap bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 text-xs">
                         <span className="font-bold text-slate-700">Audit Totals:</span>
+                        {loginCount > 0 && (
+                          <Badge variant="outline" className="bg-sky-50 text-sky-800 border-sky-300 font-mono">
+                            🔑 Logins: {loginCount}
+                          </Badge>
+                        )}
+                        {logoutCount > 0 && (
+                          <Badge variant="outline" className="bg-slate-100 text-slate-700 border-slate-300 font-mono">
+                            🚪 Logouts: {logoutCount}
+                          </Badge>
+                        )}
                         {totals.working > 0 && (
                           <Badge variant="outline" className="bg-emerald-50 text-emerald-800 border-emerald-300 font-mono">
                             💼 Desk: {fmt(totals.working)}
@@ -309,7 +325,17 @@ export default function ActivityAuditModal({
 
                               <td className="py-2.5 px-3 whitespace-nowrap">
                                 <Badge variant="outline" className="text-[10px] uppercase font-semibold">
-                                  {log.action === 'punch_in' ? '🟢 Punch In' : log.action === 'punch_out' ? '🔴 Punch Out' : '🔄 Status Switch'}
+                                  {log.action === 'punch_in'
+                                    ? '🟢 Punch In'
+                                    : log.action === 'punch_out'
+                                    ? '🔴 Punch Out'
+                                    : log.action === 'auto_punch_out'
+                                    ? '⏰ Auto Punch Out'
+                                    : log.action === 'login'
+                                    ? '🔑 Login'
+                                    : log.action === 'logout'
+                                    ? '🚪 Logout'
+                                    : '🔄 Status Switch'}
                                 </Badge>
                               </td>
 

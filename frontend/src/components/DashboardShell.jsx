@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { recordPortalLogout } from '@/utils/authLogout';
 import { Badge } from '@/components/ui/badge';
 import NotificationBell from '@/components/NotificationBell';
 import { LanguageToggle, useLanguage } from '@/components/LanguageProvider';
@@ -292,7 +293,10 @@ const DashboardShell = ({
               </div>
             </div>
             <Button
-              onClick={onLogout}
+              onClick={async () => {
+                await recordPortalLogout('dashboard_shell');
+                if (onLogout) onLogout();
+              }}
               variant="ghost"
               size="sm"
               className="w-full justify-start text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 h-8 text-xs"

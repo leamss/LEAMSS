@@ -17,7 +17,7 @@ import {
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 const ACTION_ICONS = {
-  login: Shield, created: FileText, approved: Briefcase, rejected: Briefcase,
+  login: Shield, logout: Shield, created: FileText, approved: Briefcase, rejected: Briefcase,
   uploaded: Download, review_document_approved: FileText, review_document_rejected: FileText,
   update_step: Clock, assigned_manager: User, initiated_payment: CreditCard,
   replied: MessageSquare, set_status_resolved: MessageSquare, saved_ai_workflow: Settings,
@@ -28,6 +28,7 @@ const ACTION_ICONS = {
 
 const ACTION_COLORS = {
   login: 'bg-blue-100 text-blue-700',
+  logout: 'bg-slate-200 text-slate-800',
   created: 'bg-green-100 text-green-700', approved: 'bg-green-100 text-green-700',
   rejected: 'bg-red-100 text-red-700', uploaded: 'bg-leamss-orange-100 text-leamss-orange-700',
   updated: 'bg-amber-100 text-amber-700', deleted: 'bg-red-100 text-red-700',

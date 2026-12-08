@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from datetime import datetime, timezone, timedelta
-from core.database import users_col, audit_logs_col
+from core.database import users_col, audit_logs_col, attendance_activity_logs_col
 from core.auth import verify_password, get_password_hash, create_access_token, get_current_user, build_token_payload, JWT_SECRET
 
 logger = logging.getLogger("auth")
@@ -334,8 +334,72 @@ async def _log(user_id, action, entity_type, entity_id=None, details=None):
         pass
 
 
+def _extract_client_ip(http_request: Optional[Request]) -> Optional[str]:
+    if not http_request:
+        return None
+    xff = (http_request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    xri = (http_request.headers.get("x-real-ip") or "").strip()
+    if xri:
+        return xri
+    return http_request.client.host if http_request.client else None
+
+
+async def _record_auth_activity_audit(
+    user: dict,
+    action: str,
+    http_request: Optional[Request] = None,
+    notes: Optional[str] = None,
+    device_name: Optional[str] = None,
+    source: str = "portal_auth",
+):
+    """Record login / logout events into attendance_activity_logs so they appear in Activity Audit Log."""
+    try:
+        from core.attendance_logic import now_ist
+        now_local = now_ist()
+        is_login = action == "login"
+        client_ip = _extract_client_ip(http_request)
+        ua = (http_request.headers.get("user-agent") or "")[:300] if http_request else ""
+        default_note = (
+            f"Logged in to LEAMSS Portal{f' ({device_name})' if device_name else ''}"
+            if is_login
+            else "Logged out from LEAMSS Portal"
+        )
+        await attendance_activity_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": str(user.get("id") or user.get("_id", "")),
+            "user_name": user.get("name") or user.get("email"),
+            "employee_id": user.get("employee_id"),
+            "department": user.get("department"),
+            "designation": user.get("designation") or user.get("role"),
+            "date": now_local.strftime("%Y-%m-%d"),
+            "timestamp": now_local.isoformat(),
+            "readable_time": now_local.strftime("%I:%M %p"),
+            "readable_date_time": now_local.strftime("%d %b %Y, %I:%M %p"),
+            "previous_activity": None,
+            "previous_duration_minutes": 0,
+            "new_activity": "login" if is_login else "logout",
+            "new_activity_label": "Portal Login" if is_login else "Portal Logout",
+            "action": "login" if is_login else "logout",
+            "notes": notes or default_note,
+            "ip_address": client_ip,
+            "user_agent": ua,
+            "device_name": device_name,
+            "source": source,
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception as e:
+        logger.warning(f"Failed to record auth activity audit ({action}): {e}")
+
+
+class LogoutRequest(BaseModel):
+    source: Optional[str] = "portal_web"
+    reason: Optional[str] = None
+
+
 @router.post("/login")
-async def login(request: LoginRequest):
+async def login(request: LoginRequest, http_request: Request):
     try:
         import re
         email_clean = (request.email or "").strip().lower()
@@ -440,7 +504,20 @@ async def login(request: LoginRequest):
         token = create_access_token(build_token_payload(user))
         
         try:
-            await _log(user.get("id"), "login", "user", user.get("id"), {"role": user.get("role"), "email": user.get("email")})
+            client_ip = _extract_client_ip(http_request)
+            await _log(
+                user.get("id"),
+                "login",
+                "user",
+                user.get("id"),
+                {"role": user.get("role"), "email": user.get("email"), "ip_address": client_ip, "device_name": request.device_name},
+            )
+            await _record_auth_activity_audit(
+                user,
+                "login",
+                http_request=http_request,
+                device_name=request.device_name,
+            )
         except Exception:
             pass
         
@@ -469,6 +546,42 @@ async def login(request: LoginRequest):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Login error: {str(e)}")
+
+
+@router.post("/logout")
+async def logout(
+    http_request: Request,
+    payload: Optional[LogoutRequest] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record user logout event in both global audit_logs and attendance Activity Audit Log.
+    Never modifies active attendance punch-in state.
+    """
+    client_ip = _extract_client_ip(http_request)
+    src = (payload.source if payload and payload.source else "portal_web")
+    note = (
+        payload.reason
+        if (payload and payload.reason)
+        else "Logged out from LEAMSS Portal"
+    )
+    try:
+        await _log(
+            current_user.get("id"),
+            "logout",
+            "user",
+            current_user.get("id"),
+            {"role": current_user.get("role"), "email": current_user.get("email"), "ip_address": client_ip, "source": src},
+        )
+    except Exception:
+        pass
+    await _record_auth_activity_audit(
+        current_user,
+        "logout",
+        http_request=http_request,
+        notes=note,
+        source=src,
+    )
+    return {"status": "ok", "message": "Logout recorded in audit log"}
 
 
 @router.post("/register")
@@ -798,7 +911,7 @@ async def resend_mfa(req: MfaResendRequest):
 
 
 @router.post("/mfa-verify")
-async def verify_mfa(req: MfaVerifyRequest):
+async def verify_mfa(req: MfaVerifyRequest, http_request: Request):
     """Verifies MFA OTP, registers the device as trusted, marks first login completed, and issues full access JWT."""
     try:
         payload = jwt.decode(req.mfa_token, JWT_SECRET, algorithms=["HS256"])
@@ -899,6 +1012,21 @@ async def verify_mfa(req: MfaVerifyRequest):
         "user_mfa",
         user["id"],
         {"device_id": device_id, "device_name": device_name},
+    )
+    client_ip = _extract_client_ip(http_request)
+    await _log(
+        user["id"],
+        "login",
+        "user",
+        user["id"],
+        {"role": user.get("role"), "email": user.get("email"), "via_mfa": True, "ip_address": client_ip, "device_name": device_name},
+    )
+    await _record_auth_activity_audit(
+        user,
+        "login",
+        http_request=http_request,
+        notes=f"Logged in via MFA verification ({device_name})",
+        device_name=device_name,
     )
     user["first_login_completed"] = True
     user["trusted_devices"] = trusted_devices
