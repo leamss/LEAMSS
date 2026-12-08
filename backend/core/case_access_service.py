@@ -67,7 +67,7 @@ CASE_HEAD_ALLOWED_ACTIONS = {
     "case.mail.view_shared",
 }
 
-COMPLIANCE_ALLOWED_ACTIONS = (CASE_HEAD_ALLOWED_ACTIONS - {"case.mail.create_address", "case.mail.manage"}) | {
+COMPLIANCE_ALLOWED_ACTIONS = CASE_HEAD_ALLOWED_ACTIONS | {
     "document.download",
     "document.verify",
     "document.upload",

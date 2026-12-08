@@ -52,7 +52,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from core.database import db
-from core.auth import get_current_user, JWT_SECRET
+from core.auth import get_current_user, is_compliance_or_legal_user, JWT_SECRET
 from core.case_access_service import (
     CaseAccessService,
     ADMIN_ROLES,
@@ -143,8 +143,13 @@ def _is_admin_or_case_head(user: Dict[str, Any]) -> bool:
     return _is_admin(user) or role in CASE_HEAD_ROLES
 
 
+def _can_manage_case_mailbox(user: Dict[str, Any]) -> bool:
+    """Allow Admin, Case Head, and Compliance/Legal staff to allocate mailboxes and manage webmail logins."""
+    return _is_admin_or_case_head(user) or is_compliance_or_legal_user(user)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. Mailbox Address Management & Google Workspace Group Integration (Admin & Case Head Only)
+# 1. Mailbox Address Management & Google Workspace Group Integration
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/case-workspace/{case_id}/mailbox")
@@ -153,14 +158,11 @@ async def create_case_mailbox(
     payload: CaseMailboxCreate,
     current_user: dict = Depends(get_current_user),
 ):
-    """Allocate a client mailbox address under the Google Workspace Group (@case.leamss.com).
-
-    Strictly restricted to Admin and Case Head only.
-    """
-    if not _is_admin_or_case_head(current_user):
+    """Allocate a client mailbox address and webmail login for a case (Admin, Case Head & Compliance/Legal)."""
+    if not _can_manage_case_mailbox(current_user):
         raise HTTPException(
             status_code=403,
-            detail="Only Admin or Case Head may create Client Case Mailboxes under Google Workspace.",
+            detail="Only Admin, Case Head, or Compliance/Legal staff may create Client Case Mailboxes.",
         )
     await CaseAccessService.verify_case_access(case_id, current_user, "case.mail.create_address")
 
@@ -214,11 +216,11 @@ async def update_case_mailbox(
     payload: CaseMailboxUpdate,
     current_user: dict = Depends(get_current_user),
 ):
-    """Update Client Case Mailbox address, multiple Case Manager forwarding emails, encrypted WorkMail password, or status (Admin & Case Head only)."""
-    if not _is_admin_or_case_head(current_user):
+    """Update Client Case Mailbox address, multiple Case Manager forwarding emails, encrypted WorkMail password, or status."""
+    if not _can_manage_case_mailbox(current_user):
         raise HTTPException(
             status_code=403,
-            detail="Only Admin or Case Head may edit Client Case Mailbox or Case Manager forwarding settings.",
+            detail="Only Admin, Case Head, or Compliance/Legal staff may edit Client Case Mailbox or forwarding settings.",
         )
     await CaseAccessService.verify_case_access(case_id, current_user, "case.mail.manage")
 
@@ -251,11 +253,11 @@ async def reveal_case_mailbox_webmail_credentials(
     request: Request,
     current_user: dict = Depends(get_current_user),
 ):
-    """Audited reveal of a client's standalone Amazon WorkMail Chrome login + password (strictly Admin & Case Head only)."""
-    if not _is_admin_or_case_head(current_user):
+    """Audited reveal of a client's standalone Chrome Webmail login + password."""
+    if not _can_manage_case_mailbox(current_user):
         raise HTTPException(
             status_code=403,
-            detail="Only Admin or Case Head may reveal standalone client webmail login credentials.",
+            detail="Only Admin, Case Head, or Compliance/Legal staff may reveal standalone client webmail login credentials.",
         )
     await CaseAccessService.verify_case_access(case_id, current_user, "case.mail.manage")
     try:
@@ -322,7 +324,7 @@ async def list_case_mailboxes(
         "case_id": case_id,
         "mailboxes": mailboxes,
         "count": len(mailboxes),
-        "can_manage_mailbox": _is_admin_or_case_head(current_user),
+        "can_manage_mailbox": _can_manage_case_mailbox(current_user),
         "can_configure_ses": _is_admin(current_user),
         "assigned_case_manager_email": assigned_cm_email,
         "assigned_case_manager_emails": assigned_cm_emails,
@@ -487,11 +489,11 @@ async def trigger_amazon_ses_s3_sync(
     limit: int = Query(25, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
-    """Sync inbound government emails stored by Amazon SES in S3 into matching cases & forward to Case Managers (Admin & Case Head only)."""
-    if not _is_admin_or_case_head(current_user):
+    """Sync inbound government emails stored by Amazon SES in S3 into matching cases & forward to Case Managers."""
+    if not _can_manage_case_mailbox(current_user):
         raise HTTPException(
             status_code=403,
-            detail="Only Admin or Case Head may trigger Amazon SES S3 sync.",
+            detail="Only Admin, Case Head, or Compliance/Legal staff may trigger Amazon SES S3 sync.",
         )
     try:
         return await CaseMailboxService.sync_from_amazon_ses_s3(
@@ -560,11 +562,11 @@ async def trigger_google_workspace_mailbox_sync(
     limit: int = Query(25, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
-    """Sync inbound government emails (uses Amazon SES S3 if configured, else legacy Workspace IMAP) — Admin & Case Head only."""
-    if not _is_admin_or_case_head(current_user):
+    """Sync inbound government emails (uses Amazon SES S3 if configured, else legacy Workspace IMAP)."""
+    if not _can_manage_case_mailbox(current_user):
         raise HTTPException(
             status_code=403,
-            detail="Only Admin or Case Head may trigger mailbox sync.",
+            detail="Only Admin, Case Head, or Compliance/Legal staff may trigger mailbox sync.",
         )
     try:
         ses_cfg = await CaseMailboxService.get_ses_config()
