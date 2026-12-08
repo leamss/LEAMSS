@@ -167,3 +167,127 @@ def build_content_disposition(filename: str, disposition: str = "inline") -> str
     utf8_encoded = quote(clean, safe="")
     return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{utf8_encoded}'
 
+
+async def lookup_case_document_record(db: Any, doc_id: str) -> Optional[Dict[str, Any]]:
+    """Find a document metadata record across documents, pre_assessment_documents, and sales_assessments."""
+    doc = await db["documents"].find_one(
+        {"$or": [{"id": doc_id}, {"file_id": doc_id}]},
+        {"_id": 0},
+    )
+    if doc:
+        return doc
+
+    pa_doc = await db["pre_assessment_documents"].find_one(
+        {"$or": [{"id": doc_id}, {"file_id": doc_id}]},
+        {"_id": 0},
+    )
+    if pa_doc:
+        fname = pa_doc.get("file_name") or pa_doc.get("filename") or "Pre-Assessment Report.pdf"
+        return {
+            **pa_doc,
+            "id": pa_doc.get("id") or doc_id,
+            "filename": fname,
+            "file_name": fname,
+            "file_path": pa_doc.get("file_path"),
+            "file_id": pa_doc.get("file_id"),
+            "gridfs_file_id": pa_doc.get("gridfs_file_id") or pa_doc.get("file_id"),
+            "content_type": pa_doc.get("content_type")
+            or ("application/pdf" if str(fname).lower().endswith(".pdf") else "application/octet-stream"),
+        }
+
+    sa = await db["sales_assessments"].find_one(
+        {"$or": [{"resume_file_id": doc_id}, {"id": doc_id}]},
+        {"_id": 0},
+    )
+    if sa:
+        fname = sa.get("resume_filename", "Assessment_Report.pdf")
+        return {
+            "id": doc_id,
+            "filename": fname,
+            "file_name": fname,
+            "file_path": sa.get("resume_file_path") or os.path.join("./uploads", f"{doc_id}.pdf"),
+            "file_id": sa.get("resume_file_id"),
+            "gridfs_file_id": sa.get("resume_file_id"),
+            "content_type": "application/pdf" if str(fname).lower().endswith(".pdf") else "application/octet-stream",
+        }
+
+    return None
+
+
+async def save_document_to_gridfs(
+    db: Any,
+    filename: str,
+    file_bytes: bytes,
+    content_type: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Persist uploaded document bytes in MongoDB GridFS so files survive ephemeral container restarts."""
+    if not file_bytes:
+        return None
+    try:
+        from motor.motor_asyncio import AsyncIOMotorGridFSBucket
+
+        bucket = AsyncIOMotorGridFSBucket(db, bucket_name="case_documents")
+        meta = dict(metadata or {})
+        if content_type:
+            meta["content_type"] = content_type
+        fid = await bucket.upload_from_stream(
+            filename or "document",
+            io.BytesIO(file_bytes),
+            metadata=meta,
+        )
+        return str(fid)
+    except Exception as e:
+        logger.warning("Failed to persist document in GridFS: %s", e)
+        return None
+
+
+async def read_document_from_gridfs(
+    db: Any,
+    doc: Optional[Dict[str, Any]],
+    extra_ids: Optional[list] = None,
+) -> Optional[bytes]:
+    """Read stored document bytes from GridFS across known buckets if local disk file is unavailable."""
+    if not doc and not extra_ids:
+        return None
+
+    import re
+    from bson import ObjectId
+    from motor.motor_asyncio import AsyncIOMotorGridFSBucket
+
+    raw_candidates = []
+    if doc:
+        for key in ("gridfs_file_id", "gridfs_id", "file_id", "resume_file_id"):
+            if doc.get(key):
+                raw_candidates.append(str(doc[key]))
+        for url_key in ("file_path", "file_url"):
+            val = str(doc.get(url_key) or "")
+            raw_candidates.extend(re.findall(r"\b[0-9a-fA-F]{24}\b", val))
+    for eid in extra_ids or []:
+        if eid:
+            raw_candidates.append(str(eid))
+
+    object_ids = []
+    seen = set()
+    for cand in raw_candidates:
+        c = cand.strip()
+        if c and c not in seen and ObjectId.is_valid(c):
+            seen.add(c)
+            object_ids.append(ObjectId(c))
+
+    if not object_ids:
+        return None
+
+    for oid in object_ids:
+        for bucket_name in ("case_documents", "fs", "bulk_resumes", "resumes", "pre_assessments"):
+            try:
+                bucket = AsyncIOMotorGridFSBucket(db, bucket_name=bucket_name)
+                stream = await bucket.open_download_stream(oid)
+                data = await stream.read()
+                if data:
+                    return data
+            except Exception:
+                continue
+    return None
+
+

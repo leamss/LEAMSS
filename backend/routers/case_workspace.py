@@ -62,6 +62,8 @@ from core.document_security import (
     build_content_disposition,
     classify_sensitivity,
     generate_ephemeral_preview_token,
+    lookup_case_document_record,
+    read_document_from_gridfs,
     verify_ephemeral_preview_token,
 )
 from services.audit_service import log_action
@@ -1760,7 +1762,7 @@ async def stream_watermarked_preview(token: str, request: Request):
     case_id = payload.get("case_id")
     viewer_email = payload.get("email", "LEAMSS Staff")
 
-    doc = await db[DOCS_COL].find_one({"$or": [{"id": doc_id}, {"file_id": doc_id}]})
+    doc = await lookup_case_document_record(db, doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
@@ -1772,19 +1774,27 @@ async def stream_watermarked_preview(token: str, request: Request):
             file_path = _find_file_on_disk(file_path, file_name_hint, doc_id)
         except Exception:
             file_path = None
-    if not file_path or not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="File missing on disk")
 
-    file_name = str(file_name_hint or os.path.basename(file_path) or "document")
+    file_bytes: Optional[bytes] = None
+    if file_path and os.path.exists(file_path):
+        with open(file_path, "rb") as f:
+            file_bytes = f.read()
+    else:
+        file_bytes = await read_document_from_gridfs(db, doc, extra_ids=[doc_id])
+
+    if not file_bytes:
+        raise HTTPException(
+            status_code=404,
+            detail="Document file missing on server storage. Please re-upload this document.",
+        )
+
+    file_name = str(file_name_hint or (os.path.basename(file_path) if file_path else "") or "document")
     mime = str(
         doc.get("mime_type")
         or doc.get("content_type")
         or ("application/pdf" if file_name.lower().endswith(".pdf") else "application/octet-stream")
     )
     media_type = "application/pdf" if "pdf" in mime.lower() else mime
-
-    with open(file_path, "rb") as f:
-        file_bytes = f.read()
 
     # Log preview audit event
     await log_action(

@@ -1,11 +1,17 @@
 """Documents Router"""
 import logging
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from core.database import db, documents_col, cases_col, notifications_col, audit_logs_col, users_col, case_steps_col, sales_col, pre_assessments_col
 from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
 from core.case_access_service import CaseAccessService
-from core.document_security import classify_sensitivity, build_content_disposition
+from core.document_security import (
+    build_content_disposition,
+    classify_sensitivity,
+    lookup_case_document_record,
+    read_document_from_gridfs,
+    save_document_to_gridfs,
+)
 from core.services import create_notification, notify_role, log_activity
 from core.email_service import send_document_review_email
 from services.audit_service import log_action
@@ -166,12 +172,20 @@ async def upload_document(
 
     for single_file in all_files:
         file_id = str(uuid.uuid4())
-        file_ext = os.path.splitext(single_file.filename)[1]
+        file_ext = os.path.splitext(single_file.filename or "")[1]
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
         file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
         
         content = await single_file.read()
         with open(file_path, "wb") as f:
             f.write(content)
+        gridfs_fid = await save_document_to_gridfs(
+            db,
+            filename=single_file.filename or f"{file_id}{file_ext}",
+            file_bytes=content,
+            content_type=single_file.content_type,
+            metadata={"case_id": case_id, "doc_id": file_id, "document_type": document_type},
+        )
         
         sensitivity = classify_sensitivity(document_type).value
         doc = {
@@ -182,6 +196,7 @@ async def upload_document(
             "document_type": document_type,
             "filename": single_file.filename,
             "file_path": file_path,
+            "gridfs_file_id": gridfs_fid,
             "file_size": len(content),
             "content_type": single_file.content_type,
             "sensitivity_tier": sensitivity,
@@ -412,142 +427,95 @@ def _find_file_on_disk(file_path: Optional[str], filename: Optional[str] = "", f
     return None
 
 
-@router.get("/download/{file_id}")
-async def download_document(file_id: str, current_user: dict = Depends(get_current_user)):
-    doc = await documents_col.find_one({"$or": [{"id": file_id}, {"file_id": file_id}]}, {"_id": 0})
-    if not doc:
-        pa_doc = await db["pre_assessment_documents"].find_one({"$or": [{"id": file_id}, {"file_id": file_id}]}, {"_id": 0})
-        if pa_doc:
-            doc = {
-                "id": pa_doc["id"],
-                "filename": pa_doc.get("file_name", "Pre-Assessment Report.pdf"),
-                "file_path": pa_doc.get("file_path"),
-                "content_type": "application/pdf" if (pa_doc.get("file_name", "").lower().endswith(".pdf")) else "application/octet-stream"
-            }
-    if not doc:
-        # Check sales assessments or leads resume/report
-        sa = await db["sales_assessments"].find_one({"$or": [{"resume_file_id": file_id}, {"id": file_id}]}, {"_id": 0})
-        if sa:
-            doc = {
-                "id": file_id,
-                "filename": sa.get("resume_filename", "Assessment_Report.pdf"),
-                "file_path": sa.get("resume_file_path") or os.path.join(UPLOAD_DIR, f"{file_id}.pdf"),
-                "content_type": "application/pdf"
-            }
-
+async def _serve_case_document_file(
+    file_id: str,
+    current_user: dict,
+    *,
+    required_perm: str,
+    audit_action: str,
+    disposition: str,
+):
+    """Look up document, verify access & payment gate, and serve bytes from disk or GridFS."""
+    doc = await lookup_case_document_record(db, file_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
     if doc.get("case_id"):
-        await CaseAccessService.verify_document_access(doc, current_user, "document.download")
+        await CaseAccessService.verify_document_access(doc, current_user, required_perm)
 
-    # ENFORCEMENT: Check if document is locked due to pending payment
-    is_locked, pending_amt, sale_id = await _is_doc_payment_locked_for_user(doc, current_user)
+    is_locked, pending_amt, _ = await _is_doc_payment_locked_for_user(doc, current_user)
     if is_locked:
+        verb = "download" if disposition == "attachment" else "view"
         raise HTTPException(
             status_code=402,
-            detail=f"This document is locked until full payment is completed (₹{pending_amt:,.0f} pending). Please complete payment to download."
+            detail=f"This document is locked until full payment is completed (₹{pending_amt:,.0f} pending). Please complete payment to {verb}.",
         )
 
-    disk_path = _find_file_on_disk(doc.get("file_path"), doc.get("filename"), file_id)
+    filename_hint = doc.get("filename") or doc.get("file_name")
+    disk_path = _find_file_on_disk(doc.get("file_path"), filename_hint, file_id)
+    gridfs_bytes: Optional[bytes] = None
     if not disk_path or not os.path.exists(disk_path):
-        # Create a fallback placeholder file if not on disk so user doesn't hit a dead 404
-        os.makedirs(UPLOAD_DIR, exist_ok=True)
-        fallback_path = os.path.join(UPLOAD_DIR, f"{file_id}.pdf")
-        if not os.path.exists(fallback_path):
-            with open(fallback_path, "wb") as f:
-                f.write(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<<>>>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000108 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n185\n%%EOF\n")
-        disk_path = fallback_path
+        gridfs_bytes = await read_document_from_gridfs(db, doc, extra_ids=[file_id])
+        if not gridfs_bytes:
+            raise HTTPException(
+                status_code=404,
+                detail="Document file missing on server storage. Please re-upload this document.",
+            )
 
     await log_action(
         db,
-        action="document.downloaded",
+        action=audit_action,
         user_id=current_user.get("id"),
         user_name=current_user.get("email"),
-        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": doc.get("filename")},
-        severity="info",
-    )
-    
-    filename = doc.get("filename") or os.path.basename(disk_path)
-    return FileResponse(
-        disk_path,
-        filename=filename,
-        media_type=doc.get("content_type", "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream")
-    )
-
-@router.get("/view/{file_id}")
-async def view_document(
-    file_id: str,
-    current_user: dict = Depends(get_current_user)
-):
-    doc = await documents_col.find_one(
-        {"$or": [{"id": file_id}, {"file_id": file_id}]},
-        {"_id": 0}
-    )
-    if not doc:
-        pa_doc = await db["pre_assessment_documents"].find_one({"$or": [{"id": file_id}, {"file_id": file_id}]}, {"_id": 0})
-        if pa_doc:
-            doc = {
-                "id": pa_doc["id"],
-                "filename": pa_doc.get("file_name", "Pre-Assessment Report.pdf"),
-                "file_path": pa_doc.get("file_path"),
-                "content_type": "application/pdf" if (pa_doc.get("file_name", "").lower().endswith(".pdf")) else "application/octet-stream"
-            }
-    if not doc:
-        sa = await db["sales_assessments"].find_one({"$or": [{"resume_file_id": file_id}, {"id": file_id}]}, {"_id": 0})
-        if sa:
-            doc = {
-                "id": file_id,
-                "filename": sa.get("resume_filename", "Assessment_Report.pdf"),
-                "file_path": sa.get("resume_file_path") or os.path.join(UPLOAD_DIR, f"{file_id}.pdf"),
-                "content_type": "application/pdf"
-            }
-
-    if not doc:
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found"
-        )
-
-    if doc.get("case_id"):
-        await CaseAccessService.verify_document_access(doc, current_user, "document.preview")
-
-    # ENFORCEMENT: Check if document is locked due to pending payment
-    is_locked, pending_amt, sale_id = await _is_doc_payment_locked_for_user(doc, current_user)
-    if is_locked:
-        raise HTTPException(
-            status_code=402,
-            detail=f"This document is locked until full payment is completed (₹{pending_amt:,.0f} pending). Please complete payment to view."
-        )
-
-    disk_path = _find_file_on_disk(doc.get("file_path"), doc.get("filename"), file_id)
-    if not disk_path or not os.path.exists(disk_path):
-        os.makedirs(UPLOAD_DIR, exist_ok=True)
-        fallback_path = os.path.join(UPLOAD_DIR, f"{file_id}.pdf")
-        if not os.path.exists(fallback_path):
-            with open(fallback_path, "wb") as f:
-                f.write(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<<>>>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000108 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n185\n%%EOF\n")
-        disk_path = fallback_path
-
-    await log_action(
-        db,
-        action="document.viewed",
-        user_id=current_user.get("id"),
-        user_name=current_user.get("email"),
-        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": doc.get("filename")},
+        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": filename_hint},
         severity="info",
     )
 
-    filename = doc.get("filename") or os.path.basename(disk_path)
-    media_type = doc.get("content_type", "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream")
+    filename = str(filename_hint or (os.path.basename(disk_path) if disk_path else "") or "document")
+    media_type = str(
+        doc.get("content_type")
+        or doc.get("mime_type")
+        or ("application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream")
+    )
+
+    if gridfs_bytes is not None:
+        return Response(
+            content=gridfs_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": build_content_disposition(filename, disposition)},
+        )
 
     return FileResponse(
         disk_path,
         media_type=media_type,
-        headers={
-            "Content-Disposition": build_content_disposition(filename, "inline")
-        }
+        headers={"Content-Disposition": build_content_disposition(filename, disposition)},
     )
+
+
+@router.get("/download/{file_id}")
+async def download_document(file_id: str, current_user: dict = Depends(get_current_user)):
+    return await _serve_case_document_file(
+        file_id,
+        current_user,
+        required_perm="document.download",
+        audit_action="document.downloaded",
+        disposition="attachment",
+    )
+
+
+@router.get("/view/{file_id}")
+async def view_document(
+    file_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    return await _serve_case_document_file(
+        file_id,
+        current_user,
+        required_perm="document.preview",
+        audit_action="document.viewed",
+        disposition="inline",
+    )
+
 @router.post("/review")
 async def review_document(request: DocumentReview, current_user: dict = Depends(get_current_user)):
     doc = await documents_col.find_one({"id": request.document_id}, {"_id": 0})
@@ -607,16 +575,25 @@ async def upload_additional_document(
     current_user: dict = Depends(get_current_user)
 ):
     file_id = str(uuid.uuid4())
-    file_ext = os.path.splitext(file.filename)[1]
+    file_ext = os.path.splitext(file.filename or "")[1]
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
     file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
     
     content = await file.read()
     with open(file_path, "wb") as f:
         f.write(content)
+    gridfs_fid = await save_document_to_gridfs(
+        db,
+        filename=file.filename or f"{file_id}{file_ext}",
+        file_bytes=content,
+        content_type=file.content_type,
+        metadata={"case_id": case_id, "doc_id": file_id, "document_type": document_type},
+    )
     
     doc = {
         "id": file_id, "case_id": case_id, "document_type": document_type,
         "filename": file.filename, "file_path": file_path,
+        "gridfs_file_id": gridfs_fid,
         "file_size": len(content), "content_type": file.content_type,
         "status": "pending", "uploaded_by": current_user["id"],
         "additional_request_id": request_id,
@@ -664,10 +641,11 @@ async def bulk_upload_documents(
     except Exception:
         expiry_list = []
 
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
     for i, file in enumerate(files):
         try:
             file_id = str(uuid.uuid4())
-            file_ext = os.path.splitext(file.filename)[1]
+            file_ext = os.path.splitext(file.filename or "")[1]
             file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
 
             content = await file.read()
@@ -693,10 +671,19 @@ async def bulk_upload_documents(
                             errors.append({"file": file.filename, "error": f"Step '{step_name}' is locked until previous steps are completed"})
                             continue
 
+            gridfs_fid = await save_document_to_gridfs(
+                db,
+                filename=file.filename or f"{file_id}{file_ext}",
+                file_bytes=content,
+                content_type=file.content_type,
+                metadata={"case_id": case_id, "doc_id": file_id, "document_type": doc_type},
+            )
+
             doc = {
                 "id": file_id, "case_id": case_id, "document_type": doc_type,
                 "step_name": step_name,
                 "filename": file.filename, "file_path": file_path,
+                "gridfs_file_id": gridfs_fid,
                 "file_size": len(content), "content_type": file.content_type,
                 "status": "pending", "uploaded_by": current_user["id"],
                 "uploader_name": current_user.get("name", ""),
