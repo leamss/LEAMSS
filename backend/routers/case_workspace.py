@@ -398,6 +398,28 @@ async def create_case_application(
         else None
     )
 
+    normalized_entries: List[Dict[str, Any]] = []
+    if payload.subclass_entries:
+        for entry in payload.subclass_entries:
+            code = (entry.subclass_or_stream or "").strip()
+            if code:
+                normalized_entries.append({
+                    "subclass_or_stream": code,
+                    "points_claimed": entry.points_claimed,
+                })
+
+    subclass_summary = payload.subclass_or_stream
+    points_summary = payload.points_claimed
+    if normalized_entries:
+        subclass_summary = " / ".join(e["subclass_or_stream"] for e in normalized_entries)
+        if points_summary is None:
+            points_summary = normalized_entries[0]["points_claimed"]
+    elif (subclass_summary or "").strip():
+        normalized_entries = [{
+            "subclass_or_stream": subclass_summary.strip(),
+            "points_claimed": points_summary,
+        }]
+
     doc = {
         "id": app_id,
         "case_id": case_id,
@@ -407,7 +429,8 @@ async def create_case_application(
         "application_subtype": payload.application_subtype,
         "country": payload.country,
         "authority_or_state": payload.authority_or_state,
-        "subclass_or_stream": payload.subclass_or_stream,
+        "subclass_or_stream": subclass_summary,
+        "subclass_entries": normalized_entries,
         "applicant_type": payload.applicant_type,
         "applicant_name": payload.applicant_name or case.get("client_name"),
         "reference_identifier": payload.reference_identifier,
@@ -421,7 +444,7 @@ async def create_case_application(
         "status": payload.status.value,
         "status_source": payload.status_source,
         "submission_date": payload.submission_date,
-        "points_claimed": payload.points_claimed,
+        "points_claimed": points_summary,
         "responsible_staff_id": payload.responsible_staff_id or current_user.get("id"),
         "next_action": payload.next_action,
         "deadline": payload.deadline,
@@ -444,7 +467,8 @@ async def create_case_application(
             "custom_type": custom_app_type,
             "subtype": payload.application_subtype,
             "authority": payload.authority_or_state,
-            "subclass": payload.subclass_or_stream,
+            "subclass": subclass_summary,
+            "subclass_entries": normalized_entries,
             "parent_eoi_id": payload.parent_eoi_id,
         },
     )
@@ -473,6 +497,20 @@ async def update_case_application(
 
     if "custom_application_type" in updates:
         updates["custom_application_type"] = str(updates["custom_application_type"]).strip() or None
+    if "subclass_entries" in updates:
+        cleaned = [
+            {
+                "subclass_or_stream": str(e.get("subclass_or_stream") or "").strip(),
+                "points_claimed": e.get("points_claimed"),
+            }
+            for e in (updates.get("subclass_entries") or [])
+            if str(e.get("subclass_or_stream") or "").strip()
+        ]
+        updates["subclass_entries"] = cleaned
+        if cleaned:
+            updates["subclass_or_stream"] = " / ".join(e["subclass_or_stream"] for e in cleaned)
+            if "points_claimed" not in updates:
+                updates["points_claimed"] = cleaned[0]["points_claimed"]
     if "status" in updates and isinstance(updates["status"], ApplicationStatus):
         updates["status"] = updates["status"].value
     updates["updated_at"] = datetime.now(timezone.utc)

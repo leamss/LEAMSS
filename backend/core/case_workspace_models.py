@@ -72,6 +72,11 @@ class AccessGrantRole(str, enum.Enum):
 # 2. Pydantic Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+class SubclassEntry(BaseModel):
+    subclass_or_stream: str = Field(..., min_length=1, max_length=80)
+    points_claimed: Optional[int] = Field(None, ge=0)
+
+
 class CaseApplicationCreate(BaseModel):
     case_id: Optional[str] = None
     client_id: Optional[str] = None
@@ -81,6 +86,7 @@ class CaseApplicationCreate(BaseModel):
     country: str = "AU"
     authority_or_state: str = Field(..., description="e.g. ACS, VETASSESS, NSW, VIC, DHA, IRCC")
     subclass_or_stream: Optional[str] = Field(None, description="e.g. 189, 190, 491, 186, Express Entry")
+    subclass_entries: Optional[List[SubclassEntry]] = Field(None, description="Multiple subclass + points pairs on one application")
     applicant_type: Literal["primary", "dependant", "spouse"] = "primary"
     applicant_name: Optional[str] = None
     reference_identifier: Optional[str] = Field(None, description="Sensitive identifier (e.g. TRN, EOI ID)")
@@ -106,6 +112,7 @@ class CaseApplicationUpdate(BaseModel):
     application_subtype: Optional[Literal["legacy_eoi", "eoi"]] = None
     authority_or_state: Optional[str] = None
     subclass_or_stream: Optional[str] = None
+    subclass_entries: Optional[List[SubclassEntry]] = None
     applicant_type: Optional[Literal["primary", "dependant", "spouse"]] = None
     applicant_name: Optional[str] = None
     reference_identifier: Optional[str] = None
