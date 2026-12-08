@@ -17,7 +17,7 @@ Triggered from:
 """
 import uuid
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 
 from core.database import (
     db, pre_assessments_col, users_col, notifications_col, cases_col, sales_col,
@@ -230,6 +230,119 @@ def _compute_summary(allocations: List[Dict[str, Any]], total_revenue: float, am
     }
 
 
+def _extract_spec_rate(spec: Dict[str, Any]) -> Tuple[str, float]:
+    """Return normalized (payment_type, numeric_rate_or_amount) for a cost allocation spec."""
+    ptype = spec.get("payment_type", "flat")
+    if ptype == "percentage":
+        raw_rate = spec.get("rate") if (spec.get("rate") is not None and str(spec.get("rate")) != "") else spec.get("amount", 0)
+    else:
+        raw_rate = spec.get("amount") if (spec.get("amount") is not None and str(spec.get("amount")) != "") else spec.get("rate", 0)
+    try:
+        return ptype, float(raw_rate or 0)
+    except (ValueError, TypeError):
+        return ptype, 0.0
+
+
+async def resolve_pa_revenue_and_paid(
+    pa: Dict[str, Any],
+    structure: Optional[Dict[str, Any]] = None,
+    revenue_override: Optional[float] = None,
+) -> Tuple[float, float]:
+    """Resolve authoritative (total_revenue, paid_amount) for a PA across PA, package snapshot, sales, and structure."""
+    pkg = pa.get("selected_package_snapshot") or {}
+    revenue_candidate = (
+        pa.get("proposal_total_fee")
+        or pa.get("proposal_fee")
+        or pa.get("final_amount")
+        or pa.get("final_fee")
+        or pa.get("total_amount")
+        or pa.get("proposal_base_fee")
+        or pa.get("proposal_discounted_total")
+        or pa.get("proposal_net_agreement_value")
+        or pa.get("net_agreement_value")
+        or pkg.get("discounted_price")
+        or pkg.get("price")
+    )
+    sale = None
+    if pa.get("id"):
+        sale = await sales_col.find_one(
+            {"$or": [{"pre_assessment_id": pa["id"]}, {"id": pa.get("sale_id")}]},
+            {"_id": 0, "total_amount": 1, "fee_amount": 1, "amount_received": 1, "paid_amount": 1, "net_agreement_value": 1},
+        )
+    if not revenue_candidate and sale:
+        revenue_candidate = (
+            sale.get("total_amount")
+            or sale.get("fee_amount")
+            or sale.get("paid_amount")
+            or sale.get("amount_received")
+            or sale.get("net_agreement_value")
+        )
+    if not revenue_candidate and structure:
+        revenue_candidate = structure.get("service_price") or structure.get("base_fee") or 0
+
+    total_revenue = float(revenue_override if revenue_override is not None else (revenue_candidate or 0))
+
+    paid_amount = float(pa.get("proposal_amount_paid") or pa.get("amount_received") or 0)
+    if paid_amount <= 0 and sale:
+        paid_amount = float(sale.get("amount_received") or sale.get("paid_amount") or 0)
+    if paid_amount <= 0:
+        parts = pa.get("proposal_payment_parts") or []
+        parts_paid = sum(float(p.get("amount") or 0) for p in parts if p.get("status") == "paid")
+        if parts_paid > 0:
+            paid_amount = round(parts_paid, 2)
+    if paid_amount <= 0 and (
+        pa.get("stage") in ("proposal_paid", "awaiting_final_approval", "case_created")
+        or pa.get("proposal_status") == "paid"
+    ):
+        paid_amount = total_revenue
+
+    return round(total_revenue, 2), round(paid_amount, 2)
+
+
+async def allocations_need_rebuild(doc: Optional[Dict[str, Any]], pa: Dict[str, Any]) -> bool:
+    """Detect whether a cached pa_cost_allocations doc is stale vs current PA payments or product cost structure."""
+    if not doc:
+        return True
+    structure = await find_matching_structure(pa)
+    if not structure:
+        return False
+
+    total_revenue, paid_amount = await resolve_pa_revenue_and_paid(pa, structure)
+    if abs(total_revenue - round(float(doc.get("total_revenue") or 0), 2)) > 0.01:
+        return True
+    if abs(paid_amount - round(float(doc.get("amount_received") or 0), 2)) > 0.01:
+        return True
+
+    stored_by_cat = {
+        str(a.get("vendor_category") or "").strip().lower(): a
+        for a in (doc.get("allocations") or [])
+    }
+    for spec in structure.get("cost_allocations") or []:
+        if not spec.get("is_active", True):
+            continue
+        cat = str(spec.get("vendor_category") or "").strip().lower()
+        ptype, raw_rate = _extract_spec_rate(spec)
+        stored = stored_by_cat.get(cat)
+        if not stored:
+            return True
+        if stored.get("status") != "paid":
+            if stored.get("payment_type") != ptype:
+                return True
+            if raw_rate > 0 and abs(raw_rate - float(stored.get("base_amount") or 0)) > 0.01:
+                return True
+
+    if paid_amount > 0:
+        for a in doc.get("allocations") or []:
+            if (
+                a.get("payment_type") == "percentage"
+                and float(a.get("rate") or a.get("base_amount") or 0) > 0
+                and float(a.get("total_amount") or 0) <= 0
+            ):
+                return True
+
+    return False
+
+
 # ──────────────────────────────────────────────────────────────
 # Build / Upsert allocations doc
 # ──────────────────────────────────────────────────────────────
@@ -241,41 +354,7 @@ async def build_allocations_for_pa(pa: Dict[str, Any], revenue: Optional[float] 
     if not structure:
         return None
 
-    # Overall payment candidate (proposal_total_fee, proposal_fee, final_amount, etc.)
-    revenue_candidate = (
-        pa.get("proposal_total_fee") or 
-        pa.get("proposal_fee") or 
-        pa.get("final_amount") or 
-        pa.get("final_fee") or 
-        pa.get("total_amount") or
-        pa.get("proposal_base_fee") or
-        pa.get("proposal_discounted_total") or
-        pa.get("proposal_net_agreement_value") or 
-        pa.get("net_agreement_value")
-    )
-    if not revenue_candidate and pa.get("id"):
-        sale = await sales_col.find_one(
-            {"$or": [{"pre_assessment_id": pa["id"]}, {"id": pa.get("sale_id")}]},
-            {"_id": 0, "total_amount": 1, "fee_amount": 1, "amount_received": 1, "paid_amount": 1, "net_agreement_value": 1}
-        )
-        if sale:
-            revenue_candidate = sale.get("total_amount") or sale.get("fee_amount") or sale.get("paid_amount") or sale.get("amount_received") or sale.get("net_agreement_value")
-    if not revenue_candidate and structure:
-        revenue_candidate = structure.get("service_price") or structure.get("base_fee") or 0
-
-    total_revenue = float(revenue if revenue is not None else (revenue_candidate or 0))
-
-    # Actual client payment received for this proposal
-    paid_amount = float(pa.get("proposal_amount_paid") or pa.get("amount_received") or 0)
-    if paid_amount <= 0 and pa.get("id"):
-        sale_for_paid = await sales_col.find_one(
-            {"$or": [{"pre_assessment_id": pa["id"]}, {"id": pa.get("sale_id")}]},
-            {"_id": 0, "amount_received": 1, "paid_amount": 1}
-        )
-        if sale_for_paid:
-            paid_amount = float(sale_for_paid.get("amount_received") or sale_for_paid.get("paid_amount") or 0)
-    if paid_amount <= 0 and pa.get("stage") in ("proposal_paid", "case_created"):
-        paid_amount = total_revenue
+    total_revenue, paid_amount = await resolve_pa_revenue_and_paid(pa, structure, revenue_override=revenue)
 
     payment_ratio = min(1.0, round(paid_amount / total_revenue, 4)) if total_revenue > 0 else 1.0
 
@@ -294,16 +373,7 @@ async def build_allocations_for_pa(pa: Dict[str, Any], revenue: Optional[float] 
             continue
         
         cat = str(spec.get("vendor_category") or "").strip().lower()
-        ptype = spec.get("payment_type", "flat")
-        if ptype == "percentage":
-            raw_rate = spec.get("rate") if (spec.get("rate") is not None and str(spec.get("rate")) != "") else spec.get("amount", 0)
-        else:
-            raw_rate = spec.get("amount") if (spec.get("amount") is not None and str(spec.get("amount")) != "") else spec.get("rate", 0)
-        
-        try:
-            raw_rate = float(raw_rate or 0)
-        except (ValueError, TypeError):
-            raw_rate = 0.0
+        ptype, raw_rate = _extract_spec_rate(spec)
 
         # Automatic calculation for sales/partner commission if rate not explicitly > 0
         if cat in ("sales_commission", "sales", "partner", "partner_commission", "internal_partner", "external_partner"):
@@ -540,6 +610,16 @@ async def build_allocations_for_pa(pa: Dict[str, Any], revenue: Optional[float] 
 async def get_allocations_for_pa(pa_id: str) -> Optional[Dict[str, Any]]:
     doc = await allocations_col.find_one({"pa_id": pa_id}, {"_id": 0})
     return doc
+
+
+async def refresh_allocations_for_pa_id(pa_id: str) -> Optional[Dict[str, Any]]:
+    """Reload PA by id and rebuild cost allocations safely after payment updates."""
+    if not pa_id:
+        return None
+    fresh_pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
+    if not fresh_pa:
+        return None
+    return await build_allocations_for_pa(fresh_pa)
 
 
 # ──────────────────────────────────────────────────────────────

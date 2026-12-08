@@ -527,6 +527,11 @@ async def confirm_sale_installment(sale_id: str, current_user: dict = Depends(ge
                 "proposal_payment_ref": payment_ref
             })
         await pre_assessments_col.update_one({"id": pa["id"]}, {"$set": pa_update})
+        try:
+            from core.allocations_logic import refresh_allocations_for_pa_id
+            await refresh_allocations_for_pa_id(pa["id"])
+        except Exception as e:
+            logger.warning("Allocation refresh failed after payment confirm for PA %s: %s", pa["id"], e)
 
     # Notify client
     if sale.get("client_id") or (pa and pa.get("client_user_id")):
@@ -852,6 +857,11 @@ async def _process_successful_payment(sale_id: str, amount: float, session_id: s
                 "proposal_paid_at": now
             })
         await pre_assessments_col.update_one({"id": pa["id"]}, {"$set": pa_update})
+        try:
+            from core.allocations_logic import refresh_allocations_for_pa_id
+            await refresh_allocations_for_pa_id(pa["id"])
+        except Exception as e:
+            logger.warning("Allocation refresh failed after gateway verify for PA %s: %s", pa["id"], e)
 
     # Auto-unlock Step 4 for the linked case if Step 3 is completed
     case_query = {}

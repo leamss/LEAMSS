@@ -2993,7 +2993,7 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
     docs, activity, invoices = await asyncio.gather(docs_task, activity_task, invoices_task)
 
     # ISO-serialize dates
-    def _iso(obj, fields=("created_at", "updated_at", "submitted_at", "admin_reviewed_at", "sent_at")):
+    def _iso(obj, fields=("created_at", "updated_at", "submitted_at", "admin_reviewed_at", "sent_at", "fee_paid_at", "proposal_paid_at")):
         for f in fields:
             if f in obj and hasattr(obj.get(f), "isoformat"):
                 obj[f] = obj[f].isoformat()
@@ -3007,14 +3007,18 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
     # ============= Payment history events =============
     events = []
     if pa.get("fee_payment_status") == "paid":
-        step1_amount = float(pa.get("fee_amount_paid") or pa.get("pre_assessment_fee") or 5100)
+        fee_val = pa.get("fee_amount_paid") if pa.get("fee_amount_paid") is not None else pa.get("pre_assessment_fee")
+        if fee_val is None:
+            fee_val = 5100
+        step1_amount = float(fee_val)
         step1_label = "Pre-Assessment Fee Paid"
         step1_meta = {"reference": pa.get("pa_number")}
         if pa.get("fee_gst_included"):
+            base_val = pa.get("fee_base_amount") if pa.get("fee_base_amount") is not None else fee_val
             step1_label = "Pre-Assessment Fee Paid (incl. 18% GST)"
-            step1_meta["base_amount"] = float(pa.get("fee_base_amount") or 5100)
+            step1_meta["base_amount"] = float(base_val)
             step1_meta["gst_amount"] = float(pa.get("fee_gst_amount") or 0)
-        events.append({"ts": pa.get("updated_at"), "kind": "pre_assessment_fee",
+        events.append({"ts": pa.get("fee_paid_at") or pa.get("updated_at"), "kind": "pre_assessment_fee",
                         "label": step1_label, "amount": step1_amount,
                         "direction": "in", "meta": step1_meta})
     if pa.get("proposal_status") in ("sent", "pending_installment_approval"):
@@ -3022,12 +3026,14 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
                         "label": "Proposal Sent to Client", "amount": float(pa.get("proposal_fee") or 0),
                         "direction": "pending", "meta": {"promo_code": pa.get("proposal_promo_code")}})
 
-    #  NEW — Installment / part payments (client paid 1 or more parts but not full amount yet)
+    # Installment / single full-payment parts — avoid emitting a duplicate main_fee_paid event
     parts = pa.get("proposal_payment_parts") or []
+    has_paid_parts = False
     for p in parts:
-        if p.get("status") == "paid" and p.get("paid_at"):
+        if p.get("status") == "paid":
+            has_paid_parts = True
             events.append({
-                "ts": p.get("paid_at"),
+                "ts": p.get("paid_at") or pa.get("proposal_paid_at") or pa.get("updated_at"),
                 "kind": "installment_paid",
                 "label": f"{p.get('label', 'Installment')} Paid",
                 "amount": float(p.get("amount") or 0),
@@ -3035,16 +3041,20 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
                 "meta": {"reference": p.get("payment_ref"), "part_index": p.get("index")},
             })
 
-    if pa.get("stage") in ("proposal_paid", "awaiting_final_approval", "case_created"):
-        events.append({"ts": pa.get("updated_at"), "kind": "main_fee_paid",
-                    "label": "Main Service Fee Paid", "amount": float(pa.get("proposal_fee") or 0),
+    if not has_paid_parts and pa.get("stage") in ("proposal_paid", "awaiting_final_approval", "case_created"):
+        main_fee_amt = float(pa.get("proposal_amount_paid") or pa.get("proposal_fee") or 0)
+        events.append({"ts": pa.get("proposal_paid_at") or pa.get("updated_at"), "kind": "main_fee_paid",
+                    "label": "Main Service Fee Paid", "amount": main_fee_amt,
                     "direction": "in", "meta": {}})
     for i in invoices:
         events.append({"ts": i.get("sent_at"), "kind": "invoice",
                     "label": f"Invoice {i.get('reference_id')} sent",
                     "amount": float(i.get("amount_received_total") or 0),
                     "direction": "info", "meta": {"reference": i.get("reference_id")}})
-    events.sort(key=lambda e: (e.get("ts") or ""), reverse=True)
+    for e in events:
+        if hasattr(e.get("ts"), "isoformat"):
+            e["ts"] = e["ts"].isoformat()
+    events.sort(key=lambda e: str(e.get("ts") or ""), reverse=True)
 
     # FIX — totals should reflect actual amount_paid/pending on the proposal
     # (not just static proposal_fee), so partial installments show correctly.

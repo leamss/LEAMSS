@@ -47,7 +47,7 @@ export default function PaFinancialSummary({ pa, onDownload, onSendInvoice, onGe
       }
     })();
     return () => { isMounted = false; };
-  }, [pa?.id]);
+  }, [pa?.id, pa?.stage, pa?.proposal_fee, pa?.proposal_amount_paid]);
 
   if (!['proposal_sent', 'proposal_paid', 'awaiting_final_approval', 'case_created', 'in_progress', 'approved', 'documents_submitted'].includes(pa.stage)) return null;
 

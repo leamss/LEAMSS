@@ -1743,6 +1743,12 @@ async def partner_confirm_proposal_installment(pa_id: str, current_user: dict = 
         })
     await pre_assessments_col.update_one({"id": pa_id}, {"$set": update})
 
+    try:
+        from core.allocations_logic import refresh_allocations_for_pa_id
+        await refresh_allocations_for_pa_id(pa_id)
+    except Exception as e:
+        logger.warning("Allocation refresh failed after installment confirm for PA %s: %s", pa_id, e)
+
     # Sync sales_col (same as domestic mock-pay logic)
     if pa.get("sale_id"):
         sale = await db["sales"].find_one({"id": pa["sale_id"]}, {"_id": 0})
@@ -1903,6 +1909,12 @@ async def client_mock_pay_proposal(pa_id: str, current_user: dict = Depends(get_
                 },
                 "$push": {"payment_history": payment_entry},
             })
+
+    try:
+        from core.allocations_logic import refresh_allocations_for_pa_id
+        await refresh_allocations_for_pa_id(real_pa_id)
+    except Exception as e:
+        logger.warning("Allocation refresh failed after mock-pay-proposal for PA %s: %s", real_pa_id, e)
 
     if all_paid:
         # Phase 7.3.5 — Auto-upgrade attached report snapshots from teaser → full

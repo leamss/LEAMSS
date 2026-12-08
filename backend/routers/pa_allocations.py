@@ -9,6 +9,7 @@ from core.database import pre_assessments_col, users_col
 from core.allocations_logic import (
     build_allocations_for_pa,
     get_allocations_for_pa,
+    allocations_need_rebuild,
     assign_vendor,
     set_allocation_status,
     apply_visa_approved_bonuses,
@@ -72,9 +73,10 @@ async def get_allocations(pa_id: str, current_user: dict = Depends(get_current_u
     if not _can_view_allocations(current_user, pa):
         raise HTTPException(status_code=403, detail="Not authorized")
     doc = await get_allocations_for_pa(pa_id)
-    if not doc:
-        # Auto-build if structure exists
-        doc = await build_allocations_for_pa(pa)
+    if await allocations_need_rebuild(doc, pa):
+        rebuilt = await build_allocations_for_pa(pa)
+        if rebuilt:
+            doc = rebuilt
     if not doc:
         return {"pa_id": pa_id, "has_allocations": False, "message": "No cost structure matched or allocations not generated yet"}
     return {"pa_id": pa_id, "has_allocations": True, "allocations": _clean(doc)}
