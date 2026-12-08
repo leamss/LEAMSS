@@ -149,6 +149,39 @@ def resolve_effective_ui_modules(user: Optional[dict]) -> list:
     return modules
 
 
+def is_admin_case_viewer(user: Optional[dict]) -> bool:
+    """Return True only for top-level Admin roles with system-wide case visibility."""
+    if not user or not isinstance(user, dict):
+        return False
+    role = str(user.get("role") or "").strip().lower()
+    rbac_role = str(user.get("rbac_role") or role).strip().lower()
+    admin_roles = {"admin", "admin_owner", "super_admin", "director"}
+    return role in admin_roles or rbac_role in admin_roles
+
+
+def is_assignable_case_manager(user: Optional[dict]) -> bool:
+    """Return True when an active internal staff user can be assigned to manage cases."""
+    if not user or not isinstance(user, dict):
+        return False
+    status = str(user.get("status") or "active").strip().lower()
+    if status in ("inactive", "disabled", "suspended", "deleted", "terminated"):
+        return False
+    if is_admin_case_viewer(user):
+        return False
+    user_type = str(user.get("user_type") or "").strip().lower()
+    role = str(user.get("role") or "").strip().lower()
+    rbac_role = str(user.get("rbac_role") or role).strip().lower()
+    if user_type in ("client", "external") or role in ("client", "partner") or rbac_role in ("client", "partner"):
+        return False
+    cm_roles = {"case_manager", "case_manager_lead", "sr_case_manager", "senior_case_manager"}
+    if role in cm_roles or rbac_role in cm_roles:
+        return True
+    if is_compliance_or_legal_user(user):
+        return True
+    modules = [str(m).strip().lower() for m in (user.get("ui_modules") or []) if m]
+    return "case_manager_portal" in modules
+
+
 def has_case_manager_portal_access(user: Optional[dict]) -> bool:
     """Return True for Admin, Case Manager/Head roles, or Compliance & Legal staff."""
     if not user or not isinstance(user, dict):

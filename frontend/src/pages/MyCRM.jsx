@@ -41,6 +41,7 @@ import WhatsAppTemplatesManager from '@/pages/sales/WhatsAppTemplatesManager';
 import SalesPersonOverview from '@/pages/admin/SalesPersonOverview';
 import WebsiteLeadsOverview from '@/pages/admin/WebsiteLeadsOverview';
 import CRMSalespersonActivityAudit from '@/pages/admin/CRMSalespersonActivityAudit';
+import { isAssignableCaseManager } from '@/utils/complianceAccess';
 
 const BACKEND_URL = (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com'))
   ? 'https://api.leamss.com'
@@ -1239,7 +1240,7 @@ export default function MyCRM() {
 
       // 2. Add/merge from /users/ with comprehensive sales role matching
       if (Array.isArray(usersRes.data)) {
-        setCaseManagers(usersRes.data.filter(u => u.role === 'case_manager' || u.rbac_role === 'case_manager'));
+        setCaseManagers(usersRes.data.filter(u => isAssignableCaseManager(u)));
         usersRes.data.forEach(u => {
           if (!u || !u.id || u.role === 'client' || u.user_type === 'client') return;
           const r = String(u.role || '').toLowerCase().trim();

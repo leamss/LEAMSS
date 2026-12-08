@@ -55,6 +55,7 @@ import EmailDigest from '@/components/EmailDigest';
 import PaymentReminders from '@/components/PaymentReminders';
 import CaseWorkspacePanel from '@/components/CaseWorkspacePanel';
 import AdminCaseGovernanceWidget from '@/components/AdminCaseGovernanceWidget';
+import { isAssignableCaseManager } from '@/utils/complianceAccess';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
@@ -213,7 +214,7 @@ const AdminDashboard = () => {
       const res = await axios.get(`${API}/users`, getAuthHeader());
       if (Array.isArray(res.data)) {
         setAllUsers(res.data);
-        setCaseManagers(res.data.filter(u => u.role === 'case_manager'));
+        setCaseManagers(res.data.filter(u => isAssignableCaseManager(u)));
       }
     } catch (e) {
       console.error('Failed to load users:', e);
@@ -244,7 +245,7 @@ const AdminDashboard = () => {
       setProducts(productsRes.data || []);
       if (Array.isArray(usersRes.data) && usersRes.data.length > 0) {
         setAllUsers(usersRes.data);
-        setCaseManagers(usersRes.data.filter(u => u.role === 'case_manager'));
+        setCaseManagers(usersRes.data.filter(u => isAssignableCaseManager(u)));
       }
       setAllSales(allSalesRes.data || []);
       setPartnerCommissions(commissionsRes.data?.commissions || commissionsRes.data || []);

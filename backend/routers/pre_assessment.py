@@ -16,7 +16,7 @@ from core.database import db
 from routers.auth import get_current_user
 from core.services import log_activity
 import secrets
-from core.auth import get_current_user, get_password_hash
+from core.auth import get_current_user, get_password_hash, is_assignable_case_manager
 
 logger = logging.getLogger(__name__)
 
@@ -2660,8 +2660,8 @@ async def approve_installment_and_activate_case(
         client_id = client_user["id"] if client_user else pa.get("client_user_id")
 
         if cm_id:
-            cm = await users_col.find_one({"id": cm_id, "role": "case_manager"}, {"_id": 0, "name": 1})
-            if not cm:
+            cm = await users_col.find_one({"id": cm_id}, {"_id": 0})
+            if not cm or not is_assignable_case_manager(cm):
                 raise HTTPException(status_code=400, detail="Invalid case_manager_id")
             cm_name = cm.get("name", "Case Manager")
 

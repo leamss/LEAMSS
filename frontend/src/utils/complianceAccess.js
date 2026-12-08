@@ -57,3 +57,28 @@ export function hasCaseManagerPortalAccess(user) {
   ]);
   return allowed.has(role) || allowed.has(rbacRole) || isComplianceOrLegalUser(user);
 }
+
+export function isAssignableCaseManager(user) {
+  if (!user || typeof user !== 'object') return false;
+  const status = String(user.status || 'active').trim().toLowerCase();
+  if (['inactive', 'disabled', 'suspended', 'deleted', 'terminated'].includes(status)) {
+    return false;
+  }
+  const userType = String(user.user_type || '').trim().toLowerCase();
+  const role = String(user.role || '').trim().toLowerCase();
+  const rbacRole = String(user.rbac_role || '').trim().toLowerCase();
+  const nonAssignable = new Set([
+    'client',
+    'external',
+    'partner',
+    'admin',
+    'admin_owner',
+    'super_admin',
+    'director',
+  ]);
+  if (nonAssignable.has(userType) || nonAssignable.has(role) || nonAssignable.has(rbacRole)) {
+    return false;
+  }
+  return hasCaseManagerPortalAccess(user);
+}
+

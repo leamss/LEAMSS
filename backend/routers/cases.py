@@ -9,7 +9,13 @@ from core.database import (
     information_sheets_col, workflow_steps_col, case_transfers_col, db
 )
 pre_assessments_col = db["pre_assessments"]
-from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
+from core.auth import (
+    get_current_user,
+    has_case_manager_portal_access,
+    is_admin_case_viewer,
+    is_assignable_case_manager,
+    is_compliance_or_legal_user,
+)
 from core.case_access_service import CaseAccessService
 from core.services import create_notification, notify_users, log_activity
 from core.email_service import send_case_step_update_email
@@ -268,57 +274,75 @@ async def _enrich_cases(cases):
     return cases
 
 
+async def _get_active_case_grants_map(uid: str) -> dict:
+    """Return active non-revoked, non-expired temporary grant permissions keyed by case_id."""
+    active_grants_by_case = {}
+    if not uid:
+        return active_grants_by_case
+    now = datetime.now(timezone.utc)
+    async for g in db["case_access_grants"].find(
+        {"user_id": uid, "revoked_at": None, "expires_at": {"$gt": now}},
+        {"_id": 0},
+    ).sort("created_at", -1):
+        cid = str(g.get("case_id") or "")
+        if not cid:
+            continue
+        existing = active_grants_by_case.get(cid)
+        perms = list(g.get("permissions") or [])
+        scope = g.get("resource_scope") or "case"
+        exp = g.get("expires_at")
+        if not existing:
+            active_grants_by_case[cid] = {
+                "permissions": perms,
+                "resource_scope": scope,
+                "expires_at": exp,
+                "granted_by": g.get("granted_by_email") or g.get("granted_by"),
+            }
+        else:
+            existing["permissions"] = list(dict.fromkeys(existing["permissions"] + perms))
+            if existing["resource_scope"] == "documents" and scope != "documents":
+                existing["resource_scope"] = scope
+            if exp and (not existing["expires_at"] or exp > existing["expires_at"]):
+                existing["expires_at"] = exp
+    return active_grants_by_case
+
+
+def _build_assigned_case_query(uid: str, extra_oid: str = "", granted_case_ids: Optional[List[str]] = None) -> dict:
+    """Build Mongo filter matching cases directly assigned to a manager/coordinator or granted via temporary grant."""
+    id_candidates = [x for x in (uid, extra_oid) if x]
+    or_clauses = []
+    for candidate in id_candidates:
+        or_clauses.extend([
+            {"case_manager_id": candidate},
+            {"secondary_case_managers": candidate},
+            {"coordinators": candidate},
+            {"coordinator_id": candidate},
+        ])
+    if granted_case_ids:
+        or_clauses.append({"id": {"$in": granted_case_ids}})
+    return {"$or": or_clauses} if or_clauses else {"case_manager_id": uid}
+
+
 @router.get("")
 async def get_cases(current_user: dict = Depends(get_current_user)):
     uid = str(current_user.get("id") or "")
     role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
 
-    # Include cases accessible via active temporary grants (not revoked & not expired)
     active_grants_by_case = {}
-    if role not in ("admin", "admin_owner", "super_admin", "director", "client", "partner") and uid:
-        now = datetime.now(timezone.utc)
-        async for g in db["case_access_grants"].find(
-            {"user_id": uid, "revoked_at": None, "expires_at": {"$gt": now}},
-            {"_id": 0},
-        ).sort("created_at", -1):
-            cid = str(g.get("case_id") or "")
-            if not cid:
-                continue
-            existing = active_grants_by_case.get(cid)
-            perms = list(g.get("permissions") or [])
-            scope = g.get("resource_scope") or "case"
-            exp = g.get("expires_at")
-            if not existing:
-                active_grants_by_case[cid] = {
-                    "permissions": perms,
-                    "resource_scope": scope,
-                    "expires_at": exp,
-                    "granted_by": g.get("granted_by_email") or g.get("granted_by"),
-                }
-            else:
-                existing["permissions"] = list(dict.fromkeys(existing["permissions"] + perms))
-                if existing["resource_scope"] == "documents" and scope != "documents":
-                    existing["resource_scope"] = scope
-                if exp and (not existing["expires_at"] or exp > existing["expires_at"]):
-                    existing["expires_at"] = exp
+    if not is_admin_case_viewer(current_user) and role not in ("client", "partner") and uid:
+        active_grants_by_case = await _get_active_case_grants_map(uid)
 
     granted_case_ids = list(active_grants_by_case.keys())
 
     query = {}
-    if role in ("case_manager", "coordinator", "case_coordinator", "operations_coordinator"):
-        or_clauses = [
-            {"case_manager_id": uid},
-            {"secondary_case_managers": uid},
-            {"coordinators": uid},
-            {"coordinator_id": uid},
-        ]
-        if granted_case_ids:
-            or_clauses.append({"id": {"$in": granted_case_ids}})
-        query["$or"] = or_clauses
+    if is_admin_case_viewer(current_user):
+        query = {}
     elif role == "client":
         query["$or"] = [{"client_id": uid}, {"spouse_id": uid}]
     elif role == "partner":
         query["partner_id"] = uid
+    else:
+        query = _build_assigned_case_query(uid, granted_case_ids=granted_case_ids)
 
     cases = await cases_col.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
     enriched = await _enrich_cases(cases)
@@ -342,7 +366,7 @@ async def get_cases(current_user: dict = Depends(get_current_user)):
 @router.get("/unassigned")
 async def get_unassigned_cases(current_user: dict = Depends(get_current_user)):
     """Get cases that are pending case manager assignment (admin only)"""
-    if current_user["role"] != "admin":
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
     
     query = {
@@ -382,16 +406,23 @@ async def get_unassigned_cases(current_user: dict = Depends(get_current_user)):
 @router.get("/my-cases")
 async def get_my_cases(current_user: dict = Depends(get_current_user)):
     user_id = str(current_user.get("id") or current_user.get("_id") or "")
+    oid_str = str(current_user.get("_id") or "")
     user_email = (current_user.get("email") or "").strip().lower()
-    role = current_user.get("role")
-    rbac_role = current_user.get("rbac_role")
+    role = str(current_user.get("role") or "").strip().lower()
+    rbac_role = str(current_user.get("rbac_role") or "").strip().lower()
 
-    if is_compliance_or_legal_user(current_user) or role in ("admin", "admin_owner", "super_admin", "director") or rbac_role in ("admin_owner", "super_admin", "director"):
+    cm_scoped_roles = {
+        "case_manager", "case_manager_lead", "sr_case_manager", "senior_case_manager",
+        "coordinator", "case_coordinator", "operations_coordinator",
+    }
+
+    if is_admin_case_viewer(current_user):
         query = {}
-    elif role == "case_manager" or rbac_role in ("case_manager", "case_manager_lead"):
-        query = {"$or": [{"case_manager_id": user_id}, {"case_manager_id": str(current_user.get("_id", ""))}]}
+    elif is_compliance_or_legal_user(current_user) or role in cm_scoped_roles or rbac_role in cm_scoped_roles:
+        active_grants = await _get_active_case_grants_map(user_id)
+        query = _build_assigned_case_query(user_id, extra_oid=oid_str, granted_case_ids=list(active_grants.keys()))
     elif role in ("partner", "sales_executive", "sr_sales_executive"):
-        query = {"$or": [{"partner_id": user_id}, {"partner_id": str(current_user.get("_id", ""))}]}
+        query = {"$or": [{"partner_id": user_id}, {"partner_id": oid_str}]}
     else:
         # Client role or admin impersonating client
         email_regex = {"$regex": f"^{re.escape(user_email)}$", "$options": "i"} if user_email else None
@@ -664,11 +695,13 @@ async def get_overdue_steps(current_user: dict = Depends(get_current_user)):
     """Get steps that are past their SLA deadline"""
     if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
-    now_str = datetime.now(timezone.utc).isoformat()
-    cm_id = current_user["id"] if current_user["role"] == "case_manager" else None
-    case_query = {"status": "active"}
-    if cm_id:
-        case_query["case_manager_id"] = cm_id
+    if is_admin_case_viewer(current_user):
+        case_query = {"status": "active"}
+    else:
+        uid = str(current_user.get("id") or "")
+        active_grants = await _get_active_case_grants_map(uid) if uid else {}
+        assigned_query = _build_assigned_case_query(uid, granted_case_ids=list(active_grants.keys()))
+        case_query = {"$and": [{"status": "active"}, assigned_query]}
     cases = await cases_col.find(case_query, {"_id": 0, "id": 1, "case_id": 1, "client_id": 1}).to_list(500)
     case_ids = [c["id"] for c in cases]
     case_map = {c["id"]: c for c in cases}
@@ -1187,19 +1220,22 @@ async def update_step(request: StepUpdate, current_user: dict = Depends(get_curr
 
 @router.put("/{case_id}/assign-manager")
 async def assign_manager(case_id: str, case_manager_id: str, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] != "admin":
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
     
     case = await cases_col.find_one({"id": case_id})
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
     
-    manager = await users_col.find_one({"id": case_manager_id, "role": "case_manager"})
-    if not manager:
+    manager = await users_col.find_one({"id": case_manager_id})
+    if not manager or not is_assignable_case_manager(manager):
         raise HTTPException(status_code=404, detail="Case manager not found")
     
     # Assign manager and activate case if it was pending assignment
-    update_fields = {"case_manager_id": case_manager_id}
+    update_fields = {
+        "case_manager_id": case_manager_id,
+        "case_manager_name": manager.get("name", "Case Manager"),
+    }
     if case.get("status") == "pending_assignment":
         update_fields["status"] = "active"
     
@@ -1560,10 +1596,16 @@ async def get_workload_summary(current_user: dict = Depends(get_current_user)):
     if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Case Manager or Admin only")
     
-    cm_id = current_user["id"] if current_user["role"] == "case_manager" else None
-    case_query = {"case_manager_id": cm_id} if cm_id else {}
+    if is_admin_case_viewer(current_user):
+        scoped_all_query = {}
+        case_query = {"status": "active"}
+    else:
+        uid = str(current_user.get("id") or "")
+        active_grants = await _get_active_case_grants_map(uid) if uid else {}
+        scoped_all_query = _build_assigned_case_query(uid, granted_case_ids=list(active_grants.keys()))
+        case_query = {"$and": [{"status": "active"}, scoped_all_query]}
     
-    cases = await cases_col.find({**case_query, "status": "active"}, {"_id": 0}).to_list(500)
+    cases = await cases_col.find(case_query, {"_id": 0}).to_list(500)
     case_ids = [c["id"] for c in cases]
     
     # Pending document reviews
@@ -1638,7 +1680,7 @@ async def get_workload_summary(current_user: dict = Depends(get_current_user)):
     
     # Case distribution by status
     status_counts = {}
-    all_cases = await cases_col.find(case_query if cm_id else {}, {"_id": 0, "status": 1}).to_list(1000)
+    all_cases = await cases_col.find(scoped_all_query, {"_id": 0, "status": 1}).to_list(1000)
     for c in all_cases:
         s = c.get("status", "unknown")
         status_counts[s] = status_counts.get(s, 0) + 1
@@ -1726,12 +1768,16 @@ class AutoAssignRequest(BaseModel):
 @router.post("/auto-assign")
 async def auto_assign_case(request: AutoAssignRequest, current_user: dict = Depends(get_current_user)):
     """Auto-assign case to least-loaded case manager, optionally matching language"""
-    if current_user["role"] != "admin":
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
     case = await cases_col.find_one({"id": request.case_id}, {"_id": 0})
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
-    cms = await users_col.find({"role": "case_manager", "status": "active"}, {"_id": 0}).to_list(100)
+    candidate_users = await users_col.find(
+        {"role": {"$nin": ["client", "partner"]}, "user_type": {"$nin": ["client", "external"]}},
+        {"_id": 0},
+    ).to_list(200)
+    cms = [u for u in candidate_users if is_assignable_case_manager(u) and u.get("id")]
     if not cms:
         raise HTTPException(status_code=400, detail="No active case managers")
     # Count active cases per CM
@@ -1750,7 +1796,10 @@ async def auto_assign_case(request: AutoAssignRequest, current_user: dict = Depe
     else:
         best = min(workloads, key=lambda cid: workloads[cid]["count"])
     chosen = workloads[best]["cm"]
-    await cases_col.update_one({"id": request.case_id}, {"$set": {"case_manager_id": chosen["id"], "status": "active"}})
+    await cases_col.update_one(
+        {"id": request.case_id},
+        {"$set": {"case_manager_id": chosen["id"], "case_manager_name": chosen.get("name", "Case Manager"), "status": "active"}},
+    )
     await create_notification(chosen["id"], "New Case Assigned", f"Case {case.get('case_id','')} auto-assigned to you", "case_assigned", request.case_id)
     await log_activity(current_user["id"], current_user["name"], "auto_assign_case", "case", request.case_id, {"assigned_to": chosen["name"], "workload": workloads[best]["count"]})
     return {"message": f"Case assigned to {chosen['name']}", "case_manager_id": chosen["id"], "case_manager_name": chosen["name"], "active_cases": workloads[best]["count"]}
@@ -1772,8 +1821,8 @@ async def transfer_case(request: CaseTransferRequest, current_user: dict = Depen
     case = await cases_col.find_one({"id": request.case_id}, {"_id": 0})
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
-    to_cm = await users_col.find_one({"id": request.to_case_manager_id, "role": "case_manager"}, {"_id": 0})
-    if not to_cm:
+    to_cm = await users_col.find_one({"id": request.to_case_manager_id}, {"_id": 0})
+    if not to_cm or not is_assignable_case_manager(to_cm):
         raise HTTPException(status_code=404, detail="Target case manager not found")
     from_cm_id = case.get("case_manager_id", "")
     from_cm = await users_col.find_one({"id": from_cm_id}, {"_id": 0, "name": 1}) if from_cm_id else None
@@ -1786,7 +1835,10 @@ async def transfer_case(request: CaseTransferRequest, current_user: dict = Depen
     }
     await case_transfers_col.insert_one(transfer)
     transfer.pop("_id", None)
-    await cases_col.update_one({"id": request.case_id}, {"$set": {"case_manager_id": request.to_case_manager_id}})
+    await cases_col.update_one(
+        {"id": request.case_id},
+        {"$set": {"case_manager_id": request.to_case_manager_id, "case_manager_name": to_cm.get("name", "Case Manager")}},
+    )
     await create_notification(request.to_case_manager_id, "Case Transferred", f"Case {case.get('case_id','')} transferred to you. Reason: {request.reason}", "case_transfer", request.case_id)
     if from_cm_id:
         await create_notification(from_cm_id, "Case Transferred", f"Case {case.get('case_id','')} transferred to {to_cm['name']}", "case_transfer", request.case_id)

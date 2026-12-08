@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 from core.database import users_col, audit_logs_col
-from core.auth import get_current_user, get_password_hash
+from core.auth import get_current_user, get_password_hash, resolve_effective_ui_modules
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -40,6 +40,7 @@ async def get_users(role: str = None, current_user: dict = Depends(get_current_u
         raw_oid = u.pop("_id", None)
         if not u.get("id") and raw_oid is not None:
             u["id"] = str(raw_oid)
+        u["ui_modules"] = resolve_effective_ui_modules(u)
         for k, v in list(u.items()):
             if isinstance(v, datetime):
                 u[k] = v.isoformat()

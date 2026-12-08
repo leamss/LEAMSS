@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, Response
 
-from core.auth import get_current_user
+from core.auth import get_current_user, is_assignable_case_manager
 from core.database import db
 from core.case_workspace_models import (
     ApplicationPreferenceCreate,
@@ -1188,8 +1188,8 @@ async def reassign_case_manager(
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    new_cm = await db[USERS_COL].find_one({"id": payload.new_case_manager_id, "role": "case_manager"}, {"_id": 0})
-    if not new_cm:
+    new_cm = await db[USERS_COL].find_one({"id": payload.new_case_manager_id}, {"_id": 0})
+    if not new_cm or not is_assignable_case_manager(new_cm):
         raise HTTPException(status_code=404, detail="Target case manager not found or not active")
 
     old_cm_id = case.get("case_manager_id")

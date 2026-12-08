@@ -21,7 +21,13 @@ from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field, EmailStr
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from core.auth import get_current_user, get_password_hash, create_access_token
+from core.auth import (
+    get_current_user,
+    get_password_hash,
+    create_access_token,
+    is_admin_case_viewer,
+    is_assignable_case_manager,
+)
 from core.database import db, users_col, notifications_col
 from core.integrity import compute_hash
 from passlib.context import CryptContext
@@ -150,9 +156,11 @@ async def _create_spouse_case(pa: dict, spouse_cm_id: Optional[str]) -> tuple:
 
     spouse_cm_name = "Pending assignment"
     if spouse_cm_id:
-        spouse_cm = await users_col.find_one({"id": spouse_cm_id, "role": "case_manager"}, {"_id": 0, "name": 1})
-        if spouse_cm:
+        spouse_cm = await users_col.find_one({"id": spouse_cm_id}, {"_id": 0})
+        if spouse_cm and is_assignable_case_manager(spouse_cm):
             spouse_cm_name = spouse_cm.get("name", "Case Manager")
+        else:
+            spouse_cm_id = None
 
     spouse_count = await cases_col.count_documents({})
     spouse_case_code = f"LEAMSS-{datetime.now(timezone.utc).year}-{(spouse_count + 1):04d}"
@@ -2028,20 +2036,25 @@ class AdminApproveFinalRequest(BaseModel):
 
 @router.get("/admin/case-managers")
 async def admin_list_case_managers(current_user: dict = Depends(get_current_user)):
-    """List active case managers for the Assign CM dropdown on 2nd admin approval."""
-    if current_user.get("role") != "admin":
+    """List active case managers (including Compliance/Legal staff with Case Manager Portal access)."""
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
-    cms = await users_col.find(
-        {"role": "case_manager", "status": "active"},
-        {"_id": 0, "id": 1, "name": 1, "email": 1},
-    ).sort("name", 1).to_list(100)
+    candidate_users = await users_col.find(
+        {"role": {"$nin": ["client", "partner"]}, "user_type": {"$nin": ["client", "external"]}},
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "rbac_role": 1, "user_type": 1, "department": 1, "designation": 1, "ui_modules": 1, "status": 1},
+    ).sort("name", 1).to_list(200)
+    cms = [
+        {"id": u["id"], "name": u.get("name", ""), "email": u.get("email", "")}
+        for u in candidate_users
+        if is_assignable_case_manager(u) and u.get("id")
+    ]
     return {"case_managers": cms}
 
 
 @router.post("/admin/approve-final/{pa_id}")
 async def admin_approve_final(pa_id: str, data: Optional[AdminApproveFinalRequest] = None, current_user: dict = Depends(get_current_user)):
     """Admin's 2nd approval after main fee is paid. Creates the actual Case and links the client."""
-    if current_user.get("role") != "admin":
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
 
     pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
@@ -2117,8 +2130,8 @@ async def admin_approve_final(pa_id: str, data: Optional[AdminApproveFinalReques
     cm_id = (data.case_manager_id if data else None)
     cm_name = "Pending assignment"
     if cm_id:
-        cm = await users_col.find_one({"id": cm_id, "role": "case_manager"}, {"_id": 0, "name": 1})
-        if not cm:
+        cm = await users_col.find_one({"id": cm_id}, {"_id": 0})
+        if not cm or not is_assignable_case_manager(cm):
             raise HTTPException(status_code=400, detail="Invalid case_manager_id")
         cm_name = cm.get("name", "Case Manager")
 

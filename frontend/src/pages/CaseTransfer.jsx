@@ -3,6 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ArrowRightLeft, UserCheck, Loader2 } from 'lucide-react';
+import { isAssignableCaseManager } from '@/utils/complianceAccess';
 
 const API = process.env.REACT_APP_BACKEND_URL;
 
@@ -27,7 +28,7 @@ export default function CaseTransfer({ token, role }) {
       const casesData = await casesRes.json();
       setCases(Array.isArray(casesData) ? casesData.filter(c => c.status === 'active') : []);
       const usersData = await usersRes.json();
-      setCms((Array.isArray(usersData) ? usersData : []).filter(u => u.role === 'case_manager' && u.status === 'active'));
+      setCms((Array.isArray(usersData) ? usersData : []).filter(u => isAssignableCaseManager(u)));
     } catch (e) { console.error(e); }
   };
 
