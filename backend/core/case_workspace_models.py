@@ -14,7 +14,7 @@ import enum
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, Field
 
 
@@ -37,6 +37,7 @@ class ApplicationType(str, enum.Enum):
 
 
 class ApplicationStatus(str, enum.Enum):
+    PENDING = "pending"
     DRAFT = "draft"
     PREPARING = "preparing"
     SUBMITTED = "submitted"
@@ -45,6 +46,7 @@ class ApplicationStatus(str, enum.Enum):
     INVITED = "invited"
     NOMINATED = "nominated"
     APPROVED = "approved"
+    DONE = "done"
     REFUSED = "refused"
     WITHDRAWN = "withdrawn"
     EXPIRED = "expired"
@@ -80,7 +82,7 @@ class SubclassEntry(BaseModel):
 class CaseApplicationCreate(BaseModel):
     case_id: Optional[str] = None
     client_id: Optional[str] = None
-    application_type: ApplicationType
+    application_type: Union[ApplicationType, str]
     custom_application_type: Optional[str] = Field(None, description="Custom label when application_type is 'other'")
     application_subtype: Optional[Literal["legacy_eoi", "eoi"]] = None
     country: str = "AU"
@@ -108,6 +110,7 @@ class CaseApplicationCreate(BaseModel):
 
 
 class CaseApplicationUpdate(BaseModel):
+    application_type: Optional[Union[ApplicationType, str]] = None
     custom_application_type: Optional[str] = None
     application_subtype: Optional[Literal["legacy_eoi", "eoi"]] = None
     authority_or_state: Optional[str] = None
@@ -137,6 +140,11 @@ class SubclassOptionCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=80)
     label: Optional[str] = None
     points: Optional[int] = Field(None, ge=0)
+
+
+class ApplicationTypeOptionCreate(BaseModel):
+    label: str = Field(..., min_length=1, max_length=100)
+    value: Optional[str] = None
 
 
 class ApplicationPreferenceCreate(BaseModel):

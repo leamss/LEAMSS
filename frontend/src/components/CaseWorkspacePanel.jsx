@@ -102,6 +102,32 @@ const APPLICATION_TYPES = [
   { value: 'other', label: 'Other Application' }
 ];
 
+const APPLICATION_STATUS_OPTIONS = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'draft', label: 'Draft' },
+  { value: 'submitted', label: 'Submitted' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'additional_info_requested', label: 'Info Requested' },
+  { value: 'invited', label: 'Invited' },
+  { value: 'nominated', label: 'Nominated' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'done', label: 'Done' },
+  { value: 'refused', label: 'Refused' }
+];
+
+const STATUS_BADGE_CLASS = {
+  pending: 'bg-amber-50 text-amber-800 border-amber-300',
+  draft: 'bg-slate-50 text-slate-700 border-slate-300',
+  submitted: 'bg-sky-50 text-sky-800 border-sky-300',
+  in_progress: 'bg-blue-50 text-blue-800 border-blue-300',
+  additional_info_requested: 'bg-orange-50 text-orange-800 border-orange-300',
+  invited: 'bg-indigo-50 text-indigo-800 border-indigo-300',
+  nominated: 'bg-teal-50 text-teal-800 border-teal-300',
+  approved: 'bg-emerald-50 text-emerald-800 border-emerald-300',
+  done: 'bg-emerald-100 text-emerald-900 border-emerald-400',
+  refused: 'bg-rose-50 text-rose-800 border-rose-300'
+};
+
 const DEFAULT_SUBCLASS_OPTIONS = [
   { code: '189', label: '189', points: 80, is_default: true },
   { code: '190', label: '190', points: 85, is_default: true },
@@ -109,12 +135,29 @@ const DEFAULT_SUBCLASS_OPTIONS = [
   { code: '186', label: '186', points: 80, is_default: true }
 ];
 
-const formatApplicationTypeLabel = (app) => {
+const createDefaultAppForm = () => ({
+  application_type: 'eoi',
+  custom_application_type: '',
+  country: 'AU',
+  authority_or_state: 'SkillSelect',
+  subclass_or_stream: '189',
+  subclass_entries: [{ subclass_or_stream: '189', points_claimed: 80 }],
+  reference_identifier: '',
+  status: 'submitted',
+  points_claimed: 80,
+  submission_date: '',
+  deadline: '',
+  notes: ''
+});
+
+const formatApplicationTypeLabel = (app, typeOptions = APPLICATION_TYPES) => {
   if (!app) return '—';
   if (app.application_type === 'other' && app.custom_application_type) {
     return app.custom_application_type;
   }
-  return app.application_type ? app.application_type.replace('_', ' ') : '—';
+  const matched = (typeOptions || []).find(t => t.value === app.application_type && !t.is_default);
+  if (matched?.label) return matched.label;
+  return app.application_type ? app.application_type.replace(/_/g, ' ') : '—';
 };
 
 const MASTER_AUTHORITIES = [
@@ -309,20 +352,12 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
   const [decisionNotes, setDecisionNotes] = useState('');
 
   // Forms
-  const [appForm, setAppForm] = useState({
-    application_type: 'eoi',
-    custom_application_type: '',
-    country: 'AU',
-    authority_or_state: 'SkillSelect',
-    subclass_or_stream: '189',
-    subclass_entries: [{ subclass_or_stream: '189', points_claimed: 80 }],
-    reference_identifier: '',
-    status: 'submitted',
-    points_claimed: 80,
-    submission_date: '',
-    deadline: '',
-    notes: ''
-  });
+  const [appForm, setAppForm] = useState(createDefaultAppForm);
+  const [editingAppId, setEditingAppId] = useState(null);
+  const [applicationTypeOptions, setApplicationTypeOptions] = useState(APPLICATION_TYPES);
+  const [addingCustomAppType, setAddingCustomAppType] = useState(false);
+  const [customAppTypeInput, setCustomAppTypeInput] = useState('');
+  const [savingAppType, setSavingAppType] = useState(false);
   const [subclassOptions, setSubclassOptions] = useState(DEFAULT_SUBCLASS_OPTIONS);
   const [addingCustomSubclass, setAddingCustomSubclass] = useState(false);
   const [customSubclassRowIdx, setCustomSubclassRowIdx] = useState(0);
@@ -479,7 +514,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
     if (!caseId) return;
     setLoading(true);
     try {
-      const [ovRes, appsRes, vaultRes, grantsRes, peopleRes, requestsRes, usersRes, mbRes, emailsRes, codesRes, quotaRes, docsRes, subclassRes] = await Promise.all([
+      const [ovRes, appsRes, vaultRes, grantsRes, peopleRes, requestsRes, usersRes, mbRes, emailsRes, codesRes, quotaRes, docsRes, subclassRes, appTypesRes] = await Promise.all([
         axios.get(`${API}/case-workspace/${caseId}/overview`, getHeaders()).catch(() => ({ data: null })),
         axios.get(`${API}/case-workspace/${caseId}/applications`, getHeaders()).catch(() => ({ data: { applications: [] } })),
         axios.get(`${API}/case-workspace/${caseId}/vault`, getHeaders()).catch(() => ({ data: { credentials: [] } })),
@@ -493,6 +528,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
         axios.get(`${API}/case-workspace/${caseId}/mailbox/send-quota`, getHeaders()).catch(() => ({ data: null })),
         axios.get(`${API}/documents/case/${caseId}`, getHeaders()).catch(() => ({ data: [] })),
         axios.get(`${API}/case-workspace/subclass-options`, getHeaders()).catch(() => ({ data: null })),
+        axios.get(`${API}/case-workspace/application-types`, getHeaders()).catch(() => ({ data: null })),
       ]);
 
       setOverview(ovRes?.data);
@@ -521,6 +557,9 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
       setCaseDocumentsList(Array.isArray(docsRes?.data) ? docsRes.data : (docsRes?.data?.documents || []));
       if (Array.isArray(subclassRes?.data?.options) && subclassRes.data.options.length > 0) {
         setSubclassOptions(subclassRes.data.options);
+      }
+      if (Array.isArray(appTypesRes?.data?.types) && appTypesRes.data.types.length > 0) {
+        setApplicationTypeOptions(appTypesRes.data.types);
       }
       if (usersRes?.data && Array.isArray(usersRes.data)) {
         setStaffList(usersRes.data.filter(u => u.role !== 'client'));
@@ -587,12 +626,129 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
       .filter(Boolean)
       .join(' / ') || (form.subclass_or_stream || '').trim();
     return applications.some(a =>
+      (!editingAppId || a.id !== editingAppId) &&
       a.application_type === form.application_type &&
       (form.application_type !== 'other' ||
         (a.custom_application_type || '').trim().toLowerCase() === (form.custom_application_type || '').trim().toLowerCase()) &&
       (a.authority_or_state || '').trim().toLowerCase() === (form.authority_or_state || '').trim().toLowerCase() &&
       (a.subclass_or_stream || '').trim().toLowerCase() === summarySubclass.toLowerCase()
     );
+  };
+
+  const resetApplicationModalState = () => {
+    setEditingAppId(null);
+    setAddingCustomAppType(false);
+    setCustomAppTypeInput('');
+    setAddingCustomSubclass(false);
+    setCustomSubclassRowIdx(0);
+    setCustomSubclassForm({ code: '', points: '' });
+    setAppForm(createDefaultAppForm());
+  };
+
+  const openNewAppModal = () => {
+    resetApplicationModalState();
+    setNewAppOpen(true);
+  };
+
+  const openEditAppModal = (app) => {
+    if (!app) return;
+    const entries =
+      Array.isArray(app.subclass_entries) && app.subclass_entries.length > 0
+        ? app.subclass_entries.map(e => ({
+            subclass_or_stream: e.subclass_or_stream || '',
+            points_claimed: e.points_claimed !== null && e.points_claimed !== undefined ? e.points_claimed : ''
+          }))
+        : [
+            {
+              subclass_or_stream: app.subclass_or_stream || '',
+              points_claimed: app.points_claimed !== null && app.points_claimed !== undefined ? app.points_claimed : ''
+            }
+          ];
+    setEditingAppId(app.id);
+    setAddingCustomAppType(false);
+    setCustomAppTypeInput('');
+    setAddingCustomSubclass(false);
+    setCustomSubclassRowIdx(0);
+    setCustomSubclassForm({ code: '', points: '' });
+    setAppForm({
+      application_type: app.application_type || 'eoi',
+      custom_application_type: app.custom_application_type || '',
+      country: app.country || 'AU',
+      authority_or_state: app.authority_or_state || 'SkillSelect',
+      subclass_or_stream: app.subclass_or_stream || '',
+      subclass_entries: entries,
+      reference_identifier: '',
+      status: app.status || 'pending',
+      points_claimed: entries[0]?.points_claimed ?? '',
+      submission_date: app.submission_date || '',
+      deadline: app.deadline || '',
+      notes: app.notes || ''
+    });
+    setNewAppOpen(true);
+  };
+
+  const handleApplicationTypeChange = (val) => {
+    if (val === '__add_custom_type__') {
+      setAddingCustomAppType(true);
+      return;
+    }
+    setAppForm(prev => ({
+      ...prev,
+      application_type: val,
+      custom_application_type: val === 'other' ? prev.custom_application_type : ''
+    }));
+  };
+
+  const handleSaveCustomAppType = async () => {
+    const label = (customAppTypeInput || '').trim();
+    if (!label) {
+      toast.error('Please enter Application Type name');
+      return;
+    }
+    setSavingAppType(true);
+    try {
+      const res = await axios.post(
+        `${API}/case-workspace/application-types`,
+        { label },
+        getHeaders()
+      );
+      const savedType = res?.data?.type;
+      const updatedTypes = res?.data?.types;
+      if (Array.isArray(updatedTypes) && updatedTypes.length > 0) {
+        setApplicationTypeOptions(updatedTypes);
+      }
+      if (savedType?.value) {
+        setAppForm(prev => ({
+          ...prev,
+          application_type: savedType.value,
+          custom_application_type: ''
+        }));
+      }
+      setCustomAppTypeInput('');
+      setAddingCustomAppType(false);
+      toast.success(`Saved application type "${label}"`);
+    } catch (err) {
+      toast.error(formatApiError(err, 'Failed to save application type'));
+    } finally {
+      setSavingAppType(false);
+    }
+  };
+
+  const handleQuickStatusChange = async (appId, newStatus) => {
+    try {
+      const res = await axios.put(
+        `${API}/case-workspace/${caseId}/applications/${appId}`,
+        { status: newStatus },
+        getHeaders()
+      );
+      const updatedDoc = res?.data;
+      setApplications(prev =>
+        prev.map(item => (item.id === appId ? (updatedDoc || { ...item, status: newStatus }) : item))
+      );
+      toast.success(`Status updated to ${newStatus.replace(/_/g, ' ')}`);
+    } catch (err) {
+      toast.error(formatApiError(err, 'Failed to update status'));
+    }
   };
 
   // Subclass / Stream selection per row -> auto-fill row points from configured subclass (remains manually editable)
@@ -708,8 +864,8 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
     }
   };
 
-  // Submit Application Form
-  const handleCreateApplication = async (e) => {
+  // Submit Application Form (Create or Edit)
+  const handleSaveApplication = async (e) => {
     e.preventDefault();
     if (appForm.application_type === 'other' && !(appForm.custom_application_type || '').trim()) {
       toast.error('Please enter a custom application name');
@@ -729,38 +885,47 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
     const summaryPoints = cleanEntries.length > 0 ? cleanEntries[0].points_claimed : null;
 
     try {
-      await axios.post(`${API}/case-workspace/${caseId}/applications`, {
-        ...appForm,
-        custom_application_type:
-          appForm.application_type === 'other' ? (appForm.custom_application_type || '').trim() : null,
-        subclass_or_stream: summarySubclass || null,
-        subclass_entries: cleanEntries,
-        points_claimed: summaryPoints,
-        case_id: caseId,
-        client_id: caseData?.client_id || caseData?.client_user_id || 'client_ref'
-      }, getHeaders());
-      toast.success('Application registered in multi-register');
+      if (editingAppId) {
+        const updatePayload = {
+          application_type: appForm.application_type,
+          custom_application_type:
+            appForm.application_type === 'other' ? (appForm.custom_application_type || '').trim() : '',
+          authority_or_state: appForm.authority_or_state,
+          subclass_or_stream: summarySubclass || '',
+          subclass_entries: cleanEntries,
+          points_claimed: summaryPoints,
+          status: appForm.status,
+          submission_date: appForm.submission_date || '',
+          deadline: appForm.deadline || '',
+          notes: appForm.notes || ''
+        };
+        if ((appForm.reference_identifier || '').trim()) {
+          updatePayload.reference_identifier = appForm.reference_identifier.trim();
+        }
+        await axios.put(
+          `${API}/case-workspace/${caseId}/applications/${editingAppId}`,
+          updatePayload,
+          getHeaders()
+        );
+        toast.success('Application updated successfully');
+      } else {
+        await axios.post(`${API}/case-workspace/${caseId}/applications`, {
+          ...appForm,
+          custom_application_type:
+            appForm.application_type === 'other' ? (appForm.custom_application_type || '').trim() : null,
+          subclass_or_stream: summarySubclass || null,
+          subclass_entries: cleanEntries,
+          points_claimed: summaryPoints,
+          case_id: caseId,
+          client_id: caseData?.client_id || caseData?.client_user_id || 'client_ref'
+        }, getHeaders());
+        toast.success('Application registered in multi-register');
+      }
       setNewAppOpen(false);
-      setAddingCustomSubclass(false);
-      setCustomSubclassRowIdx(0);
-      setCustomSubclassForm({ code: '', points: '' });
-      setAppForm({
-        application_type: 'eoi',
-        custom_application_type: '',
-        country: 'AU',
-        authority_or_state: 'SkillSelect',
-        subclass_or_stream: '189',
-        subclass_entries: [{ subclass_or_stream: '189', points_claimed: 80 }],
-        reference_identifier: '',
-        status: 'submitted',
-        points_claimed: 80,
-        submission_date: '',
-        deadline: '',
-        notes: ''
-      });
+      resetApplicationModalState();
       loadWorkspaceData();
     } catch (err) {
-      toast.error(formatApiError(err, 'Failed to register application'));
+      toast.error(formatApiError(err, editingAppId ? 'Failed to update application' : 'Failed to register application'));
     }
   };
 
@@ -1925,7 +2090,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                 Track distinct application streams (EOIs, State Nominations, Skills Assessments, Visa Lodgements). Sensitive identifiers are masked in list responses.
               </p>
             </div>
-            <Button size="sm" onClick={() => setNewAppOpen(true)} className="bg-[#1F4D44] hover:bg-[#163832]">
+            <Button size="sm" onClick={openNewAppModal} className="bg-[#1F4D44] hover:bg-[#163832]">
               <Plus className="h-4 w-4 mr-1" /> Register Application
             </Button>
           </div>
@@ -1935,7 +2100,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
               <Briefcase className="h-8 w-8 mx-auto text-slate-400 mb-2" />
               <p className="text-sm font-medium text-slate-700">No applications registered for this case</p>
               <p className="text-xs text-slate-500 mb-3">Add skills assessments, EOIs, state nominations, or visa lodgements.</p>
-              <Button size="sm" variant="outline" onClick={() => setNewAppOpen(true)}>Register First Application</Button>
+              <Button size="sm" variant="outline" onClick={openNewAppModal}>Register First Application</Button>
             </div>
           ) : (
             <div className="overflow-x-auto rounded border border-slate-200">
@@ -1963,7 +2128,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                       <tr key={app.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3 px-3 font-semibold text-slate-900">
                           <span className={app.application_type === 'other' && app.custom_application_type ? '' : 'capitalize'}>
-                            {formatApplicationTypeLabel(app)}
+                            {formatApplicationTypeLabel(app, applicationTypeOptions)}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-slate-700 font-medium">{app.authority_or_state}</td>
@@ -2015,9 +2180,21 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                           </div>
                         </td>
                         <td className="py-3 px-3">
-                          <Badge variant="outline" className="capitalize text-[11px] bg-slate-50 text-slate-700 border-slate-300">
-                            {app.status?.replace('_', ' ')}
-                          </Badge>
+                          <Select
+                            value={app.status || 'pending'}
+                            onValueChange={(v) => handleQuickStatusChange(app.id, v)}
+                          >
+                            <SelectTrigger className={`h-7 w-[125px] text-[11px] font-medium ${STATUS_BADGE_CLASS[app.status] || 'bg-slate-50 text-slate-700 border-slate-300'}`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {APPLICATION_STATUS_OPTIONS.map(st => (
+                                <SelectItem key={st.value} value={st.value} className="text-xs">
+                                  {st.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                         </td>
                         <td className="py-3 px-3 text-slate-600">
                           {Array.isArray(app.subclass_entries) && app.subclass_entries.length > 0 ? (
@@ -2045,6 +2222,15 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                               Checklist
                             </Button>
                           )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs px-2 mr-1.5 border-slate-300 text-slate-700 hover:bg-slate-100"
+                            onClick={() => openEditAppModal(app)}
+                            title="Edit application, subclasses, points, or status"
+                          >
+                            <FileEdit className="h-3 w-3 mr-1" /> Edit
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"
@@ -3186,13 +3372,19 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
           MODALS & DIALOGS
           ───────────────────────────────────────────────────────────────────────────── */}
 
-      {/* MODAL 1: REGISTER APPLICATION */}
-      <Dialog open={newAppOpen} onOpenChange={setNewAppOpen}>
+      {/* MODAL 1: REGISTER / EDIT APPLICATION */}
+      <Dialog
+        open={newAppOpen}
+        onOpenChange={(open) => {
+          setNewAppOpen(open);
+          if (!open) resetApplicationModalState();
+        }}
+      >
         <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Register New Application</DialogTitle>
+            <DialogTitle>{editingAppId ? 'Edit Application' : 'Register New Application'}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleCreateApplication} className="space-y-3 mt-2">
+          <form onSubmit={handleSaveApplication} className="space-y-3 mt-2">
             {isDuplicateApp && (
               <div className="p-2.5 rounded bg-amber-50 border border-amber-300 text-amber-800 text-xs flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
@@ -3203,25 +3395,69 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
             )}
 
             <div>
-              <Label className="text-xs">Application Type</Label>
+              <div className="flex items-center justify-between mb-1">
+                <Label className="text-xs">Application Type</Label>
+                <button
+                  type="button"
+                  onClick={() => setAddingCustomAppType(v => !v)}
+                  className="text-[11px] font-medium text-[#1F4D44] hover:underline"
+                >
+                  {addingCustomAppType ? 'Close' : '+ New Type'}
+                </button>
+              </div>
               <Select
                 value={appForm.application_type}
-                onValueChange={(v) =>
-                  setAppForm({
-                    ...appForm,
-                    application_type: v,
-                    custom_application_type: v === 'other' ? appForm.custom_application_type : ''
-                  })
-                }
+                onValueChange={handleApplicationTypeChange}
               >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {APPLICATION_TYPES.map(t => (
+                  {applicationTypeOptions.map(t => (
                     <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
                   ))}
+                  <SelectItem value="__add_custom_type__" className="text-[#1F4D44] font-medium">
+                    + Add New Application Type...
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
+
+            {addingCustomAppType && (
+              <div className="p-2.5 rounded border border-emerald-200 bg-emerald-50/60 space-y-2">
+                <p className="text-[11px] font-semibold text-[#1F4D44]">Add &amp; Save New Application Type</p>
+                <div>
+                  <Label className="text-[11px]">Application Type Name *</Label>
+                  <Input
+                    className="h-8 text-xs bg-white"
+                    placeholder="e.g. Bridging Visa A, Police Clearance"
+                    value={customAppTypeInput}
+                    onChange={(e) => setCustomAppTypeInput(e.target.value)}
+                  />
+                </div>
+                <div className="flex justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() => {
+                      setAddingCustomAppType(false);
+                      setCustomAppTypeInput('');
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingAppType}
+                    className="h-7 text-xs bg-[#1F4D44]"
+                    onClick={handleSaveCustomAppType}
+                  >
+                    {savingAppType ? 'Saving...' : 'Save Type'}
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {appForm.application_type === 'other' && (
               <div>
@@ -3258,14 +3494,9 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                 >
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="draft">Draft</SelectItem>
-                    <SelectItem value="submitted">Submitted</SelectItem>
-                    <SelectItem value="in_progress">In Progress</SelectItem>
-                    <SelectItem value="additional_info_requested">Info Requested</SelectItem>
-                    <SelectItem value="invited">Invited</SelectItem>
-                    <SelectItem value="nominated">Nominated</SelectItem>
-                    <SelectItem value="approved">Approved</SelectItem>
-                    <SelectItem value="refused">Refused</SelectItem>
+                    {APPLICATION_STATUS_OPTIONS.map(st => (
+                      <SelectItem key={st.value} value={st.value}>{st.label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -3404,7 +3635,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
             <div>
               <Label className="text-xs">Sensitive Reference Identifier (TRN / EOI ID / SkillSelect)</Label>
               <Input
-                placeholder="e.g. DHA-9876543210 or E01234567"
+                placeholder={editingAppId ? 'Leave blank to keep existing identifier' : 'e.g. DHA-9876543210 or E01234567'}
                 value={appForm.reference_identifier}
                 onChange={(e) => setAppForm({ ...appForm, reference_identifier: e.target.value })}
               />
@@ -3441,8 +3672,19 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
             </div>
 
             <DialogFooter className="mt-4">
-              <Button type="button" variant="outline" onClick={() => setNewAppOpen(false)}>Cancel</Button>
-              <Button type="submit" className="bg-[#1F4D44]">Save Application</Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setNewAppOpen(false);
+                  resetApplicationModalState();
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" className="bg-[#1F4D44]">
+                {editingAppId ? 'Update Application' : 'Save Application'}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -3460,12 +3702,14 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                 <div>
                   <span className="text-slate-500 block">Type:</span>
                   <span className={`font-semibold text-slate-900 ${selectedAppDetails.application_type === 'other' && selectedAppDetails.custom_application_type ? '' : 'capitalize'}`}>
-                    {formatApplicationTypeLabel(selectedAppDetails)}
+                    {formatApplicationTypeLabel(selectedAppDetails, applicationTypeOptions)}
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-500 block">Status:</span>
-                  <Badge variant="outline" className="capitalize text-[11px]">{selectedAppDetails.status?.replace('_', ' ')}</Badge>
+                  <Badge variant="outline" className={`capitalize text-[11px] ${STATUS_BADGE_CLASS[selectedAppDetails.status] || ''}`}>
+                    {selectedAppDetails.status?.replace(/_/g, ' ')}
+                  </Badge>
                 </div>
                 <div>
                   <span className="text-slate-500 block">Authority / State:</span>

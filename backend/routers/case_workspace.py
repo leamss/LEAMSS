@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
@@ -26,6 +27,7 @@ from core.case_workspace_models import (
     ApplicationPreferenceUpdate,
     ApplicationStatus,
     ApplicationType,
+    ApplicationTypeOptionCreate,
     CaseAccessGrantCreate,
     CaseApplicationCreate,
     CaseApplicationUpdate,
@@ -78,6 +80,7 @@ REQUESTS_COL = "case_access_requests"
 USERS_COL = "users"
 NOTIFS_COL = "notifications"
 SUBCLASS_OPTIONS_COL = "case_subclass_options"
+APP_TYPES_COL = "case_application_types"
 
 DEFAULT_SUBCLASS_OPTIONS: List[Dict[str, Any]] = [
     {"code": "189", "label": "189", "points": 80, "is_default": True},
@@ -85,6 +88,20 @@ DEFAULT_SUBCLASS_OPTIONS: List[Dict[str, Any]] = [
     {"code": "491", "label": "491", "points": 95, "is_default": True},
     {"code": "186", "label": "186", "points": 80, "is_default": True},
 ]
+
+DEFAULT_APPLICATION_TYPES: List[Dict[str, Any]] = [
+    {"value": "skills_assessment", "label": "Skills Assessment", "is_default": True},
+    {"value": "eoi", "label": "EOI (Expression of Interest)", "is_default": True},
+    {"value": "roi_nomination", "label": "State Nomination (ROI)", "is_default": True},
+    {"value": "visa_lodgement", "label": "Visa Lodgement", "is_default": True},
+    {"value": "other", "label": "Other Application", "is_default": True},
+]
+
+
+def _app_type_str(val: Any) -> str:
+    if isinstance(val, ApplicationType):
+        return val.value
+    return str(val or "").strip()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -250,6 +267,85 @@ async def save_subclass_option(
     }
 
 
+async def _merged_application_types() -> List[Dict[str, Any]]:
+    """Return preset Application Types merged with saved custom types (keeping 'other' last)."""
+    presets = [dict(t) for t in DEFAULT_APPLICATION_TYPES if t["value"] != "other"]
+    other_opt = next((dict(t) for t in DEFAULT_APPLICATION_TYPES if t["value"] == "other"), None)
+    by_val = {t["value"].strip().lower(): i for i, t in enumerate(presets)}
+    async for doc in db[APP_TYPES_COL].find({}, {"_id": 0}).sort("created_at", 1):
+        val = str(doc.get("value") or "").strip()
+        label = str(doc.get("label") or val).strip()
+        if not val or not label:
+            continue
+        entry = {"value": val, "label": label, "is_default": False}
+        key = val.lower()
+        if key == "other":
+            other_opt = entry
+        elif key in by_val:
+            presets[by_val[key]] = entry
+        else:
+            by_val[key] = len(presets)
+            presets.append(entry)
+    if other_opt:
+        presets.append(other_opt)
+    return presets
+
+
+@router.get("/application-types")
+async def list_application_types(current_user: dict = Depends(get_current_user)):
+    """List preset and saved custom Application Type options."""
+    return {"types": await _merged_application_types()}
+
+
+@router.post("/application-types")
+async def save_application_type_option(
+    payload: ApplicationTypeOptionCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Save or update a reusable custom Application Type option."""
+    role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if role in ("client", "partner", "user"):
+        raise HTTPException(status_code=403, detail="Only staff can manage application types")
+
+    label = payload.label.strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Application type label is required")
+    raw_val = (payload.value or label).strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "_", raw_val).strip("_")
+    if not slug:
+        slug = f"custom_{uuid.uuid4().hex[:6]}"
+    now = datetime.now(timezone.utc)
+
+    existing = await db[APP_TYPES_COL].find_one({"value": slug}, {"_id": 0})
+    doc = {
+        "id": existing["id"] if existing and existing.get("id") else str(uuid.uuid4()),
+        "value": slug,
+        "label": label,
+        "updated_by": current_user.get("id"),
+        "updated_at": now,
+    }
+    if existing:
+        await db[APP_TYPES_COL].update_one({"value": slug}, {"$set": doc})
+    else:
+        doc["created_by"] = current_user.get("id")
+        doc["created_at"] = now
+        await db[APP_TYPES_COL].insert_one(doc)
+
+    await log_action(
+        db,
+        action="case_application_type.saved",
+        user_id=current_user.get("id"),
+        summary={"value": slug, "label": label},
+    )
+
+    types_list = await _merged_application_types()
+    return {
+        "ok": True,
+        "type": {"value": slug, "label": label, "is_default": False},
+        "types": types_list,
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. Workspace Overview
 # ─────────────────────────────────────────────────────────────────────────────
@@ -392,9 +488,10 @@ async def create_case_application(
     
     app_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
+    app_type_val = _app_type_str(payload.application_type)
     custom_app_type = (
         (payload.custom_application_type or "").strip() or None
-        if payload.application_type == ApplicationType.OTHER
+        if app_type_val == ApplicationType.OTHER.value
         else None
     )
 
@@ -424,7 +521,7 @@ async def create_case_application(
         "id": app_id,
         "case_id": case_id,
         "client_id": case.get("client_id") or payload.client_id,
-        "application_type": payload.application_type.value,
+        "application_type": app_type_val,
         "custom_application_type": custom_app_type,
         "application_subtype": payload.application_subtype,
         "country": payload.country,
@@ -463,7 +560,7 @@ async def create_case_application(
         summary={
             "case_id": case_id,
             "application_id": app_id,
-            "type": payload.application_type.value,
+            "type": app_type_val,
             "custom_type": custom_app_type,
             "subtype": payload.application_subtype,
             "authority": payload.authority_or_state,
@@ -492,10 +589,16 @@ async def update_case_application(
         raise HTTPException(status_code=404, detail="Application record not found")
 
     updates = {k: v for k, v in payload.dict().items() if v is not None}
+    if "reference_identifier" in updates and not str(updates["reference_identifier"]).strip():
+        updates.pop("reference_identifier", None)
     if not updates:
         raise HTTPException(status_code=400, detail="No fields provided to update")
 
-    if "custom_application_type" in updates:
+    if "application_type" in updates:
+        updates["application_type"] = _app_type_str(updates["application_type"])
+        if updates["application_type"] != ApplicationType.OTHER.value:
+            updates["custom_application_type"] = None
+    if "custom_application_type" in updates and updates.get("application_type", existing.get("application_type")) == ApplicationType.OTHER.value:
         updates["custom_application_type"] = str(updates["custom_application_type"]).strip() or None
     if "subclass_entries" in updates:
         cleaned = [
@@ -509,8 +612,7 @@ async def update_case_application(
         updates["subclass_entries"] = cleaned
         if cleaned:
             updates["subclass_or_stream"] = " / ".join(e["subclass_or_stream"] for e in cleaned)
-            if "points_claimed" not in updates:
-                updates["points_claimed"] = cleaned[0]["points_claimed"]
+            updates["points_claimed"] = cleaned[0]["points_claimed"]
     if "status" in updates and isinstance(updates["status"], ApplicationStatus):
         updates["status"] = updates["status"].value
     updates["updated_at"] = datetime.now(timezone.utc)
