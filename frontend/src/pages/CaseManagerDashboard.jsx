@@ -143,7 +143,12 @@ const CaseManagerDashboard = () => {
 
   useEffect(() => {
     const userData = JSON.parse(localStorage.getItem('user'));
-    if (!userData || userData.role !== 'case_manager') {
+    const isCaseManagerUser =
+      userData &&
+      (userData.role === 'case_manager' ||
+        userData.rbac_role === 'case_manager' ||
+        userData.rbac_role === 'case_manager_lead');
+    if (!isCaseManagerUser) {
       navigate('/');
       return;
     }

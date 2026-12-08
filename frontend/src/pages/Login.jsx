@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Globe, ShieldCheck, UserCheck, Laptop } from 'lucide-react';
+import { Globe, ShieldCheck, UserCheck, Laptop, Briefcase, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName } from '@/utils/device';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 
@@ -16,6 +16,9 @@ const API = `${BACKEND_URL}/api`;
 
 const Login = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const isCaseManagerPortal = searchParams.get('portal') === 'case-manager';
+  const hasExistingSession = typeof window !== 'undefined' && Boolean(localStorage.getItem('token'));
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -32,6 +35,10 @@ const Login = () => {
 
     // Smart redirect — uses rbac_role primarily, falls back to legacy role
     const role = user.rbac_role || user.role;
+    if (user.role === 'case_manager' || user.rbac_role === 'case_manager' || user.rbac_role === 'case_manager_lead') {
+      navigate('/case-manager');
+      return;
+    }
     const fixedRoutes = {
       admin: '/admin',
       admin_owner: '/admin',
@@ -254,9 +261,34 @@ const Login = () => {
             </div>
           ) : (
             <div>
+              {isCaseManagerPortal && (
+                <div className="mb-5 p-3.5 bg-cyan-50 border border-cyan-200 rounded-xl space-y-2" data-testid="case-manager-portal-login-banner">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-cyan-900 font-semibold text-xs">
+                      <Briefcase className="h-4 w-4 text-cyan-700" />
+                      <span>Case Manager Portal Login</span>
+                    </div>
+                    {hasExistingSession && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/portal/welcome')}
+                        className="text-[11px] font-medium text-cyan-800 hover:underline flex items-center gap-1"
+                        data-testid="back-to-employee-portal-btn"
+                      >
+                        <ArrowLeft className="h-3 w-3" /> Back to Employee Portal
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs text-cyan-800">
+                    Enter the Case Manager&apos;s login credentials to access their Case Manager Portal.
+                  </p>
+                </div>
+              )}
               <div className="flex items-center gap-2 mb-8">
                 <ShieldCheck className="h-8 w-8 text-[#2a777a]" />
-                <h2 className="text-2xl font-bold" style={{ fontFamily: 'Merriweather, serif' }}>Login</h2>
+                <h2 className="text-2xl font-bold" style={{ fontFamily: 'Merriweather, serif' }}>
+                  {isCaseManagerPortal ? 'Case Manager Login' : 'Login'}
+                </h2>
               </div>
 
               <form onSubmit={handleLogin} className="space-y-6">

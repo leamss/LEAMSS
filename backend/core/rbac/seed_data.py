@@ -423,7 +423,7 @@ ROLES = [
             "agreement.view.all", "doc_verification.view.all",
             "profile.view.own", "profile.update.own",
         ],
-        "ui_modules": ["legal_archive", "audit_log", "compliance_reports", "activity_log"] + SELF_SERVICE_MODULES,
+        "ui_modules": ["legal_archive", "audit_log", "compliance_reports", "activity_log", "case_manager_portal"] + SELF_SERVICE_MODULES,
         "reports_to_roles": ["admin_owner"],
         "can_manage_roles": [],
     },

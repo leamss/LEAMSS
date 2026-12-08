@@ -384,8 +384,9 @@ async def get_my_cases(current_user: dict = Depends(get_current_user)):
     user_id = str(current_user.get("id") or current_user.get("_id") or "")
     user_email = (current_user.get("email") or "").strip().lower()
     role = current_user.get("role")
+    rbac_role = current_user.get("rbac_role")
 
-    if role == "case_manager":
+    if role == "case_manager" or rbac_role in ("case_manager", "case_manager_lead"):
         query = {"$or": [{"case_manager_id": user_id}, {"case_manager_id": str(current_user.get("_id", ""))}]}
     elif role in ("partner", "sales_executive", "sr_sales_executive"):
         query = {"$or": [{"partner_id": user_id}, {"partner_id": str(current_user.get("_id", ""))}]}

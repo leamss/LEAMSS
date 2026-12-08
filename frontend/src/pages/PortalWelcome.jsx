@@ -119,6 +119,7 @@ const MODULE_META = {
   audit_log:            { label: 'Audit Logs',          icon: ScrollText },
   compliance_reports:   { label: 'Compliance Reports',  icon: ScrollText },
   activity_log:         { label: 'Activity Log',        icon: ScrollText },
+  case_manager_portal:  { label: 'Case Manager Portal', icon: Briefcase },
 };
 
 export default function PortalWelcome() {
@@ -360,6 +361,10 @@ export default function PortalWelcome() {
       return;
     }
 
+    if (moduleKey === 'case_manager_portal') {
+      navigate('/?portal=case-manager');
+      return;
+    }
     if (typeof moduleKey === 'string' && moduleKey.startsWith('/')) {
       navigate(moduleKey);
       return;
@@ -421,6 +426,12 @@ export default function PortalWelcome() {
   const theme = DEPT_THEMES[user.department] || DEPT_THEMES.it;
   const DeptIcon = theme.icon;
   const rawModules = user.ui_modules || [];
+  const deptLower = String(user.department || '').trim().toLowerCase();
+  const roleLower = String(user.rbac_role || user.role || '').trim().toLowerCase();
+  const isComplianceDept =
+    deptLower === 'compliance' ||
+    deptLower.includes('compliance') ||
+    roleLower.includes('compliance');
   const hasLeaveApprovalRight = (user.permissions || []).some(p => p.startsWith('leave.approve.')) ||
     ['admin_owner', 'admin', 'hr_head', 'hr_admin', 'sales_manager', 'sales_head', 'ops_head', 'case_manager_lead', 'marketing_head', 'accounts_head', 'it_head'].includes(user.rbac_role || user.role);
   const modules = [...rawModules];
@@ -430,6 +441,12 @@ export default function PortalWelcome() {
   if (!modules.includes('growth_pool')) {
     modules.push('growth_pool');
   }
+  if (isComplianceDept && !modules.includes('case_manager_portal')) {
+    modules.push('case_manager_portal');
+  }
+  const displayModules = modules
+    .filter((m) => m !== 'my_incentives' && m !== 'call_log' && (isComplianceDept || m !== 'case_manager_portal'))
+    .concat(modules.includes('my_crm') ? [] : ['my_crm']);
 
   return (
     <div className="min-h-screen bg-slate-50" data-testid="portal-welcome">
@@ -963,7 +980,7 @@ export default function PortalWelcome() {
           <button onClick={() => isAccessUnlocked && navigate('/portal/performance')} className={`text-left transition-transform ${isAccessUnlocked ? 'hover:scale-[1.02]' : 'opacity-60 cursor-not-allowed'}`} data-testid="stat-performance-link">
             <StatCard icon={TrendingUp} label="Performance" value="Score" hint="KPIs & Day Factor" color="text-teal-600" testid="stat-performance" />
           </button>
-          <StatCard icon={Sparkles} label="Modules" value={`${modules.length}`} hint={isAccessUnlocked ? "unlocked & ready" : "locked"} color="text-leamss-red-600" testid="stat-modules" />
+          <StatCard icon={Sparkles} label="Modules" value={`${displayModules.length}`} hint={isAccessUnlocked ? "unlocked & ready" : "locked"} color="text-leamss-red-600" testid="stat-modules" />
         </div>
 
         {/* ── YOUR ACCESS ── */}
@@ -979,7 +996,7 @@ export default function PortalWelcome() {
                 Your Access
               </h3>
               <p className="text-xs text-slate-500">
-                {modules.filter((m) => m !== 'my_incentives' && m !== 'call_log').concat(modules.includes('my_crm') ? [] : ['my_crm']).length} module{modules.length === 1 ? '' : 's'} granted via your role
+                {displayModules.length} module{displayModules.length === 1 ? '' : 's'} granted via your role
               </p>
             </div>
             {isAccessUnlocked && totpStatus?.can_self_reset_mfa && (
@@ -1011,13 +1028,11 @@ export default function PortalWelcome() {
                 </p>
               </div>
             </div>
-          ) : modules.length === 0 ? (
+          ) : displayModules.length === 0 ? (
             <p className="text-slate-500 text-sm italic">No modules assigned yet. Contact your admin.</p>
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-              {modules
-                .filter((m) => m !== 'my_incentives' && m !== 'call_log')
-                .concat(modules.includes('my_crm') ? [] : ['my_crm'])
+              {displayModules
                 .map((m) => {
                   let metaFromPath = null;
                   if (typeof m === 'string' && m.startsWith('/')) {
