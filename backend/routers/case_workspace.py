@@ -62,8 +62,6 @@ from core.document_security import (
     classify_sensitivity,
     generate_ephemeral_preview_token,
     verify_ephemeral_preview_token,
-    watermark_pdf_bytes,
-    watermark_image_bytes,
 )
 from services.audit_service import log_action
 
@@ -1568,16 +1566,23 @@ async def register_vault_credential(
     """Register portal login credential (stored encrypted via Vault provider)."""
     await CaseAccessService.verify_case_access(case_id, current_user, "case.update")
 
-    result = await VaultService.register_credential(
-        case_id=case_id,
-        portal_name=payload.portal_name,
-        username_or_id=payload.username_or_id,
-        secret_value=payload.secret_value,
-        actor_id=current_user.get("id"),
-        actor_email=current_user.get("email"),
-        portal_url=payload.portal_url,
-        notes=payload.notes,
-    )
+    try:
+        result = await VaultService.register_credential(
+            case_id=case_id,
+            portal_name=payload.portal_name,
+            username_or_id=payload.username_or_id,
+            secret_value=payload.secret_value,
+            actor_id=current_user.get("id"),
+            actor_email=current_user.get("email"),
+            portal_url=payload.portal_url,
+            notes=payload.notes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        logger.exception("Failed to store Vault credential for case %s", case_id)
+        raise HTTPException(status_code=500, detail=f"Failed to store Vault credential: {e}") from e
+
     is_wl, norm_origin, wl_reason = validate_gov_portal_url(payload.portal_url)
     result["autofill_whitelisted"] = is_wl
     result["autofill_origin"] = norm_origin if is_wl else None
@@ -1725,7 +1730,7 @@ async def get_document_preview_token(
     doc_id: str,
     current_user: dict = Depends(get_current_user),
 ):
-    """Generate a short-lived (15 min) ephemeral token for watermarked preview."""
+    """Generate a short-lived (15 min) ephemeral token for secure document preview."""
     await CaseAccessService.verify_case_access(case_id, current_user, "document.preview")
     
     token = generate_ephemeral_preview_token(
@@ -1744,7 +1749,7 @@ async def get_document_preview_token(
 
 @router.get("/preview-stream/{token}")
 async def stream_watermarked_preview(token: str, request: Request):
-    """Serve watermarked preview stream using ephemeral preview token."""
+    """Serve document preview stream using ephemeral preview token without adding watermarks."""
     try:
         payload = verify_ephemeral_preview_token(token)
     except ValueError as e:
@@ -1762,24 +1767,16 @@ async def stream_watermarked_preview(token: str, request: Request):
     if not file_path or not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="File missing on disk")
 
-    mime = doc.get("mime_type") or "application/pdf"
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    watermark_label = f"LEAMSS CONFIDENTIAL - {viewer_email} - {now_str}"
+    file_name = doc.get("file_name") or doc.get("filename") or os.path.basename(file_path) or "document"
+    mime = (
+        doc.get("mime_type")
+        or doc.get("content_type")
+        or ("application/pdf" if str(file_name).lower().endswith(".pdf") else "application/octet-stream")
+    )
+    media_type = "application/pdf" if "pdf" in mime.lower() else mime
 
     with open(file_path, "rb") as f:
         file_bytes = f.read()
-
-    # Apply watermarking
-    if "pdf" in mime.lower():
-        watermarked_bytes = watermark_pdf_bytes(file_bytes, watermark_label)
-        media_type = "application/pdf"
-    elif any(img_t in mime.lower() for img_t in ("image", "png", "jpeg", "jpg")):
-        watermarked_bytes = watermark_image_bytes(file_bytes, watermark_label, mime)
-        media_type = mime
-    else:
-        # Non-renderable format: return raw bytes
-        watermarked_bytes = file_bytes
-        media_type = mime
 
     # Log preview audit event
     await log_action(
@@ -1787,12 +1784,12 @@ async def stream_watermarked_preview(token: str, request: Request):
         action="document.preview_viewed",
         user_id=payload.get("sub"),
         user_name=viewer_email,
-        summary={"doc_id": doc_id, "case_id": case_id, "file_name": doc.get("file_name")},
+        summary={"doc_id": doc_id, "case_id": case_id, "file_name": file_name},
         ip=request.client.host if request.client else "unknown",
     )
 
     return Response(
-        content=watermarked_bytes,
+        content=file_bytes,
         media_type=media_type,
-        headers={"Content-Disposition": f"inline; filename=preview_{doc.get('file_name', 'document')}"},
+        headers={"Content-Disposition": f'inline; filename="{file_name}"'},
     )

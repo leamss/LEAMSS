@@ -95,7 +95,11 @@ class LocalEncryptedVaultProvider(BaseVaultProvider):
       to allow safe key rotation and zero-downtime re-encryption.
     """
 
-    def __init__(self, seed_secret: Optional[str] = None):
+    def __init__(
+        self,
+        seed_secret: Optional[str] = None,
+        fallback_seeds: Optional[List[str]] = None,
+    ):
         raw_seed = (
             seed_secret
             or os.environ.get("VAULT_MASTER_KEY")
@@ -127,10 +131,14 @@ class LocalEncryptedVaultProvider(BaseVaultProvider):
         key_bytes = hashlib.sha256(raw_seed.encode("utf-8")).digest()
         self._fernet = Fernet(base64.urlsafe_b64encode(key_bytes))
 
-        # Dynamic previous keys for zero-downtime key rotation from env (no hardcoded seeds)
+        # Dynamic previous keys for zero-downtime key rotation from env
         self._fallbacks: List[Fernet] = []
         raw_fallbacks = os.environ.get("VAULT_PREVIOUS_KEYS") or os.environ.get("VAULT_FALLBACK_KEYS") or ""
-        for fb_seed in [s.strip() for s in raw_fallbacks.split(",") if s.strip()]:
+        all_fallbacks = [s.strip() for s in raw_fallbacks.split(",") if s.strip()]
+        for extra_seed in fallback_seeds or []:
+            if extra_seed and extra_seed not in all_fallbacks:
+                all_fallbacks.append(extra_seed)
+        for fb_seed in all_fallbacks:
             if fb_seed != raw_seed:
                 fb_key = hashlib.sha256(fb_seed.encode("utf-8")).digest()
                 self._fallbacks.append(Fernet(base64.urlsafe_b64encode(fb_key)))
@@ -174,11 +182,36 @@ class CloudSecretVaultProvider(BaseVaultProvider):
         return True
 
 
+def _derive_server_vault_seed() -> Optional[str]:
+    """Derive a stable server vault key from deployed backend secrets if VAULT_MASTER_KEY is unset."""
+    server_secret = (
+        os.environ.get("JWT_SECRET")
+        or os.environ.get("MONGO_URL")
+    )
+    if not server_secret and os.environ.get("ENVIRONMENT") != "test":
+        try:
+            from core.auth import JWT_SECRET as AUTH_JWT_SECRET
+            server_secret = AUTH_JWT_SECRET
+        except Exception:
+            server_secret = None
+    if not server_secret:
+        return None
+    return hashlib.sha256(f"leamss_vault_derived_v1:{server_secret}".encode("utf-8")).hexdigest()
+
+
 # Factory
 def get_vault_provider() -> BaseVaultProvider:
     provider_type = os.environ.get("VAULT_PROVIDER", "local").lower()
     if provider_type in ("gcp", "aws", "cloud"):
         return CloudSecretVaultProvider()
+
+    explicit_key = os.environ.get("VAULT_MASTER_KEY") or os.environ.get("VAULT_KEY")
+    derived_seed = _derive_server_vault_seed()
+    if explicit_key:
+        fallbacks = [derived_seed] if derived_seed and derived_seed != explicit_key else []
+        return LocalEncryptedVaultProvider(seed_secret=explicit_key, fallback_seeds=fallbacks)
+    if derived_seed:
+        return LocalEncryptedVaultProvider(seed_secret=derived_seed)
     return LocalEncryptedVaultProvider()
 
 

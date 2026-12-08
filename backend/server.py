@@ -241,6 +241,14 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    import logging
+    from fastapi.responses import JSONResponse
+    logging.getLogger("leamss.server").exception("Unhandled server exception on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
 @app.on_event("startup")
 async def startup():
     import asyncio

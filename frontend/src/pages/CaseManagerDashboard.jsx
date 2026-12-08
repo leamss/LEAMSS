@@ -614,7 +614,7 @@ const loadCaseDetails = async (caseId) => {
     }));
   };
 
-  // View document in new tab with ephemeral watermarking
+  // View document in new tab
   const viewDocument = async (fileId, filename) => {
     try {
       if (selectedCase?.id) {
@@ -625,7 +625,7 @@ const loadCaseDetails = async (caseId) => {
             getAuthHeader()
           );
           if (tokRes.data?.preview_url) {
-            toast.info('Opening secure watermarked document preview...');
+            toast.info('Opening document preview...');
             const previewUrl = `${BACKEND_URL}${tokRes.data.preview_url}`;
             window.open(previewUrl, '_blank', 'noopener,noreferrer');
             return;

@@ -1,11 +1,11 @@
 """Documents Router"""
 import logging
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 from core.database import db, documents_col, cases_col, notifications_col, audit_logs_col, users_col, case_steps_col, sales_col, pre_assessments_col
 from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
 from core.case_access_service import CaseAccessService
-from core.document_security import classify_sensitivity, watermark_pdf_bytes, watermark_image_bytes
+from core.document_security import classify_sensitivity
 from core.services import create_notification, notify_role, log_activity
 from core.email_service import send_document_review_email
 from services.audit_service import log_action
@@ -540,26 +540,6 @@ async def view_document(
 
     filename = doc.get("filename") or os.path.basename(disk_path)
     media_type = doc.get("content_type", "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream")
-    sensitivity = doc.get("sensitivity_tier") or classify_sensitivity(doc.get("document_type")).value
-    if doc.get("case_id") and sensitivity in ("sensitive_identity", "highly_restricted"):
-        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        viewer_label = f"LEAMSS CONFIDENTIAL - {current_user.get('email', 'Staff')} - {now_str}"
-        with open(disk_path, "rb") as f:
-            raw_bytes = f.read()
-        if "pdf" in media_type.lower():
-            wm_bytes = watermark_pdf_bytes(raw_bytes, viewer_label)
-            return Response(
-                content=wm_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename="{filename}"'},
-            )
-        elif any(img_t in media_type.lower() for img_t in ("image", "png", "jpeg", "jpg")):
-            wm_bytes = watermark_image_bytes(raw_bytes, viewer_label, media_type)
-            return Response(
-                content=wm_bytes,
-                media_type=media_type,
-                headers={"Content-Disposition": f'inline; filename="{filename}"'},
-            )
 
     return FileResponse(
         disk_path,

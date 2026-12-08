@@ -182,7 +182,7 @@ const MASTER_AUTHORITIES = [
 
 const GRANULAR_ACTION_OPTIONS = [
   { id: 'case.view', label: 'View Case Metadata & Applications', default: true },
-  { id: 'document.preview', label: 'Preview Watermarked Documents', default: true },
+  { id: 'document.preview', label: 'Preview Documents', default: true },
   { id: 'document.upload', label: 'Upload Case Documents', default: false },
   { id: 'case.update', label: 'Update Case & Application Records', default: false },
   { id: 'document.download', label: 'Download Documents', default: false },
