@@ -10,6 +10,7 @@ from core.database import (
 )
 pre_assessments_col = db["pre_assessments"]
 from core.auth import get_current_user
+from core.case_access_service import CaseAccessService
 from core.services import create_notification, notify_users, log_activity
 from core.email_service import send_case_step_update_email
 import uuid
@@ -269,17 +270,73 @@ async def _enrich_cases(cases):
 
 @router.get("")
 async def get_cases(current_user: dict = Depends(get_current_user)):
+    uid = str(current_user.get("id") or "")
+    role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+
+    # Include cases accessible via active temporary grants (not revoked & not expired)
+    active_grants_by_case = {}
+    if role not in ("admin", "admin_owner", "super_admin", "director", "client", "partner") and uid:
+        now = datetime.now(timezone.utc)
+        async for g in db["case_access_grants"].find(
+            {"user_id": uid, "revoked_at": None, "expires_at": {"$gt": now}},
+            {"_id": 0},
+        ).sort("created_at", -1):
+            cid = str(g.get("case_id") or "")
+            if not cid:
+                continue
+            existing = active_grants_by_case.get(cid)
+            perms = list(g.get("permissions") or [])
+            scope = g.get("resource_scope") or "case"
+            exp = g.get("expires_at")
+            if not existing:
+                active_grants_by_case[cid] = {
+                    "permissions": perms,
+                    "resource_scope": scope,
+                    "expires_at": exp,
+                    "granted_by": g.get("granted_by_email") or g.get("granted_by"),
+                }
+            else:
+                existing["permissions"] = list(dict.fromkeys(existing["permissions"] + perms))
+                if existing["resource_scope"] == "documents" and scope != "documents":
+                    existing["resource_scope"] = scope
+                if exp and (not existing["expires_at"] or exp > existing["expires_at"]):
+                    existing["expires_at"] = exp
+
+    granted_case_ids = list(active_grants_by_case.keys())
+
     query = {}
-    if current_user["role"] == "case_manager":
-        query["case_manager_id"] = current_user["id"]
-    elif current_user["role"] == "client":
-        # query["client_id"] = current_user["id"]
-        query["$or"] = [{"client_id": current_user["id"]}, {"spouse_id": current_user["id"]}]
-    elif current_user["role"] == "partner":
-        query["partner_id"] = current_user["id"]
-    
+    if role in ("case_manager", "coordinator", "case_coordinator", "operations_coordinator"):
+        or_clauses = [
+            {"case_manager_id": uid},
+            {"secondary_case_managers": uid},
+            {"coordinators": uid},
+            {"coordinator_id": uid},
+        ]
+        if granted_case_ids:
+            or_clauses.append({"id": {"$in": granted_case_ids}})
+        query["$or"] = or_clauses
+    elif role == "client":
+        query["$or"] = [{"client_id": uid}, {"spouse_id": uid}]
+    elif role == "partner":
+        query["partner_id"] = uid
+
     cases = await cases_col.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return await _enrich_cases(cases)
+    enriched = await _enrich_cases(cases)
+
+    # Annotate cases visible via an active temporary grant so UI can display grant badge & expiry
+    for c in enriched:
+        cid = str(c.get("id") or "")
+        is_primary = str(c.get("case_manager_id") or "") == uid
+        grant = active_grants_by_case.get(cid)
+        if grant and not is_primary:
+            c["access_via_temporary_grant"] = True
+            c["temporary_grant_permissions"] = grant["permissions"]
+            c["temporary_grant_resource_scope"] = grant["resource_scope"]
+            exp = grant["expires_at"]
+            c["temporary_grant_expires_at"] = exp.isoformat() if isinstance(exp, datetime) else exp
+            c["temporary_grant_granted_by"] = grant["granted_by"]
+
+    return enriched
 
 
 @router.get("/unassigned")
@@ -645,9 +702,7 @@ async def get_overdue_steps(current_user: dict = Depends(get_current_user)):
 
 @router.get("/{case_id}")
 async def get_case(case_id: str, current_user: dict = Depends(get_current_user)):
-    case = await cases_col.find_one({"id": case_id}, {"_id": 0})
-    if not case:
-        raise HTTPException(status_code=404, detail="Case not found")
+    case = await CaseAccessService.verify_case_access(case_id, current_user, "case.view")
     
     client = await users_col.find_one({"id": case.get("client_id")}, {"_id": 0, "password": 0})
     product = await products_col.find_one({"id": case.get("product_id")}, {"_id": 0})
@@ -759,18 +814,55 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
     for f in ["created_at", "updated_at"]:
         if isinstance(case.get(f), datetime):
             case[f] = case[f].isoformat()
-    
+
+    # Attach temporary grant metadata if caller is accessing via temporary grant (not permanent owner/admin/head)
+    uid = str(current_user.get("id") or "")
+    role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    secondaries = [str(x) for x in (case.get("secondary_case_managers") or [])]
+    is_permanent = (
+        role in ("admin", "admin_owner", "super_admin", "director", "case_manager_lead", "operations_head", "case_head")
+        or str(case.get("case_manager_id") or "") == uid
+        or uid in secondaries
+        or str(case.get("client_id") or "") == uid
+    )
+    if not is_permanent and uid:
+        now = datetime.now(timezone.utc)
+        merged_perms = []
+        effective_scope = None
+        latest_exp = None
+        granted_by = None
+        async for g in db["case_access_grants"].find(
+            {"case_id": case["id"], "user_id": uid, "revoked_at": None, "expires_at": {"$gt": now}},
+            {"_id": 0},
+        ).sort("created_at", -1):
+            for p in (g.get("permissions") or []):
+                if p not in merged_perms:
+                    merged_perms.append(p)
+            sc = g.get("resource_scope") or "case"
+            if effective_scope is None or (effective_scope == "documents" and sc != "documents"):
+                effective_scope = sc
+            exp = g.get("expires_at")
+            if exp and (latest_exp is None or exp > latest_exp):
+                latest_exp = exp
+            if not granted_by:
+                granted_by = g.get("granted_by_email") or g.get("granted_by")
+
+        if merged_perms:
+            case["access_via_temporary_grant"] = True
+            case["temporary_grant_permissions"] = merged_perms
+            case["temporary_grant_resource_scope"] = effective_scope or "case"
+            case["temporary_grant_expires_at"] = latest_exp.isoformat() if isinstance(latest_exp, datetime) else latest_exp
+            case["temporary_grant_granted_by"] = granted_by
+
     return case
 
 
 @router.post("/update-step")
 async def update_step(request: StepUpdate, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "case_manager"]:
-        raise HTTPException(status_code=403, detail="Only admin or case manager can update steps")
-
     case = await cases_col.find_one({"$or": [{"id": request.case_id}, {"case_id": request.case_id}]}, {"_id": 0})
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
+    await CaseAccessService.verify_case_access(case["id"], current_user, "case.update")
 
     effective_case_id = case.get("id") or request.case_id
     case_number = case.get("case_id")

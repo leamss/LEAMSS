@@ -1,0 +1,100 @@
+{
+  "manifest_version": 3,
+  "name": "LEAMSS Vault Auto-Fill",
+  "version": "1.1.0",
+  "description": "Zero-visibility, domain-locked Government Portal protected hash-to-password converter integrated with the LEAMSS Credential Vault.",
+  "permissions": [
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://localhost:3000/*",
+    "http://localhost:8001/*",
+    "https://app.leamss.com/*",
+    "https://api.leamss.com/*",
+    "https://online.immi.gov.au/*",
+    "https://skillselect.gov.au/*",
+    "https://immi.homeaffairs.gov.au/*",
+    "https://www.vetassess.com.au/*",
+    "https://vetassess.com.au/*",
+    "https://portal.vetassess.com.au/*",
+    "https://www.acs.org.au/*",
+    "https://portal.acs.org.au/*",
+    "https://portal.engineersaustralia.org.au/*",
+    "https://myportal.engineersaustralia.org.au/*",
+    "https://liveinmelbourne.vic.gov.au/*",
+    "https://migration.wa.gov.au/*",
+    "https://migration.qld.gov.au/*",
+    "https://migration.sa.gov.au/*",
+    "https://www.nsw.gov.au/*",
+    "https://canberrayourfuture.com.au/*",
+    "https://migration.tas.gov.au/*",
+    "https://theterritory.com.au/*",
+    "https://portal-portail.apps.cic.gc.ca/*",
+    "https://ircc.canada.ca/*",
+    "https://onlineservices-servicesenligne.cic.gc.ca/*",
+    "https://clegc-gckey.gc.ca/*",
+    "https://www.wes.org/*",
+    "https://applications.wes.org/*",
+    "https://apply-to-visit-or-stay-in-the-uk.homeoffice.gov.uk/*",
+    "https://online.immigration.govt.nz/*",
+    "https://my.uscis.gov/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost:3000/*",
+        "https://app.leamss.com/*"
+      ],
+      "js": [
+        "portal_bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost:8001/api/case-workspace/vault/autofill-test-portal*",
+        "https://online.immi.gov.au/*",
+        "https://skillselect.gov.au/*",
+        "https://immi.homeaffairs.gov.au/*",
+        "https://www.vetassess.com.au/*",
+        "https://vetassess.com.au/*",
+        "https://portal.vetassess.com.au/*",
+        "https://www.acs.org.au/*",
+        "https://portal.acs.org.au/*",
+        "https://portal.engineersaustralia.org.au/*",
+        "https://myportal.engineersaustralia.org.au/*",
+        "https://liveinmelbourne.vic.gov.au/*",
+        "https://migration.wa.gov.au/*",
+        "https://migration.qld.gov.au/*",
+        "https://migration.sa.gov.au/*",
+        "https://www.nsw.gov.au/*",
+        "https://canberrayourfuture.com.au/*",
+        "https://migration.tas.gov.au/*",
+        "https://theterritory.com.au/*",
+        "https://portal-portail.apps.cic.gc.ca/*",
+        "https://ircc.canada.ca/*",
+        "https://onlineservices-servicesenligne.cic.gc.ca/*",
+        "https://clegc-gckey.gc.ca/*",
+        "https://www.wes.org/*",
+        "https://applications.wes.org/*",
+        "https://apply-to-visit-or-stay-in-the-uk.homeoffice.gov.uk/*",
+        "https://online.immigration.govt.nz/*",
+        "https://my.uscis.gov/*"
+      ],
+      "js": [
+        "whitelist.js",
+        "paste_interceptor.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "LEAMSS Vault Auto-Fill"
+  }
+}

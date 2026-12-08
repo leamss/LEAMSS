@@ -218,6 +218,8 @@ from routers.crm_sales import router as crm_sales_router
 from routers.crm_website_leads import router as crm_website_leads_router
 from routers.salesperson_activity import router as salesperson_activity_router
 from routers.integrations import router as integrations_router
+from routers.case_workspace import router as case_workspace_router
+from routers.case_mailbox import router as case_mailbox_router
 
 app = FastAPI(title="LEAMSS Portal API", version="3.0")
 
@@ -591,6 +593,20 @@ async def startup():
                 except Exception as e:
                     print(f"[Attendance Scheduler ERROR] {e}")
 
+                # Client Case Mailbox — automatic 30-second live Google Workspace / SES S3 sync
+                try:
+                    from services.case_mailbox_service import CaseMailboxService
+                    _digest_scheduler.add_job(
+                        CaseMailboxService.auto_sync_workspace_tick,
+                        "interval",
+                        seconds=30,
+                        id="case_mailbox_workspace_autosync",
+                        replace_existing=True,
+                        max_instances=1,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+
                 _digest_scheduler.start()
                 app.state.digest_scheduler = _digest_scheduler
                 try:
@@ -598,6 +614,7 @@ async def startup():
                 except Exception:
                     pass
                 print("[Phase18.7] Client-error digest scheduler started (30 min interval)")
+                print("[CaseMailbox] Live auto-sync scheduler active (30s interval)")
             except Exception as e:
                 print(f"[Phase18.7 scheduler ERROR] {e}")
     except Exception as e:
@@ -899,7 +916,8 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           eoi_backlog_router, bulk_assessments_router, fee_master_router, email_settings_router, email_templates_router, whatsapp_templates_router, whatsapp_chat_router, public_resume_router, migroto_router,
           product_master_router,
           crm_communication_router, crm_telephony_router, crm_activities_router, crm_sales_router,
-          crm_website_leads_router, salesperson_activity_router, integrations_router]:
+          crm_website_leads_router, salesperson_activity_router, integrations_router,
+          case_workspace_router, case_mailbox_router]:
     app.include_router(r, prefix="/api")
 
 

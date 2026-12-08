@@ -23,7 +23,7 @@ import {
   Lock, Download, FileCheck, ArrowLeft, Calendar, Shield, 
   FolderOpen, AlertTriangle, FileUp, Eye, ChevronRight, MessageSquare,
   CreditCard, Loader2, IndianRupee, ExternalLink, TrendingUp, Brain, FileSearch, LayoutDashboard, ClipboardList, Workflow,
-  BookOpen, Star, Users, Gift, CalendarClock, Calculator, Scan
+  BookOpen, Star, Users, Gift, CalendarClock, Calculator, Scan, Mail
 } from 'lucide-react';
 import SatisfactionSurvey from '@/pages/SatisfactionSurvey';
 import KnowledgeBase from '@/pages/KnowledgeBase';
@@ -83,6 +83,7 @@ const ClientDashboard = () => {
   const [previewDocModal, setPreviewDocModal] = useState(null);
   const [previewBlobUrl, setPreviewBlobUrl] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [sharedLetters, setSharedLetters] = useState([]);
 
   const handlePreviewDocument = async (doc) => {
     if (!doc?.id) return;
@@ -196,11 +197,13 @@ const ClientDashboard = () => {
       if (casesRes.data.length > 0) {
         const theCase = casesRes.data[0];
         setCaseData(theCase);
-        const [docsResponse, infoSheetRes] = await Promise.all([
+        const [docsResponse, infoSheetRes, sharedLettersRes] = await Promise.all([
           axios.get(`${API}/documents/case/${theCase.id}`, getAuthHeader()),
-          axios.get(`${API}/cases/${theCase.id}/information-sheet`, getAuthHeader()).catch(() => ({ data: { exists: false, data: {} } }))
+          axios.get(`${API}/cases/${theCase.id}/information-sheet`, getAuthHeader()).catch(() => ({ data: { exists: false, data: {} } })),
+          axios.get(`${API}/case-workspace/${theCase.id}/shared-letters`, getAuthHeader()).catch(() => ({ data: { shared_letters: [] } })),
         ]);
         setDocuments(docsResponse.data);
+        setSharedLetters(sharedLettersRes.data?.shared_letters || []);
         if (infoSheetRes.data?.exists) {
           setInfoSheet(infoSheetRes.data.data);
           setInfoSheetCompletion(infoSheetRes.data.completion || {});
@@ -522,6 +525,32 @@ const ClientDashboard = () => {
     }
   };
 
+  const handleSharedAttachment = async (letterId, att, inline = false) => {
+    if (!caseData?.id || !att?.id) return;
+    try {
+      const response = await axios.get(
+        `${API}/case-workspace/${caseData.id}/shared-letters/${letterId}/attachments/${att.id}?inline=${inline ? 'true' : 'false'}`,
+        { ...getAuthHeader(), responseType: 'blob' }
+      );
+      const contentType = response.headers['content-type'] || att.content_type || 'application/octet-stream';
+      const blob = new Blob([response.data], { type: contentType });
+      const url = window.URL.createObjectURL(blob);
+      if (inline) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } else {
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', att.filename || 'attachment');
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        toast.success('Document downloaded');
+      }
+    } catch (error) {
+      toast.error(inline ? 'Failed to view attachment' : 'Failed to download attachment');
+    }
+  };
+
   const getProgressPercentage = () => {
     if (!caseData || !caseData.steps || !caseData.steps.length) return 0;
     const completed = caseData.steps.filter(s => s.status === 'completed').length;
@@ -630,6 +659,7 @@ const ClientDashboard = () => {
     {
       groupLabel: 'Communication',
       items: [
+        { id: 'shared-letters', icon: Mail, label: 'Official Letters', badge: sharedLetters.length, badgeColor: 'bg-[#2a777a]', onClick: () => setActiveTab('shared-letters') },
         { id: 'messages', icon: MessageSquare, label: 'Messages', onClick: () => setActiveTab('messages') },
         { id: 'tickets', icon: MessageSquare, label: 'Support Tickets', onClick: () => setActiveTab('tickets') },
       ]
@@ -659,7 +689,7 @@ const ClientDashboard = () => {
   const clientPageTitle = {
     overview: 'Overview', documents: 'Documents & Workflow', 
     uploaded: 'My Uploads', tickets: 'Support Tickets', 'info-sheet': 'Case Intake Form',
-    payments: 'Payments',
+    payments: 'Payments', 'shared-letters': 'Official Letters & Shared Emails',
     'knowledge-base': 'Help Center', survey: 'Rate Experience', appointments: 'Appointments',
     referrals: 'Refer a Friend', timeline: 'Case Timeline',
     journey: 'My Case Journey', messages: 'Messages', profile: 'My Profile',
@@ -1738,6 +1768,136 @@ const ClientDashboard = () => {
                     </div>
                   )}
                 </>
+              )}
+
+              {/* Official Letters & Shared Emails Tab */}
+              {activeTab === 'shared-letters' && (
+                <div className="space-y-4">
+                  <Card className="p-5 border-slate-200">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                          <Mail className="h-5 w-5 text-[#2a777a]" />
+                          Official Letters &amp; Shared Case Emails
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Government letters and case updates explicitly shared with you by your Case Manager.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" className="text-xs">
+                          {sharedLetters.length} shared
+                        </Badge>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={loadData}
+                          className="h-8 text-xs"
+                        >
+                          Refresh
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+
+                  {sharedLetters.length === 0 ? (
+                    <Card className="p-10 text-center border-dashed border-slate-300">
+                      <Mail className="h-10 w-10 text-slate-300 mx-auto mb-2" />
+                      <p className="text-sm font-medium text-slate-600">No shared letters yet</p>
+                      <p className="text-xs text-slate-400 mt-1">
+                        When your Case Manager shares an official letter or email from your case mailbox, it will appear here.
+                      </p>
+                    </Card>
+                  ) : (
+                    <div className="space-y-3">
+                      {sharedLetters.map((letter) => (
+                        <Card key={letter.id} className="p-5 border-slate-200 space-y-3">
+                          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h4 className="text-sm font-bold text-slate-900">
+                                  {letter.subject || '(No Subject)'}
+                                </h4>
+                                <Badge className="bg-purple-50 text-purple-700 border border-purple-200 uppercase text-[10px]">
+                                  {(letter.category || 'correspondence').replace(/_/g, ' ')}
+                                </Badge>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 mt-1">
+                                {letter.received_at && (
+                                  <span>Received: {new Date(letter.received_at).toLocaleString()}</span>
+                                )}
+                                {letter.shared_at && (
+                                  <span className="text-[#2a777a] font-medium">
+                                    Shared: {new Date(letter.shared_at).toLocaleString()}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {letter.share_note && (
+                            <div className="bg-purple-50 border border-purple-200 rounded-lg px-3 py-2 text-xs text-purple-900">
+                              <span className="font-semibold">Note from Case Manager: </span>
+                              {letter.share_note}
+                            </div>
+                          )}
+
+                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                            {letter.body_text || '(No text content)'}
+                          </div>
+
+                          {(letter.attachments || []).length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <span className="text-[11px] font-medium text-slate-500">Attachments:</span>
+                              {letter.attachments.map((att) => (
+                                <div
+                                  key={att.id}
+                                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-white border border-slate-200 text-xs text-slate-700"
+                                >
+                                  <FileText className="h-3.5 w-3.5 text-[#2a777a] flex-shrink-0" />
+                                  <span className="font-medium">{att.filename}</span>
+                                  <div className="flex items-center gap-1 ml-1">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handleSharedAttachment(letter.id, att, true)}
+                                      className="h-6 px-2 text-[11px] gap-1 border-slate-200 text-slate-700 hover:bg-slate-50"
+                                      data-testid={`view-shared-att-${att.id}`}
+                                      title="View attachment"
+                                    >
+                                      <Eye className="h-3 w-3" /> View
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handleSharedAttachment(letter.id, att, false)}
+                                      className="h-6 px-2 text-[11px] gap-1 border-slate-200 text-slate-700 hover:bg-slate-50"
+                                      data-testid={`download-shared-att-${att.id}`}
+                                      title="Download attachment"
+                                    >
+                                      <Download className="h-3 w-3" /> Download
+                                    </Button>
+                                  </div>
+                                  {att.saved_as_document_id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveTab('documents')}
+                                      className="text-[10px] text-[#2a777a] font-semibold underline ml-1"
+                                    >
+                                      View in Documents
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </Card>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* Messages Tab */}

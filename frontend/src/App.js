@@ -141,6 +141,7 @@ import ClientPortalLogin from '@/pages/client-portal/ClientPortalLogin';
 import ClientPortalDashboard from '@/pages/client-portal/ClientPortalDashboard';
 import AdminClientPortalPreview from '@/pages/admin/AdminClientPortalPreview';
 import PublicProposalView from '@/pages/PublicProposalView';
+import StandaloneWebmail from '@/pages/StandaloneWebmail';
 import { useLocation } from 'react-router-dom';
 import '@/App.css';
 
@@ -187,6 +188,8 @@ function App() {
           <Route path="/cockpit/resume/*" element={<ResumeDirectViewer />} />
           {/* ─── Phase 14: LEAMSS Public Brand Experience (no auth) ─── */}
           <Route path="/start" element={<MegaLanding />} />
+          {/* Standalone Client Case Mailbox Chrome Webmail */}
+          <Route path="/webmail" element={<StandaloneWebmail />} />
           <Route path="/eligibility" element={<MegaLanding />} />
           <Route path="/calculator" element={<MegaLanding />} />
           <Route path="/points-calculator" element={<MegaLanding />} />

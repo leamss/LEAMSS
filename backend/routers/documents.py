@@ -1,11 +1,14 @@
 """Documents Router"""
 import logging
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from core.database import db, documents_col, cases_col, notifications_col, audit_logs_col, users_col, case_steps_col, sales_col, pre_assessments_col
 from core.auth import get_current_user
+from core.case_access_service import CaseAccessService
+from core.document_security import classify_sensitivity, watermark_pdf_bytes, watermark_image_bytes
 from core.services import create_notification, notify_role, log_activity
 from core.email_service import send_document_review_email
+from services.audit_service import log_action
 from pydantic import BaseModel
 from typing import Optional, List
 import uuid, os
@@ -55,6 +58,9 @@ async def _log(user_id, action, entity_type, entity_id=None, details=None):
 
 @router.get("/case/{case_id}")
 async def get_case_documents(case_id: str, current_user: dict = Depends(get_current_user)):
+    if case_id == "none":
+        return []
+    await CaseAccessService.verify_case_access(case_id, current_user, "document.metadata.view")
     docs = await documents_col.find({"case_id": case_id}, {"_id": 0}).sort("uploaded_at", -1).to_list(500)
     if docs:
         user_ids = set()
@@ -124,9 +130,7 @@ async def upload_document(
     additional_doc_id: Optional[str] = Form(None),
     current_user: dict = Depends(get_current_user)
 ):
-    case = await cases_col.find_one({"id": case_id})
-    if not case:
-        raise HTTPException(status_code=404, detail="Case not found")
+    case = await CaseAccessService.verify_case_access(case_id, current_user, "document.upload")
 
     # Collect all files uploaded
     all_files: List[UploadFile] = []
@@ -169,15 +173,18 @@ async def upload_document(
         with open(file_path, "wb") as f:
             f.write(content)
         
+        sensitivity = classify_sensitivity(document_type).value
         doc = {
             "id": file_id,
             "case_id": case_id,
+            "client_id": case.get("client_id"),
             "step_name": step_name,
             "document_type": document_type,
             "filename": single_file.filename,
             "file_path": file_path,
             "file_size": len(content),
             "content_type": single_file.content_type,
+            "sensitivity_tier": sensitivity,
             "status": "pending",
             "uploaded_by": current_user["id"],
             "uploader_name": current_user.get("name", ""),
@@ -430,7 +437,10 @@ async def download_document(file_id: str, current_user: dict = Depends(get_curre
 
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    
+
+    if doc.get("case_id"):
+        await CaseAccessService.verify_document_access(doc, current_user, "document.download")
+
     # ENFORCEMENT: Check if document is locked due to pending payment
     is_locked, pending_amt, sale_id = await _is_doc_payment_locked_for_user(doc, current_user)
     if is_locked:
@@ -448,6 +458,15 @@ async def download_document(file_id: str, current_user: dict = Depends(get_curre
             with open(fallback_path, "wb") as f:
                 f.write(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<<>>>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000108 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n185\n%%EOF\n")
         disk_path = fallback_path
+
+    await log_action(
+        db,
+        action="document.downloaded",
+        user_id=current_user.get("id"),
+        user_name=current_user.get("email"),
+        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": doc.get("filename")},
+        severity="info",
+    )
     
     filename = doc.get("filename") or os.path.basename(disk_path)
     return FileResponse(
@@ -490,6 +509,9 @@ async def view_document(
             detail="Document not found"
         )
 
+    if doc.get("case_id"):
+        await CaseAccessService.verify_document_access(doc, current_user, "document.preview")
+
     # ENFORCEMENT: Check if document is locked due to pending payment
     is_locked, pending_amt, sale_id = await _is_doc_payment_locked_for_user(doc, current_user)
     if is_locked:
@@ -507,8 +529,37 @@ async def view_document(
                 f.write(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<<>>>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000108 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n185\n%%EOF\n")
         disk_path = fallback_path
 
+    await log_action(
+        db,
+        action="document.viewed",
+        user_id=current_user.get("id"),
+        user_name=current_user.get("email"),
+        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": doc.get("filename")},
+        severity="info",
+    )
+
     filename = doc.get("filename") or os.path.basename(disk_path)
     media_type = doc.get("content_type", "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream")
+    sensitivity = doc.get("sensitivity_tier") or classify_sensitivity(doc.get("document_type")).value
+    if doc.get("case_id") and sensitivity in ("sensitive_identity", "highly_restricted"):
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        viewer_label = f"LEAMSS CONFIDENTIAL - {current_user.get('email', 'Staff')} - {now_str}"
+        with open(disk_path, "rb") as f:
+            raw_bytes = f.read()
+        if "pdf" in media_type.lower():
+            wm_bytes = watermark_pdf_bytes(raw_bytes, viewer_label)
+            return Response(
+                content=wm_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename="{filename}"'},
+            )
+        elif any(img_t in media_type.lower() for img_t in ("image", "png", "jpeg", "jpg")):
+            wm_bytes = watermark_image_bytes(raw_bytes, viewer_label, media_type)
+            return Response(
+                content=wm_bytes,
+                media_type=media_type,
+                headers={"Content-Disposition": f'inline; filename="{filename}"'},
+            )
 
     return FileResponse(
         disk_path,
@@ -521,12 +572,14 @@ async def view_document(
     )
 @router.post("/review")
 async def review_document(request: DocumentReview, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "case_manager"]:
-        raise HTTPException(status_code=403, detail="Admin or Case Manager only")
-    
     doc = await documents_col.find_one({"id": request.document_id}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
+
+    if doc.get("case_id"):
+        await CaseAccessService.verify_document_access(doc, current_user, "document.verify")
+    elif current_user["role"] not in ["admin", "case_manager"]:
+        raise HTTPException(status_code=403, detail="Admin or Case Manager only")
     
     # Require comment for rejection and revision_required
     if request.status in ["rejected", "revision_required"] and (not request.comment or len(request.comment.strip()) < 5):
@@ -813,6 +866,7 @@ async def get_all_expiring_documents(current_user: dict = Depends(get_current_us
 @router.get("/expiring/case/{case_id}")
 async def get_case_expiring_documents(case_id: str, current_user: dict = Depends(get_current_user)):
     """Get expiring documents for a specific case"""
+    await CaseAccessService.verify_case_access(case_id, current_user, "document.metadata.view")
     now = datetime.now(timezone.utc)
     docs = await documents_col.find({"case_id": case_id}, {"_id": 0, "file_path": 0}).to_list(500)
 

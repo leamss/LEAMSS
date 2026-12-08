@@ -18,7 +18,7 @@ import DocumentChecklist from '@/components/DocumentChecklist';
 import CreateTicket from '@/components/CreateTicket';
 import TicketSection from '@/components/TicketSection';
 import QuickActions from '@/components/QuickActions';
-import { Briefcase, FileText, CheckCircle, AlertCircle, LogOut, Download, Plus, Send, ArrowLeft, MessageSquare, Search, Filter, Clock, Eye, Menu, X, Lock, Calendar, AlertTriangle, User, ClipboardList, Zap, BookOpen, Star, ArrowRightLeft, Sparkles, Loader2, XCircle, CalendarClock, Calculator, Scan, IndianRupee } from 'lucide-react';
+import { Briefcase, FileText, CheckCircle, AlertCircle, LogOut, Download, Plus, Send, ArrowLeft, MessageSquare, Search, Filter, Clock, Eye, Menu, X, Lock, Calendar, AlertTriangle, User, ClipboardList, Zap, BookOpen, Star, ArrowRightLeft, Sparkles, Loader2, XCircle, CalendarClock, Calculator, Scan, IndianRupee, Mail } from 'lucide-react';
 import BulkOperations from '@/pages/BulkOperations';
 import SLATracker from '@/pages/SLATracker';
 import CaseTransfer from '@/pages/CaseTransfer';
@@ -37,6 +37,8 @@ import IntakeFormFiller from '@/components/IntakeFormFiller';
 import FeeCalculator from '@/components/FeeCalculator';
 import DocumentExtractor from '@/components/DocumentExtractor';
 import CmEarningsWidget from '@/components/CmEarningsWidget';
+import CaseWorkspacePanel from '@/components/CaseWorkspacePanel';
+import TeamMailboxPanel from '@/components/TeamMailboxPanel';
 // import {
 //   Eye,
 //   Download,
@@ -610,9 +612,26 @@ const loadCaseDetails = async (caseId) => {
     }));
   };
 
-  // View document in new tab
+  // View document in new tab with ephemeral watermarking
   const viewDocument = async (fileId, filename) => {
     try {
+      if (selectedCase?.id) {
+        try {
+          const tokRes = await axios.post(
+            `${API}/case-workspace/${selectedCase.id}/documents/${fileId}/preview-token`,
+            {},
+            getAuthHeader()
+          );
+          if (tokRes.data?.preview_url) {
+            toast.info('Opening secure watermarked document preview...');
+            const previewUrl = `${BACKEND_URL}${tokRes.data.preview_url}`;
+            window.open(previewUrl, '_blank', 'noopener,noreferrer');
+            return;
+          }
+        } catch (e) {
+          // Fallback to standard authenticated view
+        }
+      }
       toast.info('Opening document...');
       let response;
       try {
@@ -688,6 +707,7 @@ const loadCaseDetails = async (caseId) => {
       groupLabel: 'Communication',
       defaultOpen: true,
       items: [
+        { id: 'team-mailbox', icon: Mail, label: 'Team Mailbox & My Today', onClick: () => { setActiveTab('team-mailbox'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'communication-hub', icon: Send, label: 'Client Messages', onClick: () => { setActiveTab('communication-hub'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'tickets', icon: MessageSquare, label: 'Support Tickets', onClick: () => { setActiveTab('tickets'); setSelectedCase(null); setInfoSheetCaseId(null); } },
       ]
@@ -731,12 +751,26 @@ const loadCaseDetails = async (caseId) => {
       'knowledge-base': 'Knowledge Base', surveys: 'Survey Stats', appointments: 'Appointments',
       'canned-responses': 'Canned Responses',
       'smart-workload': 'Smart Workload',
+      'team-mailbox': 'Team Mailbox, Triage & My Today',
       'communication-hub': 'Client Communication Hub',
       'batch-ops': 'Batch Case Operations',
       'step-docs': 'Step Documents',
     };
     return titles[activeTab] || 'Dashboard';
   };
+
+  // Effective temporary grant permissions for currently opened case
+  const isTempGrant = Boolean(selectedCase?.access_via_temporary_grant);
+  const tempPerms = selectedCase?.temporary_grant_permissions || [];
+  const tempScope = selectedCase?.temporary_grant_resource_scope || 'case';
+  const isDocsOnlyGrant = isTempGrant && (
+    tempScope === 'documents' ||
+    (tempPerms.length > 0 && tempPerms.every((p) => p.startsWith('document.')))
+  );
+  const canDownloadDoc = !isTempGrant || tempPerms.includes('document.download') || tempPerms.includes('*');
+  const canPreviewDoc = !isTempGrant || tempPerms.includes('document.preview') || tempPerms.includes('*');
+  const canUploadDoc = !isTempGrant || tempPerms.includes('document.upload') || tempPerms.includes('*');
+  const canUpdateCase = !isTempGrant || tempPerms.includes('case.update') || tempPerms.includes('*');
 
   return (
     <DashboardShell
@@ -785,11 +819,31 @@ const loadCaseDetails = async (caseId) => {
             >
               <div className="flex justify-between items-start">
                 <div>
-                  <h3 className="text-lg font-semibold text-gray-900">{caseItem.case_id}</h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-semibold text-gray-900">{caseItem.case_id}</h3>
+                    {caseItem.access_via_temporary_grant && (
+                      <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs">
+                        Temporary Access Grant
+                      </Badge>
+                    )}
+                  </div>
                   <p className="text-sm text-slate-600 mt-1">Client: {caseItem.client_name}</p>
                   <p className="text-sm text-slate-600">{caseItem.client_email}</p>
                   <p className="text-sm text-slate-600 mt-2">Product: {caseItem.product_name}</p>
                   <p className="text-sm text-slate-500">Partner: {caseItem.partner_name}</p>
+                  {caseItem.access_via_temporary_grant && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-emerald-800">
+                      <span>Granted by {caseItem.temporary_grant_granted_by}</span>
+                      {caseItem.temporary_grant_expires_at && (
+                        <span>· Expires {new Date(caseItem.temporary_grant_expires_at).toLocaleString()}</span>
+                      )}
+                      {(caseItem.temporary_grant_permissions || []).map((perm) => (
+                        <span key={perm} className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-mono text-[10px]">
+                          {perm}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="text-right">
                   {getStatusBadge('in_progress')}
@@ -803,11 +857,37 @@ const loadCaseDetails = async (caseId) => {
 
       {selectedCase && (
         <div className="space-y-6">
+          {isTempGrant && (
+            <Card className="p-4 border-emerald-200 bg-emerald-50">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold text-emerald-900 text-sm">
+                    Temporary Access Grant{isDocsOnlyGrant ? ' — Documents Only' : ''}
+                  </div>
+                  <div className="text-xs text-emerald-800 mt-0.5">
+                    Granted by <strong>{selectedCase.temporary_grant_granted_by}</strong>
+                    {selectedCase.temporary_grant_expires_at && (
+                      <> · Expires {new Date(selectedCase.temporary_grant_expires_at).toLocaleString()}</>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {tempPerms.map((perm) => (
+                    <Badge key={perm} className="bg-white text-emerald-800 border border-emerald-300 font-mono text-[11px]">
+                      {perm}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            </Card>
+          )}
+
           <Card className="p-6">
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h3 className="text-lg font-semibold text-gray-900">Case Information</h3>
               </div>
+              {!isDocsOnlyGrant && canUpdateCase && (
               <div className="flex gap-2">
                 <Button
                   onClick={() => { setInfoSheetCaseId(selectedCase.id); setActiveTab('info-sheets'); }}
@@ -852,6 +932,7 @@ const loadCaseDetails = async (caseId) => {
                   Request Additional Document
                 </Button>
               </div>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -873,10 +954,19 @@ const loadCaseDetails = async (caseId) => {
             </div>
           </Card>
 
+          {/* Phase 5 — Secure Case-Centred Workspace Panel (hidden for Documents-Only temporary grants) */}
+          {!isDocsOnlyGrant && (
+            <CaseWorkspacePanel
+              caseData={selectedCase}
+              onUpdate={() => loadCaseDetails(selectedCase.id)}
+            />
+          )}
+
+          {(!isDocsOnlyGrant || canUploadDoc) && (
           <Card className="p-6">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-lg font-semibold text-gray-900">Workflow Steps</h3>
-              {canCustomizeWorkflow && (
+              {canCustomizeWorkflow && !isTempGrant && (
                 <Badge className="bg-green-100 text-green-700">Customization Enabled</Badge>
               )}
             </div>
@@ -1074,6 +1164,7 @@ const workflowDocuments = stepDocData?.documents || [];
                         <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
                           {getStatusBadge(uDoc.status || 'pending')}
 
+                          {canPreviewDoc && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -1084,7 +1175,9 @@ const workflowDocuments = stepDocData?.documents || [];
                             <Eye className="h-3.5 w-3.5 text-slate-500" />
                             <span className="hidden md:inline">View</span>
                           </Button>
+                          )}
 
+                          {canDownloadDoc && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -1095,7 +1188,9 @@ const workflowDocuments = stepDocData?.documents || [];
                           >
                             <Download className="h-3.5 w-3.5 text-slate-500" />
                           </Button>
+                          )}
 
+                          {!isDocsOnlyGrant && canUpdateCase && (
                           <Button
                             size="sm"
                             className="h-7 text-xs bg-[#2a777a] hover:bg-[#236466] text-white flex items-center gap-1 px-2.5 shadow-2xs"
@@ -1111,6 +1206,7 @@ const workflowDocuments = stepDocData?.documents || [];
                           >
                             Review
                           </Button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1468,7 +1564,7 @@ const fieldValue = cmFieldValues[fieldKey] || '';
                           </div>
                         )}
                       </div>
-                      {!isLocked && !isCompleted && (
+                      {!isLocked && !isCompleted && !isDocsOnlyGrant && canUpdateCase && (
                         <div className="flex gap-2">
                           <Select onValueChange={(value) => handleUpdateStep(step.step_name, value, step.notes)}>
                             <SelectTrigger className="w-40" data-testid={`update-step-${index}`}>
@@ -1509,6 +1605,7 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               })}
             </div>
           </Card>
+          )}
 
           <Card className="p-6">
             <h3 className="text-lg font-semibold mb-4 text-gray-900">Documents</h3>
@@ -1612,6 +1709,19 @@ const fieldValue = cmFieldValues[fieldKey] || '';
             <div className="flex items-center gap-3">
               {getStatusBadge(doc.status)}
 
+              {canPreviewDoc && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => viewDocument(doc.id, doc.filename)}
+                data-testid={`preview-case-doc-${doc.id}`}
+                title="Preview"
+              >
+                <Eye className="h-4 w-4" />
+              </Button>
+              )}
+
+              {canDownloadDoc && (
               <Button
                 size="sm"
                 variant="outline"
@@ -1622,8 +1732,9 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               >
                 <Download className="h-4 w-4" />
               </Button>
+              )}
 
-              {[
+              {!isDocsOnlyGrant && canUpdateCase && [
                 'pending',
                 'pending_review',
                 'uploaded',
@@ -2265,6 +2376,7 @@ const fieldValue = cmFieldValues[fieldKey] || '';
       {activeTab === 'appointments' && <Appointments token={localStorage.getItem('token')} role="case_manager" />}
       {activeTab === 'canned-responses' && <CannedResponses token={localStorage.getItem('token')} />}
       {activeTab === 'smart-workload' && <SmartWorkload token={localStorage.getItem('token')} onSelectCase={(caseId) => { loadCaseDetails(caseId); setActiveTab('cases'); }} />}
+      {activeTab === 'team-mailbox' && <TeamMailboxPanel cases={cases} onSelectCase={(caseId) => { loadCaseDetails(caseId); setActiveTab('cases'); }} />}
       {activeTab === 'communication-hub' && <CommunicationHub token={localStorage.getItem('token')} cases={cases} />}
       {activeTab === 'batch-ops' && <BatchCaseOps token={localStorage.getItem('token')} />}
       {activeTab === 'step-docs' && <CMDocManager token={localStorage.getItem('token')} caseId={selectedCase?.id} caseName={selectedCase?.case_id} />}

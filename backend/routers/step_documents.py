@@ -16,6 +16,7 @@ from core.database import (
     information_sheets_col
 )
 from core.auth import get_current_user
+from core.case_access_service import CaseAccessService
 
 router = APIRouter(prefix="/step-documents", tags=["Step Documents"])
 
@@ -36,11 +37,11 @@ class StepDocRequest(BaseModel):
 @router.post("/request-step-doc")
 async def request_step_document(data: StepDocRequest, current_user: dict = Depends(get_current_user)):
     """CM requests a document within a specific step (client-specific)"""
-    if current_user["role"] not in ["case_manager", "admin"]:
-        raise HTTPException(status_code=403, detail="CM or Admin only")
-
     case = await cases_col.find_one({"$or": [{"id": data.case_id}, {"case_id": data.case_id}]}, {"_id": 0})
-    target_case_id = (case and case.get("id")) or data.case_id
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    await CaseAccessService.verify_case_access(case["id"], current_user, "case.update")
+    target_case_id = case.get("id") or data.case_id
     step_clean = re.sub(r'^\d+[\.\s\-]+', '', data.step_name).strip()
 
     # Add to case_steps required_documents as CM-added
@@ -131,12 +132,7 @@ class AdditionalDocRequest(BaseModel):
 @router.post("/request-additional")
 async def request_additional_document(data: AdditionalDocRequest, current_user: dict = Depends(get_current_user)):
     """CM requests an additional document (not tied to any step)"""
-    if current_user["role"] not in ["case_manager", "admin"]:
-        raise HTTPException(status_code=403, detail="CM or Admin only")
-
-    case = await cases_col.find_one({"id": data.case_id}, {"_id": 0})
-    if not case:
-        raise HTTPException(status_code=404, detail="Case not found")
+    case = await CaseAccessService.verify_case_access(data.case_id, current_user, "case.update")
 
     request_doc = {
         "id": str(uuid.uuid4()),
@@ -495,15 +491,8 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
                 case["client_occupation_review_status"] = pa_obj.get("client_occupation_review_status") or "pending_client_review"
 
     # Access check
-    if current_user and current_user.get("role") == "client" and not case.get("is_virtual"):
-        c_id = str(current_user.get("id") or current_user.get("_id") or "")
-        c_email = (current_user.get("email") or "").strip().lower()
-        allowed = (
-            (c_id and (c_id == case.get("client_id") or c_id == case.get("spouse_id")))
-            or (c_email and (c_email == (case.get("client_email") or "").strip().lower() or c_email == (case.get("spouse_email") or "").strip().lower() or c_email == (case.get("email") or "").strip().lower()))
-        )
-        if not allowed:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if not case.get("is_virtual") and case.get("id"):
+        await CaseAccessService.verify_case_access(case["id"], current_user, "case.view")
 
     effective_case_id = case.get("id") or case_id
 
@@ -1292,8 +1281,7 @@ class RemoveDocRequest(BaseModel):
 @router.post("/remove-step-doc")
 async def remove_step_document(data: RemoveDocRequest, current_user: dict = Depends(get_current_user)):
     """Remove a document requirement from a step"""
-    if current_user["role"] not in ["case_manager", "admin"]:
-        raise HTTPException(status_code=403, detail="CM or Admin only")
+    await CaseAccessService.verify_case_access(data.case_id, current_user, "case.update")
 
     step = await case_steps_col.find_one(
         {"case_id": data.case_id, "step_name": data.step_name}, {"_id": 0}
