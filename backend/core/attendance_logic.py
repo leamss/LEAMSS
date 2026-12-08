@@ -43,7 +43,7 @@ DEFAULT_OFFICE_SETTINGS = {
     "office_maps_url": "https://www.google.com/maps?q=19.189210,72.975428",
 }
 
-DEFAULT_AUTO_PUNCH_OUT_TIME = "22:00"  # 10:00 PM IST
+DEFAULT_AUTO_PUNCH_OUT_TIME = "23:00"  # 11:00 PM IST
 
 _PRIVATE_IP_PREFIXES = ("127.", "10.", "192.168.", "::1", "localhost", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
 
@@ -2265,11 +2265,11 @@ async def check_team_client_coverage(
 
 
 # ────────────────────────────────────────────────────────
-# Policy 6: Auto Punch-Out (10:00 PM IST) & Missed Check-Out Guard
+# Policy 6: Auto Punch-Out (11:00 PM IST) & Missed Check-Out Guard
 # ────────────────────────────────────────────────────────
 def _parse_auto_punch_out_time(raw_time: Optional[str]) -> Tuple[int, int, str, str]:
-    """Parse HH:MM string (default 22:00) into (hour, minute, readable_label, source_key)."""
-    h, m = 22, 0
+    """Parse HH:MM string (default 23:00) into (hour, minute, readable_label, source_key)."""
+    h, m = 23, 0
     if raw_time:
         try:
             parts = str(raw_time).strip().split(":")
@@ -2292,13 +2292,13 @@ async def auto_punch_out_unclosed_shifts(
     target_date: Optional[str] = None,
     force: bool = False,
 ) -> dict:
-    """Automatically punch out employees who did not manually punch out by 10:00 PM IST (22:00).
+    """Automatically punch out employees who did not manually punch out by 11:00 PM IST (23:00).
 
     Safety guarantee:
-    - When called without target_date before the daily cutoff (10:00 PM IST) and force=False,
+    - When called without target_date before the daily cutoff (11:00 PM IST) and force=False,
       ONLY past-date unclosed shifts (date < today) are auto-closed. Currently active shifts
       for today are NEVER disturbed.
-    - At or after 10:00 PM IST (or when force=True), today's unclosed shifts are also closed.
+    - At or after 11:00 PM IST (or when force=True), today's unclosed shifts are also closed.
     """
     now_local = now_ist()
     today_str = now_local.strftime("%Y-%m-%d")

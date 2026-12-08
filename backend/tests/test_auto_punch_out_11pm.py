@@ -50,7 +50,7 @@ def test_office_wifi_ip_and_coarse_gps_detection():
     assert manali_info["verified_by"] == "gps_and_wifi"
 
 
-def test_auto_punch_out_at_10pm_ist_and_past_day_catchup():
+def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
     loop = asyncio.new_event_loop()
     uid = f"test-autopunch-{uuid.uuid4().hex[:8]}"
     now_local = now_ist()
@@ -105,15 +105,15 @@ def test_auto_punch_out_at_10pm_ist_and_past_day_catchup():
             },
         ])
 
-        # 1. Non-forced catch-up before 10:00 PM IST closes YESTERDAY ONLY and preserves TODAY's active punch-in & TOTP
-        if now_local.hour < 22:
+        # 1. Non-forced catch-up before 11:00 PM IST closes YESTERDAY ONLY and preserves TODAY's active punch-in & TOTP
+        if now_local.hour < 23:
             res_yest = await auto_punch_out_unclosed_shifts(user_id=uid, force=False)
             assert res_yest["auto_punched_out"] == 1
             assert yest_s in res_yest["closed_dates"]
 
             yest_log = await attendance_logs_col.find_one({"user_id": uid, "date": yest_s}, {"_id": 0})
             assert yest_log["auto_punched_out"] is True
-            assert yest_log["punch_out_at"].startswith(f"{yest_s}T22:00:00")
+            assert yest_log["punch_out_at"].startswith(f"{yest_s}T23:00:00")
 
             today_log_still_open = await attendance_logs_col.find_one({"user_id": uid, "date": today_s}, {"_id": 0})
             assert today_log_still_open["punch_out_at"] is None
@@ -123,7 +123,7 @@ def test_auto_punch_out_at_10pm_ist_and_past_day_catchup():
             u_doc = await users_col.find_one({"id": uid}, {"_id": 0})
             assert u_doc["totp_verified_session"] is True
 
-        # 2. Force triggers the 10:00 PM IST job deterministically for today
+        # 2. Force triggers the 11:00 PM IST job deterministically for today
         res = await auto_punch_out_unclosed_shifts(user_id=uid, target_date=today_s, force=True)
         assert res["auto_punched_out"] == 1
         assert uid in res["user_ids"]
@@ -131,22 +131,22 @@ def test_auto_punch_out_at_10pm_ist_and_past_day_catchup():
         log = await attendance_logs_col.find_one({"user_id": uid, "date": today_s}, {"_id": 0})
         assert log is not None
         assert log["auto_punched_out"] is True
-        assert log["punch_out_source"] == "auto_10pm"
-        assert log["punch_out_at"].startswith(f"{today_s}T22:00:00")
+        assert log["punch_out_source"] == "auto_11pm"
+        assert log["punch_out_at"].startswith(f"{today_s}T23:00:00")
         assert log["current_activity"] == "punched_out"
         assert log["mfa_verified"] is False
         # Without prior approved overtime, payable overtime must remain 0
         assert log["payable_overtime_minutes"] == 0
-        # Gross 09:30 -> 22:00 = 12h30m (750 mins), net after 60m meal break = 690 mins
-        assert log["gross_minutes"] == 750
-        assert log["total_minutes"] == 690
+        # Gross 09:30 -> 23:00 = 13h30m (810 mins), net after 60m meal break = 750 mins
+        assert log["gross_minutes"] == 810
+        assert log["total_minutes"] == 750
 
         # Idempotent: re-running does not double punch out
         res2 = await auto_punch_out_unclosed_shifts(user_id=uid, target_date=today_s, force=True)
         assert res2["auto_punched_out"] == 0
 
         notif = await notifications_col.find_one({"user_id": uid, "type": "auto_punch_out"}, {"_id": 0})
-        assert notif is not None and "10:00 PM" in notif["message"]
+        assert notif is not None and "11:00 PM" in notif["message"]
 
     async def cleanup():
         await users_col.delete_many({"id": uid})

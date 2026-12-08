@@ -738,7 +738,7 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         "wfh_acknowledged": bool(wfh_ack),
         "wfh_eligibility": wfh_elig,
         "last_missed_checkout_date": missed_checkout_doc.get("date") if missed_checkout_doc else None,
-        "auto_punch_out_time": settings.get("auto_punch_out_time", "22:00"),
+        "auto_punch_out_time": settings.get("auto_punch_out_time", "23:00"),
         "office_info": {
             "name": settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]),
             "address": settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]),

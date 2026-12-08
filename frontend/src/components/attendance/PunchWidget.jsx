@@ -186,10 +186,10 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     const interval = setInterval(() => {
       setTick((t) => t + 1);
       const cur = dataRef.current;
-      // Auto-refresh if calendar day rolled over in IST or passed 10:00 PM auto punch-out cutoff
+      // Auto-refresh if calendar day rolled over in IST or passed 11:00 PM auto punch-out cutoff
       if (cur) {
         const todayIst = getTodayIstStr();
-        const cutoffHour = Number(String(cur.auto_punch_out_time || '22:00').split(':')[0]) || 22;
+        const cutoffHour = Number(String(cur.auto_punch_out_time || '23:00').split(':')[0]) || 23;
         if ((cur.today && cur.today !== todayIst) || (cur.status === 'in_progress' && getCurrentIstHour() >= cutoffHour)) {
           fetchStatus();
         }
@@ -1132,7 +1132,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                     {log.short_hours && <Badge className="bg-rose-100 text-rose-800 text-xs">Short Hours (&lt;{totalSpan}h)</Badge>}
                     {log.auto_punched_out && (
                       <Badge className="bg-amber-100 text-amber-800 border border-amber-300 text-xs">
-                        {log.auto_punch_out_reason || 'Auto Punch-Out (10:00 PM)'}
+                        {log.auto_punch_out_reason || 'Auto Punch-Out (11:00 PM)'}
                       </Badge>
                     )}
                     {isOt && otMins > 0 && (
