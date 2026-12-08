@@ -606,6 +606,24 @@ const openFinalizePaymentForm = (pa) => {
 
   const getStageInfo = (stage) => STAGE_CONFIG[stage] || STAGE_CONFIG.new;
 
+  const getPaFee = (paItem) => {
+    if (!paItem) return 5100;
+    if (paItem.fee_payment_status === 'paid') {
+      const paidVal = paItem.fee_base_amount ?? paItem.fee_amount_paid ?? paItem.pre_assessment_fee;
+      if (paidVal != null) return Number(paidVal);
+    }
+    const matchedProduct = products.find(p => p.id === paItem.product_id);
+    if (matchedProduct && matchedProduct.pre_assessment_fee_inr != null) {
+      return Number(matchedProduct.pre_assessment_fee_inr);
+    }
+    if (paItem.pre_assessment_fee != null) {
+      return Number(paItem.pre_assessment_fee);
+    }
+    return 5100;
+  };
+
+  const formatFee = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
 const getNextAction = (pa) => {
   // If client requested alternate occupation code change
   if (pa.client_occupation_review_status === "rejected_by_client") {
@@ -646,24 +664,6 @@ const getNextAction = (pa) => {
       icon: Send,
     };
   }
-
-  const getPaFee = (paItem) => {
-    if (!paItem) return 5100;
-    if (paItem.fee_payment_status === 'paid') {
-      const paidVal = paItem.fee_base_amount ?? paItem.fee_amount_paid ?? paItem.pre_assessment_fee;
-      if (paidVal != null) return Number(paidVal);
-    }
-    const matchedProduct = products.find(p => p.id === paItem.product_id);
-    if (matchedProduct && matchedProduct.pre_assessment_fee_inr != null) {
-      return Number(matchedProduct.pre_assessment_fee_inr);
-    }
-    if (paItem.pre_assessment_fee != null) {
-      return Number(paItem.pre_assessment_fee);
-    }
-    return 5100;
-  };
-
-  const formatFee = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
   switch (pa.stage) {
     case "new":
