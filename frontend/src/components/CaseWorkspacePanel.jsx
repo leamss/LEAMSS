@@ -102,6 +102,21 @@ const APPLICATION_TYPES = [
   { value: 'other', label: 'Other Application' }
 ];
 
+const DEFAULT_SUBCLASS_OPTIONS = [
+  { code: '189', label: '189', points: 80, is_default: true },
+  { code: '190', label: '190', points: 85, is_default: true },
+  { code: '491', label: '491', points: 95, is_default: true },
+  { code: '186', label: '186', points: 80, is_default: true }
+];
+
+const formatApplicationTypeLabel = (app) => {
+  if (!app) return '—';
+  if (app.application_type === 'other' && app.custom_application_type) {
+    return app.custom_application_type;
+  }
+  return app.application_type ? app.application_type.replace('_', ' ') : '—';
+};
+
 const MASTER_AUTHORITIES = [
   { value: 'SkillSelect', label: 'SkillSelect (Department of Home Affairs)' },
   { value: 'ACS', label: 'Australian Computer Society (ACS)' },
@@ -296,6 +311,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
   // Forms
   const [appForm, setAppForm] = useState({
     application_type: 'eoi',
+    custom_application_type: '',
     country: 'AU',
     authority_or_state: 'SkillSelect',
     subclass_or_stream: '189',
@@ -306,6 +322,10 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
     deadline: '',
     notes: ''
   });
+  const [subclassOptions, setSubclassOptions] = useState(DEFAULT_SUBCLASS_OPTIONS);
+  const [addingCustomSubclass, setAddingCustomSubclass] = useState(false);
+  const [customSubclassForm, setCustomSubclassForm] = useState({ code: '', points: '' });
+  const [savingSubclass, setSavingSubclass] = useState(false);
 
   const [vaultForm, setVaultForm] = useState({
     portal_name: 'Department of Home Affairs - ImmiAccount',
@@ -457,7 +477,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
     if (!caseId) return;
     setLoading(true);
     try {
-      const [ovRes, appsRes, vaultRes, grantsRes, peopleRes, requestsRes, usersRes, mbRes, emailsRes, codesRes, quotaRes, docsRes] = await Promise.all([
+      const [ovRes, appsRes, vaultRes, grantsRes, peopleRes, requestsRes, usersRes, mbRes, emailsRes, codesRes, quotaRes, docsRes, subclassRes] = await Promise.all([
         axios.get(`${API}/case-workspace/${caseId}/overview`, getHeaders()).catch(() => ({ data: null })),
         axios.get(`${API}/case-workspace/${caseId}/applications`, getHeaders()).catch(() => ({ data: { applications: [] } })),
         axios.get(`${API}/case-workspace/${caseId}/vault`, getHeaders()).catch(() => ({ data: { credentials: [] } })),
@@ -470,6 +490,7 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
         axios.get(`${API}/case-workspace/${caseId}/codes`, getHeaders()).catch(() => ({ data: { codes: [] } })),
         axios.get(`${API}/case-workspace/${caseId}/mailbox/send-quota`, getHeaders()).catch(() => ({ data: null })),
         axios.get(`${API}/documents/case/${caseId}`, getHeaders()).catch(() => ({ data: [] })),
+        axios.get(`${API}/case-workspace/subclass-options`, getHeaders()).catch(() => ({ data: null })),
       ]);
 
       setOverview(ovRes?.data);
@@ -496,6 +517,9 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
       setCaseCodes(codesRes?.data?.codes || []);
       setSendQuota(quotaRes?.data || null);
       setCaseDocumentsList(Array.isArray(docsRes?.data) ? docsRes.data : (docsRes?.data?.documents || []));
+      if (Array.isArray(subclassRes?.data?.options) && subclassRes.data.options.length > 0) {
+        setSubclassOptions(subclassRes.data.options);
+      }
       if (usersRes?.data && Array.isArray(usersRes.data)) {
         setStaffList(usersRes.data.filter(u => u.role !== 'client'));
       }
@@ -558,24 +582,100 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
   const checkDuplicateApplication = (form) => {
     return applications.some(a =>
       a.application_type === form.application_type &&
+      (form.application_type !== 'other' ||
+        (a.custom_application_type || '').trim().toLowerCase() === (form.custom_application_type || '').trim().toLowerCase()) &&
       (a.authority_or_state || '').trim().toLowerCase() === (form.authority_or_state || '').trim().toLowerCase() &&
       (a.subclass_or_stream || '').trim().toLowerCase() === (form.subclass_or_stream || '').trim().toLowerCase()
     );
   };
 
+  // Subclass / Stream selection -> auto-fill points from configured subclass (remains manually editable)
+  const handleSubclassChange = (val) => {
+    if (val === '__add_custom__') {
+      setAddingCustomSubclass(true);
+      return;
+    }
+    const matched = subclassOptions.find(o => o.code === val);
+    setAppForm(prev => ({
+      ...prev,
+      subclass_or_stream: val,
+      points_claimed:
+        matched && matched.points !== null && matched.points !== undefined
+          ? matched.points
+          : prev.points_claimed
+    }));
+  };
+
+  // Save a new/updated custom Subclass / Stream with manual points
+  const handleSaveCustomSubclass = async () => {
+    const code = (customSubclassForm.code || '').trim();
+    if (!code) {
+      toast.error('Please enter Subclass / Stream name');
+      return;
+    }
+    const rawPts = customSubclassForm.points;
+    const pts = rawPts === '' || rawPts === null || rawPts === undefined ? null : parseInt(rawPts, 10);
+    if (pts !== null && (Number.isNaN(pts) || pts < 0)) {
+      toast.error('Please enter valid points (0 or more)');
+      return;
+    }
+    setSavingSubclass(true);
+    try {
+      const res = await axios.post(
+        `${API}/case-workspace/subclass-options`,
+        { code, label: code, points: pts },
+        getHeaders()
+      );
+      const updatedOptions = res?.data?.options;
+      if (Array.isArray(updatedOptions) && updatedOptions.length > 0) {
+        setSubclassOptions(updatedOptions);
+      } else {
+        setSubclassOptions(prev => {
+          const filtered = prev.filter(o => o.code.toLowerCase() !== code.toLowerCase());
+          return [...filtered, { code, label: code, points: pts, is_default: false }];
+        });
+      }
+      setAppForm(prev => ({
+        ...prev,
+        subclass_or_stream: code,
+        points_claimed: pts !== null ? pts : prev.points_claimed
+      }));
+      setCustomSubclassForm({ code: '', points: '' });
+      setAddingCustomSubclass(false);
+      toast.success(`Saved subclass ${code}`);
+    } catch (err) {
+      toast.error(formatApiError(err, 'Failed to save subclass option'));
+    } finally {
+      setSavingSubclass(false);
+    }
+  };
+
   // Submit Application Form
   const handleCreateApplication = async (e) => {
     e.preventDefault();
+    if (appForm.application_type === 'other' && !(appForm.custom_application_type || '').trim()) {
+      toast.error('Please enter a custom application name');
+      return;
+    }
     try {
       await axios.post(`${API}/case-workspace/${caseId}/applications`, {
         ...appForm,
+        custom_application_type:
+          appForm.application_type === 'other' ? (appForm.custom_application_type || '').trim() : null,
+        points_claimed:
+          appForm.points_claimed === '' || appForm.points_claimed === null || appForm.points_claimed === undefined
+            ? null
+            : Number(appForm.points_claimed),
         case_id: caseId,
         client_id: caseData?.client_id || caseData?.client_user_id || 'client_ref'
       }, getHeaders());
       toast.success('Application registered in multi-register');
       setNewAppOpen(false);
+      setAddingCustomSubclass(false);
+      setCustomSubclassForm({ code: '', points: '' });
       setAppForm({
         application_type: 'eoi',
+        custom_application_type: '',
         country: 'AU',
         authority_or_state: 'SkillSelect',
         subclass_or_stream: '189',
@@ -1790,7 +1890,9 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                     return (
                       <tr key={app.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3 px-3 font-semibold text-slate-900">
-                          <span className="capitalize">{app.application_type?.replace('_', ' ')}</span>
+                          <span className={app.application_type === 'other' && app.custom_application_type ? '' : 'capitalize'}>
+                            {formatApplicationTypeLabel(app)}
+                          </span>
                         </td>
                         <td className="py-3 px-3 text-slate-700 font-medium">{app.authority_or_state}</td>
                         <td className="py-3 px-3 text-slate-600">{app.subclass_or_stream || '—'}</td>
@@ -3008,7 +3110,13 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
               <Label className="text-xs">Application Type</Label>
               <Select
                 value={appForm.application_type}
-                onValueChange={(v) => setAppForm({ ...appForm, application_type: v })}
+                onValueChange={(v) =>
+                  setAppForm({
+                    ...appForm,
+                    application_type: v,
+                    custom_application_type: v === 'other' ? appForm.custom_application_type : ''
+                  })
+                }
               >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -3018,6 +3126,18 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                 </SelectContent>
               </Select>
             </div>
+
+            {appForm.application_type === 'other' && (
+              <div>
+                <Label className="text-xs">Custom Application Name <span className="text-rose-500">*</span></Label>
+                <Input
+                  placeholder="Enter custom application name"
+                  value={appForm.custom_application_type}
+                  onChange={(e) => setAppForm({ ...appForm, custom_application_type: e.target.value })}
+                  required
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -3035,14 +3155,85 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                 </Select>
               </div>
               <div>
-                <Label className="text-xs">Subclass / Stream</Label>
-                <Input
-                  placeholder="e.g. 189, 190, 491, 186"
-                  value={appForm.subclass_or_stream}
-                  onChange={(e) => setAppForm({ ...appForm, subclass_or_stream: e.target.value })}
-                />
+                <div className="flex items-center justify-between mb-1">
+                  <Label className="text-xs">Subclass / Stream</Label>
+                  <button
+                    type="button"
+                    onClick={() => setAddingCustomSubclass(v => !v)}
+                    className="text-[11px] font-medium text-[#1F4D44] hover:underline"
+                  >
+                    {addingCustomSubclass ? 'Close' : '+ Add Subclass'}
+                  </button>
+                </div>
+                <Select
+                  value={appForm.subclass_or_stream || ''}
+                  onValueChange={handleSubclassChange}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select subclass" /></SelectTrigger>
+                  <SelectContent>
+                    {subclassOptions.map(opt => (
+                      <SelectItem key={opt.code} value={opt.code}>
+                        {opt.points !== null && opt.points !== undefined ? `${opt.label || opt.code} (${opt.points} pts)` : (opt.label || opt.code)}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="__add_custom__" className="text-[#1F4D44] font-medium">
+                      + Add New Subclass...
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
+
+            {addingCustomSubclass && (
+              <div className="p-2.5 rounded border border-emerald-200 bg-emerald-50/60 space-y-2">
+                <p className="text-[11px] font-semibold text-[#1F4D44]">Add & Save Custom Subclass / Stream</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <Label className="text-[11px]">Subclass / Stream *</Label>
+                    <Input
+                      className="h-8 text-xs bg-white"
+                      placeholder="e.g. 482, 485"
+                      value={customSubclassForm.code}
+                      onChange={(e) => setCustomSubclassForm(prev => ({ ...prev, code: e.target.value }))}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-[11px]">Points (Manual)</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      className="h-8 text-xs bg-white"
+                      placeholder="e.g. 80"
+                      value={customSubclassForm.points}
+                      onChange={(e) => setCustomSubclassForm(prev => ({ ...prev, points: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() => {
+                      setAddingCustomSubclass(false);
+                      setCustomSubclassForm({ code: '', points: '' });
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingSubclass}
+                    className="h-7 text-xs bg-[#1F4D44]"
+                    onClick={handleSaveCustomSubclass}
+                  >
+                    {savingSubclass ? 'Saving...' : 'Save Subclass'}
+                  </Button>
+                </div>
+              </div>
+            )}
 
             <div>
               <Label className="text-xs">Sensitive Reference Identifier (TRN / EOI ID / SkillSelect)</Label>
@@ -3059,9 +3250,10 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
                 <Label className="text-xs">Points Claimed</Label>
                 <Input
                   type="number"
-                  placeholder="e.g. 85"
-                  value={appForm.points_claimed || ''}
-                  onChange={(e) => setAppForm({ ...appForm, points_claimed: parseInt(e.target.value) || 0 })}
+                  min="0"
+                  placeholder="e.g. 80"
+                  value={appForm.points_claimed === '' || appForm.points_claimed === null || appForm.points_claimed === undefined ? '' : appForm.points_claimed}
+                  onChange={(e) => setAppForm({ ...appForm, points_claimed: e.target.value === '' ? '' : (parseInt(e.target.value, 10) || 0) })}
                 />
               </div>
               <div>
@@ -3133,7 +3325,9 @@ export default function CaseWorkspacePanel({ caseData, onUpdate }) {
               <div className="grid grid-cols-2 gap-3 p-3 bg-slate-50 rounded border border-slate-200">
                 <div>
                   <span className="text-slate-500 block">Type:</span>
-                  <span className="font-semibold text-slate-900 capitalize">{selectedAppDetails.application_type?.replace('_', ' ')}</span>
+                  <span className={`font-semibold text-slate-900 ${selectedAppDetails.application_type === 'other' && selectedAppDetails.custom_application_type ? '' : 'capitalize'}`}>
+                    {formatApplicationTypeLabel(selectedAppDetails)}
+                  </span>
                 </div>
                 <div>
                   <span className="text-slate-500 block">Status:</span>

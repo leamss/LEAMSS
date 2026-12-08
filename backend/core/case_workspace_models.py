@@ -76,6 +76,7 @@ class CaseApplicationCreate(BaseModel):
     case_id: Optional[str] = None
     client_id: Optional[str] = None
     application_type: ApplicationType
+    custom_application_type: Optional[str] = Field(None, description="Custom label when application_type is 'other'")
     application_subtype: Optional[Literal["legacy_eoi", "eoi"]] = None
     country: str = "AU"
     authority_or_state: str = Field(..., description="e.g. ACS, VETASSESS, NSW, VIC, DHA, IRCC")
@@ -101,6 +102,7 @@ class CaseApplicationCreate(BaseModel):
 
 
 class CaseApplicationUpdate(BaseModel):
+    custom_application_type: Optional[str] = None
     application_subtype: Optional[Literal["legacy_eoi", "eoi"]] = None
     authority_or_state: Optional[str] = None
     subclass_or_stream: Optional[str] = None
@@ -122,6 +124,12 @@ class CaseApplicationUpdate(BaseModel):
     next_action: Optional[str] = None
     deadline: Optional[str] = None
     notes: Optional[str] = None
+
+
+class SubclassOptionCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=80)
+    label: Optional[str] = None
+    points: Optional[int] = Field(None, ge=0)
 
 
 class ApplicationPreferenceCreate(BaseModel):

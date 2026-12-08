@@ -35,6 +35,7 @@ from core.case_workspace_models import (
     IdentifierRevealRequest,
     SensitiveAccessRequestCreate,
     SensitiveAccessRequestDecision,
+    SubclassOptionCreate,
     VaultAutofillExchangeRequest,
     VaultAutofillSessionRequest,
     WorkspaceLifecycleState,
@@ -46,6 +47,7 @@ from core.case_workspace_models import (
 from core.case_access_service import (
     ADMIN_ROLES,
     CASE_HEAD_ROLES,
+    COORDINATOR_ROLES,
     CaseAccessService,
 )
 from core.vault_autofill_whitelist import (
@@ -75,6 +77,14 @@ GRANTS_COL = "case_access_grants"
 REQUESTS_COL = "case_access_requests"
 USERS_COL = "users"
 NOTIFS_COL = "notifications"
+SUBCLASS_OPTIONS_COL = "case_subclass_options"
+
+DEFAULT_SUBCLASS_OPTIONS: List[Dict[str, Any]] = [
+    {"code": "189", "label": "189", "points": 80, "is_default": True},
+    {"code": "190", "label": "190", "points": 85, "is_default": True},
+    {"code": "491", "label": "491", "points": 95, "is_default": True},
+    {"code": "186", "label": "186", "points": 80, "is_default": True},
+]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -160,6 +170,83 @@ async def get_admin_governance_summary(current_user: dict = Depends(get_current_
         "expiring_grants_24h_count": expiring_soon_count,
         "unassigned_cases_count": unassigned_count,
         "recent_sensitive_actions": recent_sensitive_actions,
+    }
+
+
+async def _merged_subclass_options() -> List[Dict[str, Any]]:
+    """Return preset Subclass / Stream options merged with Case Manager saved custom options."""
+    merged: List[Dict[str, Any]] = [dict(o) for o in DEFAULT_SUBCLASS_OPTIONS]
+    by_key = {o["code"].strip().lower(): i for i, o in enumerate(merged)}
+    async for doc in db[SUBCLASS_OPTIONS_COL].find({}, {"_id": 0}).sort("created_at", 1):
+        code = str(doc.get("code") or "").strip()
+        if not code:
+            continue
+        entry = {
+            "code": code,
+            "label": str(doc.get("label") or code).strip() or code,
+            "points": doc.get("points"),
+            "is_default": False,
+        }
+        key = code.lower()
+        if key in by_key:
+            merged[by_key[key]] = entry
+        else:
+            by_key[key] = len(merged)
+            merged.append(entry)
+    return merged
+
+
+@router.get("/subclass-options")
+async def list_subclass_options(current_user: dict = Depends(get_current_user)):
+    """List preset and saved Subclass / Stream options with configured points."""
+    return {"options": await _merged_subclass_options()}
+
+
+@router.post("/subclass-options")
+async def save_subclass_option(
+    payload: SubclassOptionCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Save or update a Subclass / Stream option with optional manual points."""
+    role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if role in ("client", "partner", "user"):
+        raise HTTPException(status_code=403, detail="Only staff can manage subclass options")
+
+    code = payload.code.strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="Subclass / Stream code is required")
+    label = (payload.label or code).strip() or code
+    now = datetime.now(timezone.utc)
+
+    existing = await db[SUBCLASS_OPTIONS_COL].find_one({"code_key": code.lower()}, {"_id": 0})
+    doc = {
+        "id": existing["id"] if existing and existing.get("id") else str(uuid.uuid4()),
+        "code": code,
+        "code_key": code.lower(),
+        "label": label,
+        "points": payload.points,
+        "updated_by": current_user.get("id"),
+        "updated_at": now,
+    }
+    if existing:
+        await db[SUBCLASS_OPTIONS_COL].update_one({"code_key": code.lower()}, {"$set": doc})
+    else:
+        doc["created_by"] = current_user.get("id")
+        doc["created_at"] = now
+        await db[SUBCLASS_OPTIONS_COL].insert_one(doc)
+
+    await log_action(
+        db,
+        action="case_subclass_option.saved",
+        user_id=current_user.get("id"),
+        summary={"code": code, "label": label, "points": payload.points},
+    )
+
+    options = await _merged_subclass_options()
+    return {
+        "ok": True,
+        "option": {"code": code, "label": label, "points": payload.points, "is_default": False},
+        "options": options,
     }
 
 
@@ -305,12 +392,18 @@ async def create_case_application(
     
     app_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
-    
+    custom_app_type = (
+        (payload.custom_application_type or "").strip() or None
+        if payload.application_type == ApplicationType.OTHER
+        else None
+    )
+
     doc = {
         "id": app_id,
         "case_id": case_id,
         "client_id": case.get("client_id") or payload.client_id,
         "application_type": payload.application_type.value,
+        "custom_application_type": custom_app_type,
         "application_subtype": payload.application_subtype,
         "country": payload.country,
         "authority_or_state": payload.authority_or_state,
@@ -348,6 +441,7 @@ async def create_case_application(
             "case_id": case_id,
             "application_id": app_id,
             "type": payload.application_type.value,
+            "custom_type": custom_app_type,
             "subtype": payload.application_subtype,
             "authority": payload.authority_or_state,
             "subclass": payload.subclass_or_stream,
@@ -377,6 +471,8 @@ async def update_case_application(
     if not updates:
         raise HTTPException(status_code=400, detail="No fields provided to update")
 
+    if "custom_application_type" in updates:
+        updates["custom_application_type"] = str(updates["custom_application_type"]).strip() or None
     if "status" in updates and isinstance(updates["status"], ApplicationStatus):
         updates["status"] = updates["status"].value
     updates["updated_at"] = datetime.now(timezone.utc)
