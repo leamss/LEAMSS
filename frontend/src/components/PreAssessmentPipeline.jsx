@@ -647,10 +647,28 @@ const getNextAction = (pa) => {
     };
   }
 
+  const getPaFee = (paItem) => {
+    if (!paItem) return 5100;
+    if (paItem.fee_payment_status === 'paid') {
+      const paidVal = paItem.fee_base_amount ?? paItem.fee_amount_paid ?? paItem.pre_assessment_fee;
+      if (paidVal != null) return Number(paidVal);
+    }
+    const matchedProduct = products.find(p => p.id === paItem.product_id);
+    if (matchedProduct && matchedProduct.pre_assessment_fee_inr != null) {
+      return Number(matchedProduct.pre_assessment_fee_inr);
+    }
+    if (paItem.pre_assessment_fee != null) {
+      return Number(paItem.pre_assessment_fee);
+    }
+    return 5100;
+  };
+
+  const formatFee = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
   switch (pa.stage) {
     case "new":
       return {
-        label: "Send Payment Link (₹5,100)",
+        label: `Send Payment Link (₹${formatFee(getPaFee(pa))})`,
         action: () => openSendPaymentModal(pa),
         // action: () => handleSendPayment(pa.id),
         color: "bg-amber-500 hover:bg-amber-600",
@@ -917,7 +935,7 @@ const getNextAction = (pa) => {
                       <div><span className="text-slate-500">Age:</span> <span className="font-medium">{pa.client_age || 'N/A'}</span></div>
                       <div><span className="text-slate-500">Education:</span> <span className="font-medium">{pa.education || 'N/A'}</span></div>
                       <div><span className="text-slate-500">Experience:</span> <span className="font-medium">{pa.work_experience || 'N/A'}</span></div>
-                      <div><span className="text-slate-500">Payment:</span> <Badge className={pa.fee_payment_status === 'paid' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}>{pa.fee_payment_status === 'paid' ? '₹5,100 Paid' : 'Unpaid'}</Badge></div>
+                      <div><span className="text-slate-500">Payment:</span> <Badge className={pa.fee_payment_status === 'paid' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}>{pa.fee_payment_status === 'paid' ? `₹${Number(pa.fee_amount_paid ?? pa.fee_base_amount ?? pa.pre_assessment_fee ?? 5100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Paid` : 'Unpaid'}</Badge></div>
                       <div><span className="text-slate-500">Docs:</span> <span className="font-medium">{pa.documents_count || 0} uploaded</span></div>
                       {pa.admin_decision && (
                         <div><span className="text-slate-500">Decision:</span> <Badge className={pa.admin_decision === 'approved' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}>{pa.admin_decision}</Badge></div>
@@ -1223,19 +1241,24 @@ const getNextAction = (pa) => {
           loadData();
         }}
       />
-{sendPaymentModalPa && (
+{sendPaymentModalPa && (() => {
+  const modalBaseFee = getPaFee(sendPaymentModalPa);
+  const modalGst = sendPaymentGst ? Math.round(modalBaseFee * 0.18 * 100) / 100 : 0;
+  const modalTotal = Math.round((modalBaseFee + modalGst) * 100) / 100;
+  const fmt = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  return (
   <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
     <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 space-y-4">
       <h3 className="text-lg font-bold text-slate-800">
         Send Payment Link — {sendPaymentModalPa.client_name}
       </h3>
       <div className="bg-slate-50 rounded-lg p-3 text-sm">
-        <div className="flex justify-between"><span>Pre-Assessment Fee</span><span>₹5,100</span></div>
+        <div className="flex justify-between"><span>Pre-Assessment Fee</span><span>₹{fmt(modalBaseFee)}</span></div>
         {sendPaymentGst && (
-          <div className="flex justify-between text-emerald-700"><span>GST (18%)</span><span>₹918</span></div>
+          <div className="flex justify-between text-emerald-700"><span>GST (18%)</span><span>₹{fmt(modalGst)}</span></div>
         )}
         <div className="flex justify-between font-bold border-t pt-1 mt-1">
-          <span>Total</span><span>₹{sendPaymentGst ? '6,018' : '5,100'}</span>
+          <span>Total</span><span>₹{fmt(modalTotal)}</span>
         </div>
       </div>
       <label className="flex items-center gap-2 cursor-pointer">
@@ -1251,7 +1274,8 @@ const getNextAction = (pa) => {
       </div>
     </div>
   </div>
-)}
+  );
+})()}
     </div>
   );
 };

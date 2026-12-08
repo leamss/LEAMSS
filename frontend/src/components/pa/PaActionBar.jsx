@@ -18,7 +18,8 @@ const EXPIRY_OPTIONS = [
 
 function buildWhatsAppMessage(pa, link, linkInfo) {
   const purpose = linkInfo?.purpose || 'pre_assessment_fee';
-  const amount = linkInfo?.amount_label || '₹5,100';
+  const fallbackFee = pa.pre_assessment_fee != null ? `₹${Number(pa.pre_assessment_fee).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '₹5,100';
+  const amount = linkInfo?.amount_label || fallbackFee;
   const purposeLine =
     purpose === 'proposal_fee_payment'
       ? `Service fee: *${amount}* (proposal already approved)`

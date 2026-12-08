@@ -879,7 +879,7 @@ useEffect(() => {
         const promoCodeUsed = appliedPromo ? appliedPromo.code : (isAnyPartPaid ? (pa?.promo_code_used || pa?.proposal_promo_code) : null);
 
         const baseServiceFee = pa?.proposal_base_fee ?? pa?.proposal_fee ?? 0;
-        const paDeduction = (pa?.proposal_deduct_pa_fee || pa?.deduct_pre_assessment_fee) ? (Number(pa?.proposal_pa_deduction) || 5100) : 0;
+        const paDeduction = (pa?.proposal_deduct_pa_fee || pa?.deduct_pre_assessment_fee) ? Number(pa?.proposal_pa_deduction ?? pa?.fee_base_amount ?? pa?.fee_amount_paid ?? pa?.pre_assessment_fee ?? 5100) : 0;
         const isGstApplicable = Boolean(pa?.proposal_gst_included || (pa?.proposal_gst_amount || 0) > 0);
 
         const promoDiscountVal = appliedPromo

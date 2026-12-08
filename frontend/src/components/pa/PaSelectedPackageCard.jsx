@@ -82,7 +82,7 @@ export default function PaSelectedPackageCard({
   if (!pkg) return null;
 
   const price = Number(pkg.price || 0);
-  const paDeduction = (pa.fee_payment_status === 'paid' || pa.pre_assessment_fee || pa.fee_amount) ? (Number(pa.fee_base_amount || pa.pre_assessment_fee || pa.fee_amount_paid || pa.fee_amount) || 5100) : 0;
+  const paDeduction = (pa.fee_payment_status === 'paid' || pa.pre_assessment_fee != null || pa.fee_amount != null) ? Number(pa.fee_base_amount ?? pa.pre_assessment_fee ?? pa.fee_amount_paid ?? pa.fee_amount ?? 5100) : 0;
   const paymentMethods = pkg.payment_methods || {};
   const isPackageSelectedStage = pa.stage === 'package_selected';
 

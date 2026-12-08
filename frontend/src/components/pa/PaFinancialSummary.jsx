@@ -70,7 +70,7 @@ export default function PaFinancialSummary({ pa, onDownload, onSendInvoice, onGe
         {/* Pre-Assessment Fee */}
         <div className="bg-white/70 rounded-lg p-3 border border-emerald-100">
           <p className="font-semibold text-slate-700 mb-1.5">Step 1 · Pre-Assessment Fee</p>
-          <div className="flex justify-between"><span className="text-slate-500">Amount:</span> <span className="font-semibold">₹{(pa.pre_assessment_fee || 5100).toLocaleString('en-IN')}</span></div>
+          <div className="flex justify-between"><span className="text-slate-500">Amount:</span> <span className="font-semibold">₹{Number(pa.fee_base_amount ?? pa.fee_amount_paid ?? pa.pre_assessment_fee ?? 5100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span></div>
           <div className="flex justify-between"><span className="text-slate-500">Status:</span> <Badge className="h-4 text-[10px] bg-emerald-100 text-emerald-700 px-1.5">PAID</Badge></div>
         </div>
         {/* Main Fee Breakdown */}

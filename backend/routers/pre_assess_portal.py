@@ -204,12 +204,46 @@ async def _create_spouse_case(pa: dict, spouse_cm_id: Optional[str]) -> tuple:
 
     return spouse_case_id, spouse_case_code
 
+def _format_inr(val: float) -> str:
+    v = round(float(val or 0), 2)
+    if v.is_integer():
+        return f"₹{int(v):,}"
+    return f"₹{v:,.2f}".rstrip("0").rstrip(".")
+
+
+async def _resolve_step1_base_fee(pa: dict) -> float:
+    """Resolve the active Step-1 pre-assessment base fee (INR) for a PA."""
+    is_paid = pa.get("fee_payment_status") == "paid"
+    if is_paid:
+        for k in ("fee_base_amount", "fee_amount_paid", "step1_base_amount", "pre_assessment_fee"):
+            if pa.get(k) is not None:
+                return float(pa[k])
+        return 5100.0
+
+    try:
+        from services.pre_assessment_fee_resolver import resolve_pre_assessment_fee
+        res = await resolve_pre_assessment_fee(
+            db,
+            product_id=pa.get("product_id"),
+            country_code=(pa.get("country") or "").upper()[:2] if pa.get("country") else None,
+            visa_category=(pa.get("service_type") or pa.get("visa_type") or "").upper() or None,
+        )
+        if res.get("source") != "hardcoded_safety_net" and res.get("amount") is not None:
+            return float(res["amount"])
+    except Exception as exc:
+        logger.warning(f"Fee resolver fallback in pre_assess_portal: {exc}")
+
+    if pa.get("pre_assessment_fee") is not None:
+        return float(pa["pre_assessment_fee"])
+    return 5100.0
+
+
 # ======================== PARTNER: GENERATE PUBLIC LINK ========================
 @router.post("/generate-public-link")
 async def generate_public_link(data: GenerateLinkRequest, current_user: dict = Depends(get_current_user)):
     """Smart link generator. Returns the right link for the PA's current stage:
 
-    • Fee NOT paid (new / payment_pending)         → public ₹5,100 payment link (share-token)
+    • Fee NOT paid (new / payment_pending)         → public pre-assessment payment link (share-token)
     • Fee paid + Proposal sent + not yet accepted  → magic link to client MiniPortal (pay proposal fee)
     • Already in case_created / refund states      → magic link to portal (read-only view)
 
@@ -265,12 +299,11 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         token = pa.get("share_token") or secrets.token_urlsafe(22)
         expires_at = None if days == 0 else _now() + timedelta(days=days)
 
-        # 👇 NEW — Step-1 fee GST calculation (only for standard ₹5,100 PA link,
-        # express token payments GST लावत नाहीये सध्या)
+        # 👇 NEW — Step-1 fee GST calculation (uses resolved product/policy fee instead of hardcoded 5100)
         is_express_check = pa.get("sale_type") == "express"
-        base_step1_amount = 5100.0
+        base_step1_amount = await _resolve_step1_base_fee(pa) if not is_express_check else 0.0
         gst_amount = round(base_step1_amount * 0.18, 2) if (data.include_gst and not is_express_check) else 0.0
-        total_step1_amount = base_step1_amount + gst_amount
+        total_step1_amount = round(base_step1_amount + gst_amount, 2)
 
         update_fields = {
             "share_token": token,
@@ -280,6 +313,7 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         }
         if not is_express_check:
             update_fields.update({
+                "pre_assessment_fee": base_step1_amount,
                 "step1_gst_included": bool(data.include_gst),
                 "step1_base_amount": base_step1_amount,
                 "step1_gst_amount": gst_amount,
@@ -303,8 +337,8 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
             purpose = "express_direct_preview"
         else:
             link_type = "public_pa_fee"
-            amount = total_step1_amount   # 👈 आधी `5100` hardcoded होतं, आता dynamic
-            amount_label = f"₹{total_step1_amount:,.0f}" + (f" (incl. 18% GST)" if gst_amount > 0 else "")
+            amount = total_step1_amount
+            amount_label = _format_inr(total_step1_amount) + (" (incl. 18% GST)" if gst_amount > 0 else "")
             purpose = "pre_assessment_fee"
         await _log(current_user["id"], data.pa_id, "share_link_generated", {
             "type": link_type, "expires_in_days": days,
@@ -448,6 +482,16 @@ async def public_view(token: str, request: Request):
         },
     )
 
+    if pa.get("sale_type") != "express" and pa.get("fee_payment_status") != "paid":
+        resolved_base = await _resolve_step1_base_fee(pa)
+        gst_incl = bool(pa.get("step1_gst_included"))
+        gst_amt = round(resolved_base * 0.18, 2) if gst_incl else 0.0
+        total_amt = round(resolved_base + gst_amt, 2)
+        pa["pre_assessment_fee"] = resolved_base
+        pa["step1_base_amount"] = resolved_base
+        pa["step1_gst_amount"] = gst_amt
+        pa["step1_total_amount"] = total_amt
+
     for k in ("created_at", "updated_at", "share_expires_at"):
         if isinstance(pa.get(k), datetime):
             pa[k] = pa[k].isoformat()
@@ -496,6 +540,9 @@ async def public_mock_pay(data: PublicMockPayRequest):
         await _mock_send("email", user["email"], "Your LEAMSS client portal",
             f"Welcome {user['name']}! Your account is ready.")
 
+    resolved_base_amt = await _resolve_step1_base_fee(pa) if not is_express_token else float(pa.get("express_token_amount") or 0)
+    logged_paid_amt = resolved_base_amt
+
     if not already_paid:
         # Phase 4D — Express + Token mode payment flow
         if is_express_token:
@@ -508,22 +555,24 @@ async def public_mock_pay(data: PublicMockPayRequest):
                 "updated_at": _now(),
             }
         else:
+            step1_base = float(pa["step1_base_amount"] if pa.get("step1_base_amount") is not None else resolved_base_amt)
+            gst_included = bool(pa.get("step1_gst_included"))
+            gst_amt = float(pa["step1_gst_amount"] if pa.get("step1_gst_amount") is not None else (round(step1_base * 0.18, 2) if gst_included else 0.0))
+            total_amt = float(pa["step1_total_amount"] if pa.get("step1_total_amount") is not None else round(step1_base + gst_amt, 2))
+            logged_paid_amt = total_amt
             update = {
                 "stage": "payment_received",
                 "fee_payment_status": "paid",
                 "fee_paid_at": _now(),
                 "fee_payment_ref": f"MOCK-{secrets.token_hex(8)}",
                 "client_user_id": user["id"],
+                "pre_assessment_fee": step1_base,
+                "fee_base_amount": step1_base,
+                "fee_amount_paid": total_amt,
+                "fee_gst_included": gst_included,
+                "fee_gst_amount": gst_amt if gst_included else 0.0,
                 "updated_at": _now(),
             }
-            if pa.get("step1_gst_included"):
-                update["fee_amount_paid"] = pa.get("step1_total_amount", 5100)
-                update["fee_gst_included"] = True
-                update["fee_gst_amount"] = pa.get("step1_gst_amount", 0)
-                update["fee_base_amount"] = pa.get("step1_base_amount", 5100)
-            else:
-                update["fee_amount_paid"] = 5100
-                update["fee_gst_included"] = False
         await pre_assessments_col.update_one(
             {"share_token": data.token},
             {"$set": update},
@@ -561,7 +610,7 @@ async def public_mock_pay(data: PublicMockPayRequest):
     await _mock_send("email", user["email"], "Upload your pre-assessment documents",
         f"Click to access your portal (valid 72h): {portal_link}")
 
-    await _log(user["id"], pa["id"], "pre_assess_paid", {"amount": 5100})
+    await _log(user["id"], pa["id"], "pre_assess_paid", {"amount": logged_paid_amt})
 
     return {
         "ok": True,
@@ -688,7 +737,10 @@ async def create_order(data: PublicCreateOrderRequest):
     if is_express and mode == "token":
         amount_rupees = float(pa.get("express_token_amount") or 0)
     else:
-        amount_rupees = float(pa.get("step1_total_amount") or 5100.0)
+        resolved_base = await _resolve_step1_base_fee(pa)
+        gst_incl = bool(pa.get("step1_gst_included"))
+        gst_amt = round(resolved_base * 0.18, 2) if gst_incl else 0.0
+        amount_rupees = round(resolved_base + gst_amt, 2)
 
     if amount_rupees <= 0:
         raise HTTPException(status_code=400, detail="Invalid payment amount for this link")
@@ -696,7 +748,7 @@ async def create_order(data: PublicCreateOrderRequest):
     if not razorpay_client:
         raise HTTPException(status_code=500, detail="Razorpay is not configured on this server")
 
-    amount_paise = int(amount_rupees * 100)  # Razorpay paise madhe ghet
+    amount_paise = int(round(amount_rupees * 100))  # Razorpay paise madhe ghet
 
     order = razorpay_client.order.create({
         "amount": amount_paise,

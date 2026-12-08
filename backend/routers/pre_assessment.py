@@ -1783,7 +1783,14 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
                 raise HTTPException(status_code=400, detail=f"Invalid or inactive promo code: {code_to_check}")
 
     deduct_pa = bool(data.deduct_pre_assessment_fee or data.deduct_pa_fee)
-    pa_deduction = 5100.0 if deduct_pa else 0.0
+    actual_pa_fee = float(
+        pa["fee_base_amount"] if pa.get("fee_base_amount") is not None else (
+            pa["fee_amount_paid"] if pa.get("fee_amount_paid") is not None else (
+                pa["pre_assessment_fee"] if pa.get("pre_assessment_fee") is not None else 5100.0
+            )
+        )
+    )
+    pa_deduction = actual_pa_fee if deduct_pa else 0.0
 
     include_gst = bool(data.include_gst)
     std_base_after_deduction = max(0.0, round(base_fee - pa_deduction, 2))
@@ -2845,7 +2852,26 @@ async def get_my_assessments(
                 query = {"stage": stage}
 
     items = await pre_assessments_col.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    unpaid_pids = list({
+        it["product_id"] for it in items
+        if it.get("product_id") and it.get("fee_payment_status") != "paid" and it.get("sale_type") != "express"
+    })
+    prod_fee_map = {}
+    if unpaid_pids:
+        async for prod in products_col.find(
+            {"id": {"$in": unpaid_pids}, "archived_at": None},
+            {"_id": 0, "id": 1, "pre_assessment_fee_inr": 1, "pre_assessment_fee_currency": 1}
+        ):
+            if prod.get("pre_assessment_fee_inr") is not None:
+                prod_fee_map[prod["id"]] = prod["pre_assessment_fee_inr"]
+
     for item in items:
+        if (
+            item.get("fee_payment_status") != "paid"
+            and item.get("sale_type") != "express"
+            and item.get("product_id") in prod_fee_map
+        ):
+            item["pre_assessment_fee"] = prod_fee_map[item["product_id"]]
         docs_count = await pre_assessment_docs_col.count_documents({"pre_assessment_id": item["id"]})
         item["documents_count"] = docs_count
         for field in ["created_at", "updated_at", "submitted_at", "admin_reviewed_at"]:

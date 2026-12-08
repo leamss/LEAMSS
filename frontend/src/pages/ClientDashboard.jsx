@@ -1504,7 +1504,7 @@ const ClientDashboard = () => {
                         const isApproved = proposal.status === 'approved';
                         const hasPendingAmount = (proposal.pending_amount || 0) > 0;
                         const isPaid = proposal.payment_status === 'paid' || (proposal.pending_amount || 0) <= 0;
-                        const paDeduction = (proposal.deduct_pre_assessment_fee || proposal.proposal_deduct_pa_fee) ? (Number(proposal.pre_assessment_deduction || proposal.proposal_pa_deduction) || 5100) : (Number(proposal.pre_assessment_deduction || proposal.proposal_pa_deduction) || 0);
+                        const paDeduction = (proposal.deduct_pre_assessment_fee || proposal.proposal_deduct_pa_fee) ? Number(proposal.pre_assessment_deduction ?? proposal.proposal_pa_deduction ?? 5100) : Number(proposal.pre_assessment_deduction ?? proposal.proposal_pa_deduction ?? 0);
                         const hasDiscount = (proposal.total_discount_amount || 0) > 0 || (proposal.promo_discount_amount || 0) > 0 || paDeduction > 0;
 
                         return (

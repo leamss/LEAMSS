@@ -56,7 +56,14 @@ export default function PaCreateForm({ form, setForm, products, onCancel, onSubm
               <span className="font-bold text-slate-800 text-sm">Standard Sale</span>
               {form.sale_type !== 'express' && <span className="ml-auto text-[10px] uppercase tracking-wide font-bold text-[#2a777a]">Default</span>}
             </div>
-            <p className="text-xs text-slate-600">Customer goes through screening · PA fees ₹5,100 · Standard 5-step funnel</p>
+            <p className="text-xs text-slate-600">
+              Customer goes through screening · PA fees{' '}
+              {(() => {
+                const selectedProd = (products || []).find(p => p.id === form.product_id);
+                const feeVal = selectedProd?.pre_assessment_fee_inr != null ? Number(selectedProd.pre_assessment_fee_inr) : 5100;
+                return `₹${feeVal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+              })()} · Standard 5-step funnel
+            </p>
           </button>
           <button
             type="button"

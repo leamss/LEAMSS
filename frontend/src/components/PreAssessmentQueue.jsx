@@ -468,7 +468,7 @@ const handleInstallmentDecision = async () => {
                         { icon: Briefcase, label: 'Experience', value: pa.work_experience || 'N/A' },
                         { icon: Clock, label: 'Age', value: pa.client_age || 'N/A' },
                         { icon: Globe, label: 'Country', value: pa.country },
-                        { icon: CreditCard, label: 'Pre-Assessment Fee', value: pa.fee_payment_status === 'paid' ? '₹5,100 Paid' : 'Unpaid' },
+                        { icon: CreditCard, label: 'Pre-Assessment Fee', value: pa.fee_payment_status === 'paid' ? `₹${Number(pa.fee_amount_paid ?? pa.fee_base_amount ?? pa.pre_assessment_fee ?? 5100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Paid` : 'Unpaid' },
                         { icon: FileText, label: 'Documents', value: `${pa.documents?.length || pa.documents_count || 0} uploaded` },
                       ].map((item, idx) => (
                         <div key={idx} className="flex items-center gap-2 text-sm">

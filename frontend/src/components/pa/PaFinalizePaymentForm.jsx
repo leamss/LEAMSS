@@ -139,8 +139,9 @@ export default function PaFinalizePaymentForm({
             : Math.round(selectedCoupon.discount_value);
         discountAmount = Math.min(discountAmount, basePrice);
     }
+    const actualPaFee = Number(pa.fee_base_amount ?? pa.fee_amount_paid ?? pa.pre_assessment_fee ?? 5100);
     const deductPaFee = Boolean(paymentMethodForm.deduct_pre_assessment_fee);
-    const paDeduction = deductPaFee ? 5100 : 0;
+    const paDeduction = deductPaFee ? actualPaFee : 0;
     const netBasePrice = Math.max(0, basePrice - discountAmount - paDeduction);
     const discountedPrice = Math.max(0, basePrice - discountAmount);
 
@@ -284,7 +285,7 @@ return (
     </div>
 
     <div className="flex items-center gap-3 flex-wrap">
-        {/* Deduct ₹5,100 Pre-assessment fee toggle */}
+        {/* Deduct actual Pre-assessment fee toggle */}
         <label className="flex items-center gap-2 bg-white border border-fuchsia-200 rounded-lg px-3 py-2 cursor-pointer w-fit" data-testid="deduct-pa-fee-toggle">
             <input
                 type="checkbox"
@@ -293,7 +294,7 @@ return (
                 className="h-4 w-4 text-fuchsia-600 rounded"
             />
             <span className="text-xs font-semibold text-slate-700">
-                Deduct Pre-Assessment Fee (₹5,100 already paid)
+                Deduct Pre-Assessment Fee (₹{actualPaFee.toLocaleString('en-IN', { maximumFractionDigits: 2 })} already paid)
             </span>
         </label>
 
@@ -322,7 +323,7 @@ return (
         {deductPaFee && (
             <div className="flex justify-between text-emerald-700 font-semibold" data-testid="pa-fee-deduction-summary">
                 <span>Pre-Assessment Fee Paid (Deduction)</span>
-                <span>-₹5,100</span>
+                <span>-₹{actualPaFee.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
             </div>
         )}
         {includeGst && (

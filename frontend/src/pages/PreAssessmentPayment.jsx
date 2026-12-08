@@ -203,9 +203,9 @@ useEffect(() => {
   );
 
   const gstIncluded = !!data.step1_gst_included;
-  const baseAmount = data.step1_base_amount || data.pre_assessment_fee || 5100;
-  const gstAmount = data.step1_gst_amount || 0;
-  const amount = data.step1_total_amount || data.pre_assessment_fee || 5100; // client pays this total
+  const baseAmount = data.step1_base_amount ?? data.pre_assessment_fee ?? 5100;
+  const gstAmount = data.step1_gst_amount ?? 0;
+  const amount = data.step1_total_amount ?? data.pre_assessment_fee ?? 5100; // client pays this total
   const isExpress = data.sale_type === 'express';
 
   // Phase 4C — For Express Sales, skip PA fee entirely
