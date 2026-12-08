@@ -59,6 +59,7 @@ from core.vault_autofill_whitelist import (
 )
 from core.vault_service import VaultDomainBlockedError, VaultService, VaultSessionError
 from core.document_security import (
+    build_content_disposition,
     classify_sensitivity,
     generate_ephemeral_preview_token,
     verify_ephemeral_preview_token,
@@ -1759,19 +1760,26 @@ async def stream_watermarked_preview(token: str, request: Request):
     case_id = payload.get("case_id")
     viewer_email = payload.get("email", "LEAMSS Staff")
 
-    doc = await db[DOCS_COL].find_one({"id": doc_id})
+    doc = await db[DOCS_COL].find_one({"$or": [{"id": doc_id}, {"file_id": doc_id}]})
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    file_name_hint = doc.get("file_name") or doc.get("filename")
     file_path = doc.get("file_path") or doc.get("path")
+    if not file_path or not os.path.exists(file_path):
+        try:
+            from routers.documents import _find_file_on_disk
+            file_path = _find_file_on_disk(file_path, file_name_hint, doc_id)
+        except Exception:
+            file_path = None
     if not file_path or not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="File missing on disk")
 
-    file_name = doc.get("file_name") or doc.get("filename") or os.path.basename(file_path) or "document"
-    mime = (
+    file_name = str(file_name_hint or os.path.basename(file_path) or "document")
+    mime = str(
         doc.get("mime_type")
         or doc.get("content_type")
-        or ("application/pdf" if str(file_name).lower().endswith(".pdf") else "application/octet-stream")
+        or ("application/pdf" if file_name.lower().endswith(".pdf") else "application/octet-stream")
     )
     media_type = "application/pdf" if "pdf" in mime.lower() else mime
 
@@ -1782,7 +1790,7 @@ async def stream_watermarked_preview(token: str, request: Request):
     await log_action(
         db,
         action="document.preview_viewed",
-        user_id=payload.get("sub"),
+        user_id=str(payload.get("sub") or "unknown"),
         user_name=viewer_email,
         summary={"doc_id": doc_id, "case_id": case_id, "file_name": file_name},
         ip=request.client.host if request.client else "unknown",
@@ -1791,5 +1799,5 @@ async def stream_watermarked_preview(token: str, request: Request):
     return Response(
         content=file_bytes,
         media_type=media_type,
-        headers={"Content-Disposition": f'inline; filename="{file_name}"'},
+        headers={"Content-Disposition": build_content_disposition(file_name, "inline")},
     )

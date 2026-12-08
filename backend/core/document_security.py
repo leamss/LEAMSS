@@ -155,3 +155,15 @@ def watermark_image_bytes(image_bytes: bytes, watermark_text: str, mime_type: st
     except Exception as e:
         logger.error("Failed to watermark image: %s", e)
         return image_bytes
+
+
+def build_content_disposition(filename: str, disposition: str = "inline") -> str:
+    """Build a latin-1-safe RFC 5987 Content-Disposition header for Unicode filenames."""
+    import re
+    from urllib.parse import quote
+
+    clean = str(filename or "document").replace("\r", " ").replace("\n", " ").strip() or "document"
+    ascii_fallback = re.sub(r"[^\x20-\x7e]", "_", clean).replace('"', "'").replace("\\", "_")
+    utf8_encoded = quote(clean, safe="")
+    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{utf8_encoded}'
+

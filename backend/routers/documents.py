@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse
 from core.database import db, documents_col, cases_col, notifications_col, audit_logs_col, users_col, case_steps_col, sales_col, pre_assessments_col
 from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
 from core.case_access_service import CaseAccessService
-from core.document_security import classify_sensitivity
+from core.document_security import classify_sensitivity, build_content_disposition
 from core.services import create_notification, notify_role, log_activity
 from core.email_service import send_document_review_email
 from services.audit_service import log_action
@@ -545,9 +545,7 @@ async def view_document(
         disk_path,
         media_type=media_type,
         headers={
-            "Content-Disposition": (
-                f'inline; filename="{filename}"'
-            )
+            "Content-Disposition": build_content_disposition(filename, "inline")
         }
     )
 @router.post("/review")
