@@ -54,7 +54,30 @@ export default function DashboardPreviewModal({ userId, onClose }) {
   const role = preview.role_info;
   const dept = preview.department_info;
   const DeptIcon = DEPT_ICONS[dept.icon] || Building2;
-  const modules = preview.ui_modules || [];
+  const rawModules = preview.ui_modules || [];
+  const uType = String(u.user_type || '').trim().toLowerCase();
+  const uDept = String(u.department || '').trim().toLowerCase();
+  const uRole = String(u.rbac_role || '').trim().toLowerCase();
+  const uDesig = String(u.designation || '').trim().toLowerCase();
+  const isComplianceUser =
+    uType !== 'client' &&
+    uType !== 'external' &&
+    uRole !== 'client' &&
+    uRole !== 'partner' &&
+    (
+      uDept.includes('compliance') ||
+      uDept.includes('legal') ||
+      uRole.includes('compliance') ||
+      uRole.includes('legal') ||
+      uDesig.includes('compliance') ||
+      uDesig.includes('legal') ||
+      (uRole !== 'admin_owner' &&
+        rawModules.some((m) => ['legal_archive', 'compliance_reports', 'case_manager_portal'].includes(String(m || '').toLowerCase())))
+    );
+  const modules = isComplianceUser && !rawModules.includes('case_manager_portal')
+    ? [...rawModules, 'case_manager_portal']
+    : rawModules;
+  const effectiveModulesCount = Math.max(Number(preview.stats?.modules_count || 0), modules.length);
 
   return (
     <Dialog open onOpenChange={onClose}>
@@ -95,7 +118,7 @@ export default function DashboardPreviewModal({ userId, onClose }) {
             <PreviewStat icon={CheckSquare} label="My Tasks" value={preview.stats.my_tasks} color="text-leamss-teal-600" />
             <PreviewStat icon={Bell} label="Notifications" value={preview.stats.unread_notifications} color="text-amber-600" />
             <PreviewStat icon={Clock} label="Attendance" value={preview.stats.attendance_this_month} color="text-emerald-600" />
-            <PreviewStat icon={Sparkles} label="Modules" value={preview.stats.modules_count} color="text-leamss-red-600" />
+            <PreviewStat icon={Sparkles} label="Modules" value={effectiveModulesCount} color="text-leamss-red-600" />
           </div>
 
           {/* Modules */}
@@ -120,7 +143,9 @@ export default function DashboardPreviewModal({ userId, onClose }) {
                       <div className="p-1.5 rounded" style={{ background: `${dept.color}15` }}>
                         <ChevronRight className="h-3 w-3" style={{ color: dept.color }} />
                       </div>
-                      <span className="text-xs font-medium text-slate-700 capitalize truncate">{m.replace(/_/g, ' ')}</span>
+                      <span className="text-xs font-medium text-slate-700 capitalize truncate">
+                        {m === 'case_manager_portal' ? 'Case Manager Portal' : m.replace(/_/g, ' ')}
+                      </span>
                     </div>
                   </button>
                 ))}

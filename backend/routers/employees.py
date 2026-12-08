@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 
 from core.database import db, users_col
-from core.auth import get_current_user, get_password_hash
+from core.auth import get_current_user, get_password_hash, resolve_effective_ui_modules
 from core.rbac.dependencies import require_any_permission
 from core.rbac.permission_service import PermissionService
 from core.growth_pool_engine import resolve_employee_level
@@ -50,6 +50,7 @@ def _gen_password(length: int = 12) -> str:
 def _serialize_user(u: dict) -> dict:
     """Strip password + serialize datetimes."""
     out = {k: v for k, v in u.items() if k not in ("password", "_id")}
+    out["ui_modules"] = resolve_effective_ui_modules(u)
     for f in ("created_at", "date_of_joining", "date_of_leaving", "last_password_change", "account_locked_until"):
         if isinstance(out.get(f), datetime):
             out[f] = out[f].isoformat()

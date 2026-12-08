@@ -299,6 +299,36 @@ async def startup():
     except Exception as e:
         print(f"[RBAC ERROR] {e}")
 
+    # Idempotent non-disruptive sync: ensure Compliance & Legal role and existing users
+    # include case_manager_portal in ui_modules (never touches attendance logs or sessions).
+    try:
+        from core.auth import is_compliance_or_legal_user
+        await db["roles"].update_many(
+            {
+                "$or": [
+                    {"key": "compliance_officer"},
+                    {"key": {"$regex": "compliance|legal", "$options": "i"}},
+                    {"department": {"$regex": "compliance|legal", "$options": "i"}},
+                ]
+            },
+            {"$addToSet": {"ui_modules": "case_manager_portal"}},
+        )
+        synced_cm_users = 0
+        async for u in db["users"].find(
+            {"user_type": {"$nin": ["client", "external"]}},
+            {"_id": 0, "id": 1, "user_type": 1, "role": 1, "rbac_role": 1, "department": 1, "designation": 1, "ui_modules": 1},
+        ):
+            if is_compliance_or_legal_user(u) and "case_manager_portal" not in (u.get("ui_modules") or []):
+                await db["users"].update_one(
+                    {"id": u["id"]},
+                    {"$addToSet": {"ui_modules": "case_manager_portal"}},
+                )
+                synced_cm_users += 1
+        if synced_cm_users:
+            print(f"[RBAC] Synced case_manager_portal ui_module for {synced_cm_users} Compliance & Legal user(s)")
+    except Exception as e:
+        print(f"[RBAC WARN] Compliance case_manager_portal sync skipped: {e}")
+
     # Run Phase 3A Attendance & Leave migration (idempotent)
     try:
         from migrations.attendance_leave_migration import run_migration as run_attendance_migration

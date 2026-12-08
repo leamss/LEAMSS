@@ -106,6 +106,49 @@ def build_token_payload(user: dict) -> dict:
     }
 
 
+def is_compliance_or_legal_user(user: Optional[dict]) -> bool:
+    """Return True when an internal employee belongs to Compliance & Legal."""
+    if not user or not isinstance(user, dict):
+        return False
+    user_type = str(user.get("user_type") or "").strip().lower()
+    rbac_role = str(user.get("rbac_role") or "").strip().lower()
+    legacy_role = str(user.get("role") or "").strip().lower()
+    if user_type in ("client", "external") or rbac_role in ("client", "partner") or legacy_role in ("client", "partner"):
+        return False
+
+    dept = str(user.get("department") or "").strip().lower()
+    designation = str(user.get("designation") or "").strip().lower()
+    if (
+        "compliance" in dept
+        or "legal" in dept
+        or "compliance" in rbac_role
+        or "legal" in rbac_role
+        or "compliance" in legacy_role
+        or "legal" in legacy_role
+        or "compliance" in designation
+        or "legal" in designation
+    ):
+        return True
+
+    raw_modules = [str(m).strip().lower() for m in (user.get("ui_modules") or []) if m]
+    if rbac_role != "admin_owner" and any(
+        m in ("legal_archive", "compliance_reports", "case_manager_portal")
+        for m in raw_modules
+    ):
+        return True
+    return False
+
+
+def resolve_effective_ui_modules(user: Optional[dict]) -> list:
+    """Return user's ui_modules, ensuring Compliance & Legal users get case_manager_portal."""
+    if not user or not isinstance(user, dict):
+        return []
+    modules = list(user.get("ui_modules") or [])
+    if is_compliance_or_legal_user(user) and "case_manager_portal" not in modules:
+        modules.append("case_manager_portal")
+    return modules
+
+
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=["HS256"])

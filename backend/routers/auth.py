@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from datetime import datetime, timezone, timedelta
 from core.database import users_col, audit_logs_col, attendance_activity_logs_col
-from core.auth import verify_password, get_password_hash, create_access_token, get_current_user, build_token_payload, JWT_SECRET
+from core.auth import verify_password, get_password_hash, create_access_token, get_current_user, build_token_payload, resolve_effective_ui_modules, JWT_SECRET
 
 logger = logging.getLogger("auth")
 
@@ -534,7 +534,7 @@ async def login(request: LoginRequest, http_request: Request):
                 "user_type": user.get("user_type", "internal"),
                 "department": user.get("department"),
                 "permissions": user.get("permissions", []),
-                "ui_modules": user.get("ui_modules", []),
+                "ui_modules": resolve_effective_ui_modules(user),
                 "employee_id": user.get("employee_id"),
                 "partner_code": user.get("partner_code"),
                 "two_fa_enabled": user.get("two_fa_enabled", False),
@@ -625,7 +625,7 @@ async def get_me(current_user: dict = Depends(get_current_user)):
         "department": current_user.get("department"),
         "designation": current_user.get("designation"),
         "permissions": current_user.get("permissions", []),
-        "ui_modules": current_user.get("ui_modules", []),
+        "ui_modules": resolve_effective_ui_modules(current_user),
 
         # Internal employee fields (if applicable)
         "employee_id": current_user.get("employee_id"),
@@ -1045,7 +1045,7 @@ async def verify_mfa(req: MfaVerifyRequest, http_request: Request):
             "status": user.get("status", "active"),
             "employee_id": user.get("employee_id"),
             "permissions": user.get("permissions", []),
-            "ui_modules": user.get("ui_modules", []),
+            "ui_modules": resolve_effective_ui_modules(user),
             "must_change_password_on_next_login": user.get("must_change_password_on_next_login", False)
         }
     }
