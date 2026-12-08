@@ -77,6 +77,36 @@ def _compute_margin(service_price: float, cost_allocations: list, success_bonuse
 
 
 
+def _normalize_packages(packages: Optional[list]) -> list:
+    """Ensure every package has an id and normalized payment_methods structure."""
+    normalized = []
+    for pkg in (packages or []):
+        if not isinstance(pkg, dict):
+            continue
+        raw_pm = pkg.get("payment_methods")
+        pm = raw_pm if isinstance(raw_pm, dict) else {}
+        fp = pm.get("full_payment") if isinstance(pm.get("full_payment"), dict) else {}
+        sp = pm.get("split_50_50") if isinstance(pm.get("split_50_50"), dict) else {}
+        inst = pm.get("installments") if isinstance(pm.get("installments"), dict) else {}
+        normalized.append({
+            **pkg,
+            "id": pkg.get("id") or str(uuid.uuid4()),
+            "payment_methods": {
+                "full_payment": {"enabled": fp.get("enabled", True) is not False},
+                "split_50_50": {
+                    "enabled": bool(sp.get("enabled", False)),
+                    "first_pct": sp.get("first_pct") if sp.get("first_pct") is not None else 50,
+                    "trigger_condition": sp.get("trigger_condition") or "",
+                },
+                "installments": {
+                    "enabled": bool(inst.get("enabled", False)),
+                    "max_installments": inst.get("max_installments") if inst.get("max_installments") is not None else 5,
+                },
+            },
+        })
+    return normalized
+
+
 @router.get("")
 async def get_products(
     include_archived: bool = False,
@@ -97,6 +127,7 @@ async def get_products(
         q["is_pre_assessment"] = bool(is_pre_assessment)
     products = await products_col.find(q, {"_id": 0}).to_list(200)
     for p in products:
+        p["packages"] = _normalize_packages(p.get("packages"))
         steps = await workflow_steps_col.find({"product_id": p["id"]}, {"_id": 0}).sort("step_order", 1).to_list(100)
         p["workflow_steps"] = steps
         for k in ("created_at", "updated_at", "archived_at"):
@@ -110,6 +141,7 @@ async def get_product(product_id: str, current_user: dict = Depends(get_current_
     product = await products_col.find_one({"id": product_id}, {"_id": 0})
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
+    product["packages"] = _normalize_packages(product.get("packages"))
     steps = await workflow_steps_col.find({"product_id": product_id}, {"_id": 0}).sort("step_order", 1).to_list(100)
     product["workflow_steps"] = steps
     return product
@@ -207,7 +239,7 @@ async def create_product(data: dict, current_user: dict = Depends(get_current_us
         "cost_allocations": cost_allocations,
         "success_bonuses": success_bonuses,
         "discount_coupons": data.get("discount_coupons") or [],  # 👈 NEW — admin-defined coupons for this product
-        "packages": data.get("packages") or [   # NEW — default 3 package template
+        "packages": _normalize_packages(data.get("packages")) if data.get("packages") else [   # NEW — default 3 package template
             {"id": str(uuid.uuid4()), "package_type": "standard", "name": "Standard Package", "price": 0, "description": "", "is_active": True,
             "payment_methods": {"full_payment": {"enabled": True}, "split_50_50": {"enabled": False, "first_pct": 50, "trigger_condition": ""}, "installments": {"enabled": False, "max_installments": 5}}},
             {"id": str(uuid.uuid4()), "package_type": "smart", "name": "Smart Package", "price": 0, "description": "", "is_active": True,
@@ -359,6 +391,9 @@ async def update_product(product_id: str, data: dict, current_user: dict = Depen
         update["base_fee"] = float(data["fee"] or 0)
         update["service_price"] = update["base_fee"]
 
+    if "packages" in update:
+        update["packages"] = _normalize_packages(update["packages"])
+
     if update:
         # Recompute margin & commissions_v2 if pricing or cost_allocations changed
         if any(k in update for k in ("service_price", "base_fee", "cost_allocations", "success_bonuses", "commissions_v2")):
@@ -376,6 +411,8 @@ async def update_product(product_id: str, data: dict, current_user: dict = Depen
                 )
         update["updated_at"] = datetime.now(timezone.utc)
         await products_col.update_one({"id": product_id}, {"$set": update})
+        # Keep existing Product Master doc in sync so later Product Master edits don't overwrite packages/payment_methods
+        await db["product_master"].update_one({"id": product_id}, {"$set": update})
     await log_activity(current_user["id"], current_user["name"], "updated", "product", product_id,
                     f"Updated product fields: {', '.join(k for k in update.keys() if k != 'updated_at')}")
     return {"message": "Product updated", "computed": update.get("computed")}

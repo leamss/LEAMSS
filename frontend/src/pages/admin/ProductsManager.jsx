@@ -475,6 +475,39 @@ const PKG_TYPES_DEFAULT = [
 
 const CUSTOM_TYPE_VALUE = '__create_new__';
 
+const DEFAULT_PAYMENT_METHODS = {
+  full_payment: { enabled: true },
+  split_50_50: { enabled: false, first_pct: 50, trigger_condition: '' },
+  installments: { enabled: false, max_installments: 5 },
+};
+
+function normalizePaymentMethods(pm) {
+  const src = pm && typeof pm === 'object' && !Array.isArray(pm) ? pm : {};
+  const fullEnabled = src.full_payment?.enabled !== undefined ? Boolean(src.full_payment.enabled) : true;
+  const splitObj = src.split_50_50 && typeof src.split_50_50 === 'object' ? src.split_50_50 : {};
+  const instObj = src.installments && typeof src.installments === 'object' ? src.installments : {};
+  return {
+    full_payment: { enabled: fullEnabled },
+    split_50_50: {
+      enabled: Boolean(splitObj.enabled),
+      first_pct: splitObj.first_pct ?? 50,
+      trigger_condition: splitObj.trigger_condition ?? '',
+    },
+    installments: {
+      enabled: Boolean(instObj.enabled),
+      max_installments: instObj.max_installments ?? 5,
+    },
+  };
+}
+
+function normalizePackages(packages) {
+  return (Array.isArray(packages) ? packages : []).map((pkg) => ({
+    ...pkg,
+    id: pkg?.id || crypto.randomUUID(),
+    payment_methods: normalizePaymentMethods(pkg?.payment_methods),
+  }));
+}
+
 function PackagesEditor({ packages, onChange }) {
   //  NEW — combine default types with any custom types already used in existing packages
   const [customTypes, setCustomTypes] = useState([]);
@@ -501,12 +534,14 @@ function PackagesEditor({ packages, onChange }) {
   };
   const updatePM = (i, method, patch) => {
     const next = [...packages];
+    const currentPM = normalizePaymentMethods(next[i]?.payment_methods);
     next[i] = {
       ...next[i],
+      id: next[i]?.id || crypto.randomUUID(),
       payment_methods: {
-        ...next[i].payment_methods,
-        [method]: { ...next[i].payment_methods[method], ...patch }
-      }
+        ...currentPM,
+        [method]: { ...currentPM[method], ...patch },
+      },
     };
     onChange(next);
   };
@@ -516,11 +551,7 @@ function PackagesEditor({ packages, onChange }) {
       price: 0, description: '', is_active: true,
       document_url: null, document_name: null,   // 👈 NEW
       refund_policy: null,
-      payment_methods: {
-        full_payment: { enabled: true },
-        split_50_50: { enabled: false, first_pct: 50, trigger_condition: '' },
-        installments: { enabled: false, max_installments: 5 },
-      },
+      payment_methods: normalizePaymentMethods(DEFAULT_PAYMENT_METHODS),
     }]);
   };
   const removePkg = (i) => onChange(packages.filter((_, idx) => idx !== i));
@@ -674,58 +705,66 @@ function PackagesEditor({ packages, onChange }) {
             </div>
 
             {/* Payment methods for this package */}
-            <div className="bg-slate-50 rounded-lg p-3 space-y-2">
-              <p className="text-[10px] uppercase font-bold text-slate-500">Payment Methods Available</p>
+            {(() => {
+              const pm = normalizePaymentMethods(pkg.payment_methods);
+              return (
+                <div className="bg-slate-50 rounded-lg p-3 space-y-2">
+                  <p className="text-[10px] uppercase font-bold text-slate-500">Payment Methods Available</p>
 
-              {/* Full payment */}
-              <div className="flex items-center gap-2 bg-white rounded p-2 border">
-                <input type="checkbox" checked={pkg.payment_methods?.full_payment?.enabled}
-                  onChange={e => updatePM(i, 'full_payment', { enabled: e.target.checked })} />
-                <span className="text-xs font-semibold flex-1">Full Payment — client pays 100% at once</span>
-              </div>
+                  {/* Full payment */}
+                  <label className="flex items-center gap-2 bg-white rounded p-2 border cursor-pointer">
+                    <input type="checkbox" checked={!!pm.full_payment.enabled}
+                      onChange={e => updatePM(i, 'full_payment', { enabled: e.target.checked })}
+                      data-testid={`pm-full-${i}`} />
+                    <span className="text-xs font-semibold flex-1">Full Payment — client pays 100% at once</span>
+                  </label>
 
-              {/* 50-50 split */}
-              <div className="bg-white rounded p-2 border">
-                <div className="flex items-center gap-2">
-                  <input type="checkbox" checked={pkg.payment_methods?.split_50_50?.enabled}
-                    onChange={e => updatePM(i, 'split_50_50', { enabled: e.target.checked })} />
-                  <span className="text-xs font-semibold flex-1">50-50 Split Payment</span>
-                </div>
-                {pkg.payment_methods?.split_50_50?.enabled && (
-                  <div className="grid grid-cols-2 gap-2 mt-2 pl-6">
-                    <div>
-                      <Label className="text-[10px]">1st Installment %</Label>
-                      <Input type="number" className="h-7 text-xs" value={pkg.payment_methods.split_50_50.first_pct || 50}
-                        onChange={e => updatePM(i, 'split_50_50', { first_pct: parseFloat(e.target.value) || 50 })} />
-                    </div>
-                    <div>
-                      <Label className="text-[10px]">2nd Installment Trigger</Label>
-                      <Input className="h-7 text-xs" placeholder="e.g. After positive skill assessment"
-                        value={pkg.payment_methods.split_50_50.trigger_condition || ''}
-                        onChange={e => updatePM(i, 'split_50_50', { trigger_condition: e.target.value })} />
-                    </div>
+                  {/* 50-50 split */}
+                  <div className="bg-white rounded p-2 border">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={!!pm.split_50_50.enabled}
+                        onChange={e => updatePM(i, 'split_50_50', { enabled: e.target.checked })}
+                        data-testid={`pm-split-${i}`} />
+                      <span className="text-xs font-semibold flex-1">50-50 Split Payment</span>
+                    </label>
+                    {pm.split_50_50.enabled && (
+                      <div className="grid grid-cols-2 gap-2 mt-2 pl-6">
+                        <div>
+                          <Label className="text-[10px]">1st Installment %</Label>
+                          <Input type="number" className="h-7 text-xs" value={pm.split_50_50.first_pct ?? 50}
+                            onChange={e => updatePM(i, 'split_50_50', { first_pct: parseFloat(e.target.value) || 50 })} />
+                        </div>
+                        <div>
+                          <Label className="text-[10px]">2nd Installment Trigger</Label>
+                          <Input className="h-7 text-xs" placeholder="e.g. After positive skill assessment"
+                            value={pm.split_50_50.trigger_condition || ''}
+                            onChange={e => updatePM(i, 'split_50_50', { trigger_condition: e.target.value })} />
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
 
-              {/* Installments */}
-              <div className="bg-white rounded p-2 border">
-                <div className="flex items-center gap-2">
-                  <input type="checkbox" checked={pkg.payment_methods?.installments?.enabled}
-                    onChange={e => updatePM(i, 'installments', { enabled: e.target.checked })} />
-                  <span className="text-xs font-semibold flex-1">Custom Installments — requires admin approval</span>
-                </div>
-                {pkg.payment_methods?.installments?.enabled && (
-                  <div className="pl-6 mt-2">
-                    <Label className="text-[10px]">Max Installments Allowed</Label>
-                    <Input type="number" className="h-7 text-xs w-24" min={2} max={5}
-                      value={pkg.payment_methods.installments.max_installments || 5}
-                      onChange={e => updatePM(i, 'installments', { max_installments: Math.min(5, Math.max(2, parseInt(e.target.value) || 5)) })} />
-                    <p className="text-[10px] text-slate-400 mt-1">Exact amounts & due dates set by partner/admin at assessment time.</p>
+                  {/* Installments */}
+                  <div className="bg-white rounded p-2 border">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={!!pm.installments.enabled}
+                        onChange={e => updatePM(i, 'installments', { enabled: e.target.checked })}
+                        data-testid={`pm-installments-${i}`} />
+                      <span className="text-xs font-semibold flex-1">Custom Installments — requires admin approval</span>
+                    </label>
+                    {pm.installments.enabled && (
+                      <div className="pl-6 mt-2">
+                        <Label className="text-[10px]">Max Installments Allowed</Label>
+                        <Input type="number" className="h-7 text-xs w-24" min={2} max={5}
+                          value={pm.installments.max_installments ?? 5}
+                          onChange={e => updatePM(i, 'installments', { max_installments: Math.min(5, Math.max(2, parseInt(e.target.value) || 5)) })} />
+                        <p className="text-[10px] text-slate-400 mt-1">Exact amounts & due dates set by partner/admin at assessment time.</p>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            </div>
+                </div>
+              );
+            })()}
 
             {/* Refund Policy for this Package */}
             <PackageRefundPolicyEditor
@@ -948,7 +987,7 @@ function ProductDetail({ product, onSaved, onDeleted }) {
       status: product.status || 'active',
       cost_allocations: product.cost_allocations || [],
       success_bonuses: product.success_bonuses || [],
-      packages: product.packages || [],
+      packages: normalizePackages(product.packages),
       discount_coupons: product.discount_coupons || [],
       requires_partner_info: !!product.requires_partner_info,
       // Phase 20.2 — Sales Flow Settings
@@ -964,14 +1003,16 @@ function ProductDetail({ product, onSaved, onDeleted }) {
     setActiveTab('overview');
   }, [product?.id]);  // eslint-disable-line
 
-  const patch = (p) => { setForm({ ...form, ...p }); setDirty(true); };
+  const patch = (p) => { setForm((prev) => ({ ...prev, ...p })); setDirty(true); };
 
   const save = async () => {
     setSaving(true);
     try {
       const token = localStorage.getItem('token');
+      const normalizedPkgs = normalizePackages(form.packages);
       const payload = {
         ...form,
+        packages: normalizedPkgs,
         service_price: parseFloat(form.service_price) || 0,
         is_pre_assessment: !!form.is_pre_assessment,
         pre_assessment_fee_inr: form.is_pre_assessment && form.pre_assessment_fee_inr != null && form.pre_assessment_fee_inr !== ''
@@ -981,6 +1022,7 @@ function ProductDetail({ product, onSaved, onDeleted }) {
       await axios.put(`${API}/products/${product.id}`,
         payload,
         { headers: { Authorization: `Bearer ${token}` } });
+      setForm((prev) => (prev ? { ...prev, packages: normalizedPkgs } : prev));
       toast.success('Product saved');
       setDirty(false);
       onSaved();
@@ -1193,6 +1235,15 @@ function ProductDetail({ product, onSaved, onDeleted }) {
           <PreviewCalculator product={product} />
         </TabsContent>
       </Tabs>
+
+      {dirty && (
+        <div className="mt-4 pt-3 border-t flex items-center justify-between bg-amber-50/70 border-amber-200 rounded-lg px-3 py-2">
+          <span className="text-xs font-medium text-amber-800">Unsaved changes</span>
+          <Button onClick={save} disabled={saving} size="sm" className="bg-leamss-teal hover:bg-leamss-teal" data-testid="save-product-bottom">
+            <Save className="h-3.5 w-3.5 mr-1" />{saving ? 'Saving…' : 'Save Changes'}
+          </Button>
+        </div>
+      )}
 
       {(product.workflow_steps || []).length > 0 && (
         <Card className="p-3 mt-4 bg-slate-50 text-xs">

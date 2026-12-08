@@ -71,15 +71,23 @@ export default function LEAMSSPricingTab({
     ? Boolean(product?.package_gst_applicable)
     : false;
 
+  const defaultPaymentMethods = {
+    full_payment: { enabled: true },
+    split_50_50: { enabled: false, first_pct: 50, trigger_condition: '' },
+    installments: { enabled: false, max_installments: 5 },
+  };
+
   const rawPackages = product?.packages || [
-    { package_type: 'standard', name: 'Standard Package', price: baseFee || 150000, description: 'Core visa application guidance & assessment filing', is_active: true, gst_applicable: packageGstApplicable },
-    { package_type: 'smart', name: 'Smart Package', price: (baseFee || 150000) * 1.25, description: 'Includes documentation prep, priority reviews & exam support', is_active: true, gst_applicable: packageGstApplicable },
-    { package_type: 'premium', name: 'Premium Package', price: (baseFee || 150000) * 1.5, description: 'Full concierge, dedicated senior case manager & resume rebuild', is_active: true, gst_applicable: packageGstApplicable },
+    { id: crypto.randomUUID(), package_type: 'standard', name: 'Standard Package', price: baseFee || 150000, description: 'Core visa application guidance & assessment filing', is_active: true, gst_applicable: packageGstApplicable, payment_methods: defaultPaymentMethods },
+    { id: crypto.randomUUID(), package_type: 'smart', name: 'Smart Package', price: (baseFee || 150000) * 1.25, description: 'Includes documentation prep, priority reviews & exam support', is_active: true, gst_applicable: packageGstApplicable, payment_methods: defaultPaymentMethods },
+    { id: crypto.randomUUID(), package_type: 'premium', name: 'Premium Package', price: (baseFee || 150000) * 1.5, description: 'Full concierge, dedicated senior case manager & resume rebuild', is_active: true, gst_applicable: packageGstApplicable, payment_methods: defaultPaymentMethods },
   ];
 
   const packages = rawPackages.map((p) => ({
     ...p,
+    id: p.id || crypto.randomUUID(),
     gst_applicable: p.gst_applicable !== undefined ? Boolean(p.gst_applicable) : packageGstApplicable,
+    payment_methods: p.payment_methods || defaultPaymentMethods,
   }));
 
   const milestones = product?.commercials?.milestones || [
@@ -130,6 +138,7 @@ export default function LEAMSSPricingTab({
       description: '',
       is_active: true,
       gst_applicable: packageGstApplicable,
+      payment_methods: defaultPaymentMethods,
     };
     updatePackages([...packages, nextPkg]);
     toast.success('Added new package');

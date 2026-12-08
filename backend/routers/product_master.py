@@ -1767,9 +1767,9 @@ async def create_product_master(
         "gst_applicable": data.get("gst_applicable", True),
         "package_gst_applicable": data.get("package_gst_applicable", False),
         "packages": data.get("packages") or [
-            {"id": str(uuid.uuid4()), "package_type": "standard", "name": "Standard Package", "price": service_price, "description": "", "is_active": True, "gst_applicable": False},
-            {"id": str(uuid.uuid4()), "package_type": "smart", "name": "Smart Package", "price": service_price, "description": "", "is_active": True, "gst_applicable": False},
-            {"id": str(uuid.uuid4()), "package_type": "premium", "name": "Premium Package", "price": service_price, "description": "", "is_active": True, "gst_applicable": False},
+            {"id": str(uuid.uuid4()), "package_type": "standard", "name": "Standard Package", "price": service_price, "description": "", "is_active": True, "gst_applicable": False, "payment_methods": {"full_payment": {"enabled": True}, "split_50_50": {"enabled": False, "first_pct": 50, "trigger_condition": ""}, "installments": {"enabled": False, "max_installments": 5}}},
+            {"id": str(uuid.uuid4()), "package_type": "smart", "name": "Smart Package", "price": service_price, "description": "", "is_active": True, "gst_applicable": False, "payment_methods": {"full_payment": {"enabled": True}, "split_50_50": {"enabled": False, "first_pct": 50, "trigger_condition": ""}, "installments": {"enabled": False, "max_installments": 5}}},
+            {"id": str(uuid.uuid4()), "package_type": "premium", "name": "Premium Package", "price": service_price, "description": "", "is_active": True, "gst_applicable": False, "payment_methods": {"full_payment": {"enabled": True}, "split_50_50": {"enabled": False, "first_pct": 50, "trigger_condition": ""}, "installments": {"enabled": False, "max_installments": 5}}},
         ],
         "cost_allocations": data.get("cost_allocations") or [],
         "success_bonuses": data.get("success_bonuses") or [],
@@ -1893,6 +1893,30 @@ async def update_product_master(
     if "service_price" in update_fields:
         update_fields["service_price"] = float(update_fields["service_price"] or 0)
         update_fields["base_fee"] = update_fields["service_price"]
+
+    if "packages" in update_fields and isinstance(update_fields["packages"], list):
+        existing_pkgs = existing.get("packages") or []
+        by_id = {p.get("id"): p for p in existing_pkgs if isinstance(p, dict) and p.get("id")}
+        by_type = {p.get("package_type"): p for p in existing_pkgs if isinstance(p, dict) and p.get("package_type")}
+        default_pm = {
+            "full_payment": {"enabled": True},
+            "split_50_50": {"enabled": False, "first_pct": 50, "trigger_condition": ""},
+            "installments": {"enabled": False, "max_installments": 5},
+        }
+        normalized_pkgs = []
+        for pkg in update_fields["packages"]:
+            if not isinstance(pkg, dict):
+                continue
+            prev_pkg = by_id.get(pkg.get("id")) or by_type.get(pkg.get("package_type")) or {}
+            pm = pkg.get("payment_methods") if isinstance(pkg.get("payment_methods"), dict) else prev_pkg.get("payment_methods")
+            if not isinstance(pm, dict):
+                pm = default_pm
+            normalized_pkgs.append({
+                **pkg,
+                "id": pkg.get("id") or prev_pkg.get("id") or str(uuid.uuid4()),
+                "payment_methods": pm,
+            })
+        update_fields["packages"] = normalized_pkgs
 
     # Update in product_master_col
     await product_master_col.update_one(
