@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, HTTPException
 
-from core.auth import get_current_user
+from core.auth import get_current_user, is_compliance_or_legal_user
 from core.database import db
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,12 @@ CASE_HEAD_ALLOWED_ACTIONS = {
     "case.mail.manage",
     "case.mail.triage",
     "case.mail.view_shared",
+}
+
+COMPLIANCE_ALLOWED_ACTIONS = (CASE_HEAD_ALLOWED_ACTIONS - {"case.mail.create_address", "case.mail.manage"}) | {
+    "document.download",
+    "document.verify",
+    "document.upload",
 }
 
 
@@ -150,6 +156,11 @@ class CaseAccessService:
         # 2. Case Head / Lead (Departmental supervision, scoped to permitted area)
         if role in CASE_HEAD_ROLES:
             if required_action in CASE_HEAD_ALLOWED_ACTIONS and CaseAccessService.is_case_in_head_area(case, user):
+                return True
+
+        # 2b. Compliance & Legal oversight access via Employee Portal
+        if is_compliance_or_legal_user(user):
+            if required_action in COMPLIANCE_ALLOWED_ACTIONS:
                 return True
 
         # 3. Client Self-Ownership
@@ -335,7 +346,7 @@ class CaseAccessService:
 
         # Check sensitivity tier
         sensitivity = doc_record.get("sensitivity_tier", "standard")
-        if sensitivity == "highly_restricted" and role not in ADMIN_ROLES and role not in CASE_HEAD_ROLES:
+        if sensitivity == "highly_restricted" and role not in ADMIN_ROLES and role not in CASE_HEAD_ROLES and not is_compliance_or_legal_user(user):
             raise HTTPException(status_code=403, detail="Highly restricted document requires Case Head or Admin elevation")
 
         # Case-linked document check

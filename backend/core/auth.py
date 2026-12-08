@@ -149,6 +149,21 @@ def resolve_effective_ui_modules(user: Optional[dict]) -> list:
     return modules
 
 
+def has_case_manager_portal_access(user: Optional[dict]) -> bool:
+    """Return True for Admin, Case Manager/Head roles, or Compliance & Legal staff."""
+    if not user or not isinstance(user, dict):
+        return False
+    role = str(user.get("role") or "").strip().lower()
+    rbac_role = str(user.get("rbac_role") or role).strip().lower()
+    allowed_roles = {
+        "admin", "admin_owner", "super_admin", "director",
+        "case_manager", "case_manager_lead", "ops_head", "operations_head", "case_head",
+    }
+    if role in allowed_roles or rbac_role in allowed_roles:
+        return True
+    return is_compliance_or_legal_user(user)
+
+
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=["HS256"])

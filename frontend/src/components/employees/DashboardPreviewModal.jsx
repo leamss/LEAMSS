@@ -4,6 +4,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { isComplianceOrLegalUser } from '@/utils/complianceAccess';
 import {
   X, Eye, Sparkles, Bell, Clock, CheckSquare,
   Shield, TrendingUp, Megaphone, Briefcase, Users, Receipt, Server, ScrollText,
@@ -55,25 +56,7 @@ export default function DashboardPreviewModal({ userId, onClose }) {
   const dept = preview.department_info;
   const DeptIcon = DEPT_ICONS[dept.icon] || Building2;
   const rawModules = preview.ui_modules || [];
-  const uType = String(u.user_type || '').trim().toLowerCase();
-  const uDept = String(u.department || '').trim().toLowerCase();
-  const uRole = String(u.rbac_role || '').trim().toLowerCase();
-  const uDesig = String(u.designation || '').trim().toLowerCase();
-  const isComplianceUser =
-    uType !== 'client' &&
-    uType !== 'external' &&
-    uRole !== 'client' &&
-    uRole !== 'partner' &&
-    (
-      uDept.includes('compliance') ||
-      uDept.includes('legal') ||
-      uRole.includes('compliance') ||
-      uRole.includes('legal') ||
-      uDesig.includes('compliance') ||
-      uDesig.includes('legal') ||
-      (uRole !== 'admin_owner' &&
-        rawModules.some((m) => ['legal_archive', 'compliance_reports', 'case_manager_portal'].includes(String(m || '').toLowerCase())))
-    );
+  const isComplianceUser = isComplianceOrLegalUser({ ...u, ui_modules: rawModules });
   const modules = isComplianceUser && !rawModules.includes('case_manager_portal')
     ? [...rawModules, 'case_manager_portal']
     : rawModules;

@@ -9,7 +9,7 @@ from core.database import (
     information_sheets_col, workflow_steps_col, case_transfers_col, db
 )
 pre_assessments_col = db["pre_assessments"]
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
 from core.case_access_service import CaseAccessService
 from core.services import create_notification, notify_users, log_activity
 from core.email_service import send_case_step_update_email
@@ -386,7 +386,9 @@ async def get_my_cases(current_user: dict = Depends(get_current_user)):
     role = current_user.get("role")
     rbac_role = current_user.get("rbac_role")
 
-    if role == "case_manager" or rbac_role in ("case_manager", "case_manager_lead"):
+    if is_compliance_or_legal_user(current_user) or role in ("admin", "admin_owner", "super_admin", "director") or rbac_role in ("admin_owner", "super_admin", "director"):
+        query = {}
+    elif role == "case_manager" or rbac_role in ("case_manager", "case_manager_lead"):
         query = {"$or": [{"case_manager_id": user_id}, {"case_manager_id": str(current_user.get("_id", ""))}]}
     elif role in ("partner", "sales_executive", "sr_sales_executive"):
         query = {"$or": [{"partner_id": user_id}, {"partner_id": str(current_user.get("_id", ""))}]}
@@ -660,7 +662,7 @@ async def get_product_info_sheet_schema(product_name: str, current_user: dict = 
 @router.get("/overdue-steps")
 async def get_overdue_steps(current_user: dict = Depends(get_current_user)):
     """Get steps that are past their SLA deadline"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     now_str = datetime.now(timezone.utc).isoformat()
     cm_id = current_user["id"] if current_user["role"] == "case_manager" else None
@@ -1481,7 +1483,7 @@ async def save_information_sheet(case_id: str, data: dict, current_user: dict = 
 @router.post("/{case_id}/request-info-sheet")
 async def request_info_sheet(case_id: str, data: dict, current_user: dict = Depends(get_current_user)):
     """Case manager requests client to fill information sheet with specific required fields"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
 
     case = await cases_col.find_one({"id": case_id}, {"_id": 0})
@@ -1555,7 +1557,7 @@ async def get_my_stats(current_user: dict = Depends(get_current_user)):
 @router.get("/workload/summary")
 async def get_workload_summary(current_user: dict = Depends(get_current_user)):
     """Smart Workload Dashboard data for Case Manager"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Case Manager or Admin only")
     
     cm_id = current_user["id"] if current_user["role"] == "case_manager" else None
@@ -1664,7 +1666,7 @@ class BulkAdvanceRequest(BaseModel):
 @router.post("/bulk-advance")
 async def bulk_advance_cases(request: BulkAdvanceRequest, current_user: dict = Depends(get_current_user)):
     """Advance multiple cases to next step"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     results = []
     for cid in request.case_ids:
@@ -1704,7 +1706,7 @@ class SetStepDeadline(BaseModel):
 @router.post("/set-step-deadline")
 async def set_step_deadline(request: SetStepDeadline, current_user: dict = Depends(get_current_user)):
     """Set SLA deadline for a case step"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     step = await case_steps_col.find_one({"case_id": request.case_id, "step_name": request.step_name}, {"_id": 0})
     if not step:
@@ -1765,7 +1767,7 @@ class CaseTransferRequest(BaseModel):
 @router.post("/transfer")
 async def transfer_case(request: CaseTransferRequest, current_user: dict = Depends(get_current_user)):
     """Transfer case from one CM to another with history tracking"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     case = await cases_col.find_one({"id": request.case_id}, {"_id": 0})
     if not case:

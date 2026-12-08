@@ -2,7 +2,7 @@
 import asyncio
 from fastapi import APIRouter, Depends
 from core.database import sales_col, cases_col, tickets_col, users_col, documents_col
-from core.auth import get_current_user
+from core.auth import get_current_user, is_compliance_or_legal_user
 from datetime import datetime
 
 router = APIRouter(prefix="/stats", tags=["Stats"])
@@ -40,7 +40,11 @@ async def admin_dashboard(current_user: dict = Depends(get_current_user)):
 
 @router.get("/case-manager-dashboard")
 async def case_manager_dashboard(current_user: dict = Depends(get_current_user)):
-    query = {"case_manager_id": current_user["id"]}
+    role = str(current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if role in ("admin", "admin_owner", "super_admin", "director", "case_manager_lead") or is_compliance_or_legal_user(current_user):
+        query = {}
+    else:
+        query = {"case_manager_id": current_user["id"]}
     total, active, completed, pending_docs = await asyncio.gather(
         cases_col.count_documents(query),
         cases_col.count_documents({**query, "status": "active"}),

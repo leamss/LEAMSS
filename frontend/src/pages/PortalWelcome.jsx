@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { recordPortalLogout } from '../utils/authLogout';
+import { isComplianceOrLegalUser } from '../utils/complianceAccess';
 import {
   LogOut, User, KeyRound, Bell, Calendar, CheckSquare, Sparkles,
   Building2, Briefcase, Shield, TrendingUp, Megaphone, Users, Receipt,
@@ -362,7 +363,7 @@ export default function PortalWelcome() {
     }
 
     if (moduleKey === 'case_manager_portal') {
-      navigate('/?portal=case-manager');
+      navigate('/case-manager');
       return;
     }
     if (typeof moduleKey === 'string' && moduleKey.startsWith('/')) {
@@ -424,28 +425,7 @@ export default function PortalWelcome() {
   }
 
   const rawModules = user.ui_modules || [];
-  const userTypeLower = String(user.user_type || '').trim().toLowerCase();
-  const deptLower = String(user.department || '').trim().toLowerCase();
-  const roleLower = String(user.rbac_role || user.role || '').trim().toLowerCase();
-  const desigLower = String(user.designation || '').trim().toLowerCase();
-  const isExternalOrClient =
-    userTypeLower === 'client' ||
-    userTypeLower === 'external' ||
-    roleLower === 'client' ||
-    roleLower === 'partner';
-  const isComplianceDept =
-    !isExternalOrClient &&
-    (
-      deptLower === 'compliance' ||
-      deptLower.includes('compliance') ||
-      deptLower.includes('legal') ||
-      roleLower.includes('compliance') ||
-      roleLower.includes('legal') ||
-      desigLower.includes('compliance') ||
-      desigLower.includes('legal') ||
-      (roleLower !== 'admin_owner' &&
-        rawModules.some((m) => ['legal_archive', 'compliance_reports', 'case_manager_portal'].includes(String(m || '').toLowerCase())))
-    );
+  const isComplianceDept = isComplianceOrLegalUser(user);
   const theme = DEPT_THEMES[user.department] || (isComplianceDept ? DEPT_THEMES.compliance : DEPT_THEMES.it);
   const DeptIcon = theme.icon;
   const hasLeaveApprovalRight = (user.permissions || []).some(p => p.startsWith('leave.approve.')) ||

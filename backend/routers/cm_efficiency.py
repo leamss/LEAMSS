@@ -12,7 +12,7 @@ from core.database import (
     db, cases_col, case_steps_col, users_col, documents_col,
     notifications_col, audit_logs_col, tickets_col
 )
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
 from core.services import log_activity
 
 router = APIRouter(prefix="/cm-tools", tags=["CM Efficiency"])
@@ -25,12 +25,12 @@ cm_messages_col = db["cm_client_messages"]
 @router.get("/workload")
 async def get_smart_workload(current_user: dict = Depends(get_current_user)):
     """Get smart workload data for case manager"""
-    if current_user["role"] not in ["case_manager", "admin"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Case Manager or Admin only")
 
     cm_id = current_user["id"]
-    if current_user["role"] == "admin":
-        cm_id = None  # Admin sees all
+    if current_user["role"] == "admin" or is_compliance_or_legal_user(current_user):
+        cm_id = None  # Admin and Compliance see all
 
     query = {"case_manager_id": cm_id} if cm_id else {}
     my_cases = await cases_col.find(query, {"_id": 0}).to_list(500)
@@ -150,12 +150,13 @@ class SendMessage(BaseModel):
 @router.get("/communications/unread-count")
 async def get_unread_count(current_user: dict = Depends(get_current_user)):
     """Get unread message count for case manager"""
-    if current_user["role"] not in ["case_manager", "admin"]:
+    if not has_case_manager_portal_access(current_user):
         return {"count": 0}
 
-    # Get all cases for this CM
+    case_filter = {} if (current_user["role"] == "admin" or is_compliance_or_legal_user(current_user)) else {"case_manager_id": current_user["id"]}
+    # Get all cases for this CM / Compliance oversight
     cm_cases = await cases_col.find(
-        {"case_manager_id": current_user["id"]}, {"_id": 0, "id": 1}
+        case_filter, {"_id": 0, "id": 1}
     ).to_list(500)
     case_ids = [c["id"] for c in cm_cases]
 
@@ -177,8 +178,8 @@ async def get_communications(case_id: str, current_user: dict = Depends(get_curr
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    # Access check: CM/Admin or the client who owns the case
-    if current_user["role"] not in ["case_manager", "admin"]:
+    # Access check: CM/Admin/Compliance or the client who owns the case
+    if not has_case_manager_portal_access(current_user):
         if current_user["id"] != case.get("client_id"):
             raise HTTPException(status_code=403, detail="Access denied")
 
@@ -203,7 +204,7 @@ async def get_communications(case_id: str, current_user: dict = Depends(get_curr
 @router.post("/communications/send")
 async def send_message(data: SendMessage, current_user: dict = Depends(get_current_user)):
     """Send a message to client from case manager"""
-    if current_user["role"] not in ["case_manager", "admin"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Case Manager or Admin only")
 
     if not data.message.strip():
@@ -383,7 +384,7 @@ class BatchStatusUpdate(BaseModel):
 @router.post("/batch-operations")
 async def batch_case_operation(data: BatchStatusUpdate, current_user: dict = Depends(get_current_user)):
     """Perform batch operations on multiple cases"""
-    if current_user["role"] not in ["case_manager", "admin"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Case Manager or Admin only")
 
     if not data.case_ids:
@@ -508,7 +509,7 @@ async def batch_case_operation(data: BatchStatusUpdate, current_user: dict = Dep
 @router.get("/my-cases-summary")
 async def get_my_cases_summary(current_user: dict = Depends(get_current_user)):
     """Get a quick summary of all cases for batch selection"""
-    if current_user["role"] not in ["case_manager", "admin"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Case Manager or Admin only")
 
     query = {"case_manager_id": current_user["id"]} if current_user["role"] == "case_manager" else {}

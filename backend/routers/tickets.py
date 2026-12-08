@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional
 from core.database import tickets_col, ticket_messages_col, users_col, notifications_col
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access
 from core.services import create_notification, notify_role, log_activity
 from core.email_service import send_ticket_update_email
 import uuid
@@ -26,7 +26,7 @@ class TicketReply(BaseModel):
 @router.get("")
 async def get_tickets(current_user: dict = Depends(get_current_user)):
     query = {}
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         # Show tickets created by user OR targeted to user
         query["$or"] = [
             {"created_by": current_user["id"]},
@@ -56,7 +56,7 @@ async def get_tickets(current_user: dict = Depends(get_current_user)):
 @router.get("/my-tickets")
 async def get_my_tickets(current_user: dict = Depends(get_current_user)):
     """Get tickets for the current user — created by or targeted to them"""
-    if current_user["role"] in ["admin", "case_manager"]:
+    if has_case_manager_portal_access(current_user):
         query = {"$or": [
             {"target_user_ids": current_user["id"]},
             {"assigned_to": current_user["id"]},
@@ -90,7 +90,7 @@ async def get_my_tickets(current_user: dict = Depends(get_current_user)):
 @router.get("/all")
 async def get_all_tickets(current_user: dict = Depends(get_current_user)):
     """Get all tickets - admin endpoint"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
     
     tickets = await tickets_col.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
@@ -184,7 +184,7 @@ async def create_ticket(data: dict, current_user: dict = Depends(get_current_use
 @router.put("/{ticket_id}/assign")
 async def assign_ticket(ticket_id: str, data: dict, current_user: dict = Depends(get_current_user)):
     """Reassign a ticket to a different user or role"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
     
     ticket = await tickets_col.find_one({"id": ticket_id})

@@ -1,7 +1,7 @@
 """AI Document Verification Router — GPT-5.2 powered analysis"""
 from fastapi import APIRouter, HTTPException, Depends, Query
 from core.database import documents_col, cases_col
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access
 from core.services import create_notification, log_activity
 import os, base64
 from datetime import datetime, timezone
@@ -84,7 +84,7 @@ Content:
 @router.post("/verify-document/{document_id}")
 async def verify_document(document_id: str, current_user: dict = Depends(get_current_user)):
     """AI-powered document verification"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
 
     doc = await documents_col.find_one({"id": document_id}, {"_id": 0})

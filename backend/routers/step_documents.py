@@ -15,7 +15,7 @@ from core.database import (
     audit_logs_col, workflow_steps_col, case_steps_col, additional_doc_requests_col, pre_assessments_col, sales_col,
     information_sheets_col
 )
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access
 from core.case_access_service import CaseAccessService
 
 router = APIRouter(prefix="/step-documents", tags=["Step Documents"])
@@ -1734,7 +1734,7 @@ class AIBulkSuggestRequest(BaseModel):
 @router.post("/ai-suggest-step-docs")
 async def ai_suggest_step_documents(data: AISuggestRequest, current_user: dict = Depends(get_current_user)):
     """AI suggests documents for a specific workflow step using templates + web search + GPT."""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or CM only")
 
     # 1. Check templates first
@@ -1840,7 +1840,7 @@ async def ai_suggest_step_documents(data: AISuggestRequest, current_user: dict =
 @router.post("/ai-suggest-bulk")
 async def ai_suggest_bulk_documents(data: AIBulkSuggestRequest, current_user: dict = Depends(get_current_user)):
     """AI suggests documents for ALL steps of a product at once using templates + AI."""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or CM only")
 
     template = _find_best_template(data.product_name)
@@ -1947,7 +1947,7 @@ async def ai_suggest_bulk_documents(data: AIBulkSuggestRequest, current_user: di
 @router.get("/templates")
 async def get_available_templates(current_user: dict = Depends(get_current_user)):
     """Get list of available immigration document templates."""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or CM only")
     templates = []
     for key, tmpl in IMMIGRATION_TEMPLATES.items():

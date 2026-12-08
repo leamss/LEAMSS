@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import DashboardShell from '@/components/DashboardShell';
+import { hasCaseManagerPortalAccess, isComplianceOrLegalUser } from '@/utils/complianceAccess';
 import InfoSheetEditor from '@/components/InfoSheetEditor';
 import ChatWidget from '@/components/ChatWidget';
 import WorkloadDashboard from '@/components/WorkloadDashboard';
@@ -143,11 +144,7 @@ const CaseManagerDashboard = () => {
 
   useEffect(() => {
     const userData = JSON.parse(localStorage.getItem('user'));
-    const isCaseManagerUser =
-      userData &&
-      (userData.role === 'case_manager' ||
-        userData.rbac_role === 'case_manager' ||
-        userData.rbac_role === 'case_manager_lead');
+    const isCaseManagerUser = hasCaseManagerPortalAccess(userData);
     if (!isCaseManagerUser) {
       navigate('/');
       return;
@@ -789,9 +786,25 @@ const loadCaseDetails = async (caseId) => {
         if (selectedCase) { setSelectedCase(null); setActiveTab('cases'); }
         else if (infoSheetCaseId) { setInfoSheetCaseId(null); }
       }}
-      headerActions={selectedCase && (
-        <CreateTicket caseId={selectedCase.id} clientId={selectedCase.client_id} clientName={selectedCase.client_name} restrictToClient={true} />
-      )}
+      headerActions={
+        <div className="flex items-center gap-2">
+          {isComplianceOrLegalUser(user) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate('/portal/welcome')}
+              className="gap-1.5 text-slate-700"
+              data-testid="back-to-employee-portal-btn"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Employee Portal
+            </Button>
+          )}
+          {selectedCase && (
+            <CreateTicket caseId={selectedCase.id} clientId={selectedCase.client_id} clientName={selectedCase.client_name} restrictToClient={true} />
+          )}
+        </div>
+      }
       onNotificationClick={handleNotificationClick}
       onLogout={handleLogout}
     >

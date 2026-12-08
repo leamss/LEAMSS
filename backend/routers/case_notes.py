@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional, List
 from core.database import case_notes_col, cases_col
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access
 from core.services import log_activity
 
 router = APIRouter(prefix="/case-notes", tags=["Case Notes"])
@@ -26,7 +26,7 @@ class TagUpdate(BaseModel):
 @router.post("")
 async def create_note(request: NoteCreate, current_user: dict = Depends(get_current_user)):
     """Add a sticky note to a case"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     note = {
         "id": str(uuid.uuid4()), "case_id": request.case_id,
@@ -57,7 +57,7 @@ async def get_notes(case_id: str, current_user: dict = Depends(get_current_user)
 @router.put("/{note_id}")
 async def update_note(note_id: str, request: NoteCreate, current_user: dict = Depends(get_current_user)):
     """Update a note"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     await case_notes_col.update_one({"id": note_id}, {"$set": {
         "content": request.content, "color": request.color,
@@ -69,7 +69,7 @@ async def update_note(note_id: str, request: NoteCreate, current_user: dict = De
 @router.delete("/{note_id}")
 async def delete_note(note_id: str, current_user: dict = Depends(get_current_user)):
     """Delete a note"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     await case_notes_col.delete_one({"id": note_id})
     return {"message": "Deleted"}
@@ -80,7 +80,7 @@ async def delete_note(note_id: str, current_user: dict = Depends(get_current_use
 @router.post("/tags")
 async def update_case_tags(request: TagUpdate, current_user: dict = Depends(get_current_user)):
     """Set tags for a case"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     await cases_col.update_one({"id": request.case_id}, {"$set": {"tags": request.tags}})
     await log_activity(current_user["id"], current_user["name"], "update_case_tags", "case", request.case_id, {"tags": request.tags})

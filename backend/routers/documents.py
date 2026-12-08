@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
 from fastapi.responses import FileResponse, Response
 from core.database import db, documents_col, cases_col, notifications_col, audit_logs_col, users_col, case_steps_col, sales_col, pre_assessments_col
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
 from core.case_access_service import CaseAccessService
 from core.document_security import classify_sensitivity, watermark_pdf_bytes, watermark_image_bytes
 from core.services import create_notification, notify_role, log_activity
@@ -259,7 +259,7 @@ async def delete_document(doc_id: str, current_user: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail="Document not found")
     
     case = await cases_col.find_one({"id": doc.get("case_id")}, {"_id": 0})
-    is_admin = current_user.get("role") == "admin"
+    is_admin = current_user.get("role") == "admin" or is_compliance_or_legal_user(current_user)
     is_cm = current_user.get("role") == "case_manager" and (case and case.get("case_manager_id") == current_user.get("id"))
     is_uploader = doc.get("uploaded_by") == current_user.get("id")
     
@@ -578,7 +578,7 @@ async def review_document(request: DocumentReview, current_user: dict = Depends(
 
     if doc.get("case_id"):
         await CaseAccessService.verify_document_access(doc, current_user, "document.verify")
-    elif current_user["role"] not in ["admin", "case_manager"]:
+    elif not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
     
     # Require comment for rejection and revision_required
@@ -763,7 +763,7 @@ async def bulk_upload_documents(
 @router.post("/{doc_id}/set-expiry")
 async def set_document_expiry(doc_id: str, request: SetExpiryRequest, current_user: dict = Depends(get_current_user)):
     """Set or update expiry date for a document"""
-    if current_user["role"] not in ["admin", "case_manager", "client"]:
+    if current_user["role"] != "client" and not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
 
     doc = await documents_col.find_one({"id": doc_id}, {"_id": 0})
@@ -805,7 +805,7 @@ async def set_document_expiry(doc_id: str, request: SetExpiryRequest, current_us
 @router.get("/expiring/all")
 async def get_all_expiring_documents(current_user: dict = Depends(get_current_user)):
     """Get all documents with expiry tracking — for Case Managers and Admins"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
 
     now = datetime.now(timezone.utc)
@@ -1025,7 +1025,7 @@ async def check_expiry_reminders(current_user: dict = Depends(get_current_user))
 @router.get("/expiry-summary")
 async def get_expiry_summary(current_user: dict = Depends(get_current_user)):
     """Get expiry summary counts for Admin/Case Manager dashboard widgets"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
 
     now = datetime.now(timezone.utc)
@@ -1072,7 +1072,7 @@ class BulkReviewRequest(BaseModel):
 @router.post("/bulk-review")
 async def bulk_review_documents(request: BulkReviewRequest, current_user: dict = Depends(get_current_user)):
     """Approve or reject multiple documents at once"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     if request.status not in ["approved", "rejected", "revision_required"]:
         raise HTTPException(status_code=400, detail="Invalid status")
@@ -1107,7 +1107,7 @@ class AnnotationRequest(BaseModel):
 @router.post("/{doc_id}/annotate")
 async def annotate_document(doc_id: str, request: AnnotationRequest, current_user: dict = Depends(get_current_user)):
     """Add annotation to a document"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     doc = await documents_col.find_one({"id": doc_id}, {"_id": 0})
     if not doc:
