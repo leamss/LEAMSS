@@ -11,10 +11,11 @@
 export const LEAMSS_OFFICE = {
   name: "Ladhani Education & Migration Services (Thane HQ)",
   shortName: "LEAMSS Thane HQ",
-  address: "Office No. 10, Laxmi Chambers, Londhe Compound, Shivaji Path Cross Rd, Near Goandevi Maidan, Naupada, Thane West, Maharashtra - 400602",
+  address: "Office No. 10, Laxmi Chambers, Shivaji Path Cross Rd, Opposite D-Mart Ready, Londhe Compound, Naupada, Maidan, Thane West, Maharashtra - 400602",
   latitude: 19.189210,
   longitude: 72.975428,
-  radiusMeters: 150, // generous envelope for office building, compound, parking & Wi-Fi triangulation
+  radiusMeters: 250, // generous envelope for office building, compound, parking & indoor GPS jitter
+  allowedIps: ["202.177.238.110"], // verified Thane HQ Office Wi-Fi public IP
   mapsUrl: "https://www.google.com/maps?q=19.189210,72.975428",
 };
 
@@ -42,30 +43,48 @@ export function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
 
 /**
  * Formats distance and determines if employee is inside the office premises.
+ * Supports both GPS geofence and verified Office Wi-Fi IP matching (handling desktop coarse GPS drift).
  */
-export function getOfficeDistanceStatus(lat, lng, officeOverride = null) {
-  if (lat == null || lng == null) return null;
-
+export function getOfficeDistanceStatus(lat, lng, officeOverride = null, options = null) {
   const office = {
     name: officeOverride?.name || LEAMSS_OFFICE.name,
     address: officeOverride?.address || LEAMSS_OFFICE.address,
     latitude: officeOverride?.latitude ?? LEAMSS_OFFICE.latitude,
     longitude: officeOverride?.longitude ?? LEAMSS_OFFICE.longitude,
-    radiusMeters: officeOverride?.radius_meters ?? officeOverride?.radiusMeters ?? LEAMSS_OFFICE.radiusMeters,
+    radiusMeters: Math.max(Number(officeOverride?.radius_meters ?? officeOverride?.radiusMeters ?? LEAMSS_OFFICE.radiusMeters) || 250, 250),
+    allowedIps: Array.isArray(officeOverride?.allowed_ips) && officeOverride.allowed_ips.length > 0
+      ? officeOverride.allowed_ips
+      : (Array.isArray(officeOverride?.allowedIps) && officeOverride.allowedIps.length > 0
+          ? officeOverride.allowedIps
+          : LEAMSS_OFFICE.allowedIps),
     mapsUrl: officeOverride?.maps_url || officeOverride?.mapsUrl || LEAMSS_OFFICE.mapsUrl,
   };
 
-  const meters = calculateDistanceMeters(lat, lng, office.latitude, office.longitude);
-  if (meters == null) return null;
+  const meters = (lat != null && lng != null)
+    ? calculateDistanceMeters(lat, lng, office.latitude, office.longitude)
+    : null;
 
-  const isAtOffice = meters <= office.radiusMeters;
+  const ipStr = String(options?.ip || '').trim();
+  const allowedSet = new Set([...LEAMSS_OFFICE.allowedIps, ...office.allowedIps].map((x) => String(x || '').trim()).filter(Boolean));
+  const ipMatched = Boolean(ipStr && ipStr !== '—' && allowedSet.has(ipStr));
+
+  const accNum = options?.accuracy != null && !isNaN(Number(options.accuracy)) ? Number(options.accuracy) : null;
+  const gpsWithinRadius = meters != null && meters <= office.radiusMeters;
+  const gpsWithinIndoorJitter = meters != null && accNum != null && accNum <= 250 && meters <= (office.radiusMeters + Math.min(accNum, 150));
+  const wifiVerified = ipMatched && (meters == null || meters <= 5000 || (accNum != null && meters <= accNum + office.radiusMeters));
+
+  if (meters == null && !wifiVerified) return null;
+
+  const isAtOffice = Boolean(gpsWithinRadius || gpsWithinIndoorJitter || wifiVerified);
   let label = '';
   let badgeType = 'neutral'; // 'office' | 'near' | 'remote'
+  let verifiedBy = 'gps';
 
   if (isAtOffice) {
     badgeType = 'office';
-    // Clear and direct: employee is verified in office
     label = 'At Office';
+    if (gpsWithinRadius && ipMatched) verifiedBy = 'gps_and_wifi';
+    else if (wifiVerified) verifiedBy = 'office_wifi';
   } else if (meters < 1000) {
     badgeType = 'near';
     label = `${meters}m away from Office`;
@@ -76,10 +95,11 @@ export function getOfficeDistanceStatus(lat, lng, officeOverride = null) {
   }
 
   return {
-    meters,
+    meters: meters ?? 0,
     isAtOffice,
     label,
     badgeType,
+    verifiedBy,
     officeName: office.name,
     officeAddress: office.address,
     officeLatitude: office.latitude,

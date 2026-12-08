@@ -145,7 +145,8 @@ export default function TeamAttendanceHistory() {
     getOfficeDistanceStatus(
       selectedAuditLog.punch_in_lat,
       selectedAuditLog.punch_in_lng,
-      data?.office_info
+      data?.office_info,
+      { ip: selectedAuditLog.punch_in_ip, accuracy: selectedAuditLog.punch_in_accuracy }
     ) || (selectedAuditLog.punch_in_distance_label ? {
       label: selectedAuditLog.punch_in_distance_label,
       isAtOffice: selectedAuditLog.punch_in_is_at_office,
@@ -644,7 +645,12 @@ export default function TeamAttendanceHistory() {
                       {/* Punch-In Place (GPS) Column */}
                       <td className="py-3 px-3 max-w-[260px]">
                         {rec.punch_in_location || hasInCoords ? (() => {
-                          const officeDist = getOfficeDistanceStatus(rec.punch_in_lat, rec.punch_in_lng, data?.office_info) ||
+                          const officeDist = getOfficeDistanceStatus(
+                            rec.punch_in_lat,
+                            rec.punch_in_lng,
+                            data?.office_info,
+                            { ip: rec.punch_in_ip, accuracy: rec.punch_in_accuracy }
+                          ) ||
                             (rec.punch_in_distance_label ? {
                               label: rec.punch_in_distance_label,
                               isAtOffice: rec.punch_in_is_at_office
@@ -866,7 +872,7 @@ export default function TeamAttendanceHistory() {
                         {data?.office_info?.name || 'Ladhani Education & Migration Services (Thane HQ)'}
                       </p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        {data?.office_info?.address || 'Office No. 10, Laxmi Chambers, Londhe Compound, Shivaji Path, Naupada, Thane West - 400602'}
+                        {data?.office_info?.address || 'Office No. 10, Laxmi Chambers, Shivaji Path Cross Rd, Opposite D-Mart Ready, Londhe Compound, Naupada, Maidan, Thane West - 400602'}
                       </p>
                     </div>
 
@@ -876,7 +882,7 @@ export default function TeamAttendanceHistory() {
                         {modalAuditOfficeDist.isAtOffice ? '🟢 At Office (Verified In Premises)' : `📍 ${modalAuditOfficeDist.label}`}
                       </p>
                       <p className="text-[10px] text-slate-500">
-                        Office coordinates: {data?.office_info?.latitude || 19.189210}, {data?.office_info?.longitude || 72.975428} (Radius: {data?.office_info?.radius_meters || 150}m)
+                        Office coordinates: {data?.office_info?.latitude || 19.189210}, {data?.office_info?.longitude || 72.975428} (Radius: {data?.office_info?.radius_meters || 250}m)
                       </p>
                     </div>
                   </div>

@@ -852,7 +852,9 @@ export default function MyAttendance() {
               {(() => {
                 const dist = getOfficeDistanceStatus(
                   selectedDayDetail.punch_in_lat,
-                  selectedDayDetail.punch_in_lng
+                  selectedDayDetail.punch_in_lng,
+                  null,
+                  { ip: selectedDayDetail.punch_in_ip, accuracy: selectedDayDetail.punch_in_accuracy }
                 ) || (selectedDayDetail.punch_in_distance_label ? {
                   label: selectedDayDetail.punch_in_distance_label,
                   isAtOffice: selectedDayDetail.punch_in_is_at_office

@@ -145,7 +145,9 @@ class SettingsUpdate(BaseModel):
     office_latitude: Optional[float] = None
     office_longitude: Optional[float] = None
     office_radius_meters: Optional[float] = None
+    office_allowed_ips: Optional[List[str]] = None
     office_maps_url: Optional[str] = None
+    auto_punch_out_time: Optional[str] = None
     reason: Optional[str] = None
     # Company Leave Entitlements & Policy Rules
     cl_annual_quota: Optional[int] = None
@@ -529,13 +531,18 @@ async def get_settings_doc(
     if isinstance(s.get("updated_at"), datetime):
         s["updated_at"] = s["updated_at"].isoformat()
 
+    from core.attendance_logic import DEFAULT_OFFICE_SETTINGS, DEFAULT_AUTO_PUNCH_OUT_TIME
     if not s.get("office_latitude"):
-        s["office_name"] = "Ladhani Education & Migration Services (Thane HQ)"
-        s["office_address"] = "Office No. 10, Laxmi Chambers, Londhe Compound, Shivaji Path Cross Rd, Near Goandevi Maidan, Naupada, Thane West, Maharashtra - 400602"
-        s["office_latitude"] = 19.189203
-        s["office_longitude"] = 72.975388
-        s["office_radius_meters"] = 120
-        s["office_maps_url"] = "https://www.google.com/maps?q=19.189203,72.975388"
+        s["office_name"] = DEFAULT_OFFICE_SETTINGS["office_name"]
+        s["office_address"] = DEFAULT_OFFICE_SETTINGS["office_address"]
+        s["office_latitude"] = DEFAULT_OFFICE_SETTINGS["office_latitude"]
+        s["office_longitude"] = DEFAULT_OFFICE_SETTINGS["office_longitude"]
+        s["office_radius_meters"] = DEFAULT_OFFICE_SETTINGS["office_radius_meters"]
+        s["office_maps_url"] = DEFAULT_OFFICE_SETTINGS["office_maps_url"]
+    if not s.get("office_allowed_ips"):
+        s["office_allowed_ips"] = list(DEFAULT_OFFICE_SETTINGS["office_allowed_ips"])
+    if not s.get("auto_punch_out_time"):
+        s["auto_punch_out_time"] = DEFAULT_AUTO_PUNCH_OUT_TIME
 
     # Default company leave rules if not set
     leave_defaults = {

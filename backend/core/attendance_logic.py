@@ -35,12 +35,64 @@ INDIA_TZ_OFFSET_HOURS = 5.5  # IST
 # ────────────────────────────────────────────────────────
 DEFAULT_OFFICE_SETTINGS = {
     "office_name": "Ladhani Education & Migration Services (Thane HQ)",
-    "office_address": "Office No. 10, Laxmi Chambers, Londhe Compound, Shivaji Path Cross Rd, Near Goandevi Maidan, Naupada, Thane West, Maharashtra - 400602",
+    "office_address": "Office No. 10, Laxmi Chambers, Shivaji Path Cross Rd, Opposite D-Mart Ready, Londhe Compound, Naupada, Maidan, Thane West, Maharashtra - 400602",
     "office_latitude": 19.189210,
     "office_longitude": 72.975428,
-    "office_radius_meters": 150,
+    "office_radius_meters": 250,
+    "office_allowed_ips": ["202.177.238.110"],
     "office_maps_url": "https://www.google.com/maps?q=19.189210,72.975428",
 }
+
+DEFAULT_AUTO_PUNCH_OUT_TIME = "22:00"  # 10:00 PM IST
+
+_PRIVATE_IP_PREFIXES = ("127.", "10.", "192.168.", "::1", "localhost", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
+
+
+def _is_public_ip(ip: Optional[str]) -> bool:
+    if not ip:
+        return False
+    s = str(ip).strip()
+    if not s or s == "—":
+        return False
+    return not any(s.startswith(p) for p in _PRIVATE_IP_PREFIXES)
+
+
+async def get_effective_office_ips(settings: Optional[dict] = None, reference_date: Optional[str] = None) -> List[str]:
+    """Return configured office Wi-Fi public IPs plus any public IP verified on reference_date by >=2 accurate GPS office punches."""
+    ips = set()
+    for ip in DEFAULT_OFFICE_SETTINGS.get("office_allowed_ips", []):
+        if _is_public_ip(ip):
+            ips.add(str(ip).strip())
+    if settings:
+        for ip in (settings.get("office_allowed_ips") or []):
+            if _is_public_ip(ip):
+                ips.add(str(ip).strip())
+
+    # Future-proof dynamic detection: if >=2 distinct employees punched in from the same public IP
+    # with high-precision GPS (<=250m from office, <=150m accuracy), recognize that IP as active office Wi-Fi.
+    try:
+        ref_d = reference_date or today_ist_str()
+        ip_users: dict = {}
+        async for lg in attendance_logs_col.find(
+            {
+                "date": ref_d,
+                "punch_in_ip": {"$ne": None},
+                "punch_in_distance_meters": {"$lte": 250},
+                "punch_in_accuracy": {"$lte": 150},
+            },
+            {"_id": 0, "user_id": 1, "punch_in_ip": 1},
+        ):
+            ip_val = str(lg.get("punch_in_ip") or "").strip()
+            if _is_public_ip(ip_val):
+                ip_users.setdefault(ip_val, set()).add(lg.get("user_id"))
+        for ip_val, uids in ip_users.items():
+            if len(uids) >= 2:
+                ips.add(ip_val)
+    except Exception:
+        pass
+
+    return sorted(ips)
+
 
 def calculate_distance_meters(lat1, lon1, lat2, lon2) -> Optional[float]:
     """Calculate distance between two GPS coordinates in meters using Haversine formula."""
@@ -63,32 +115,81 @@ def compute_office_distance_info(
     lng: Optional[float],
     office_lat: float = 19.189210,
     office_lng: float = 72.975428,
-    office_radius: float = 150,
-    office_name: str = "Ladhani Education & Migration Services (Thane HQ)"
+    office_radius: float = 250,
+    office_name: str = "Ladhani Education & Migration Services (Thane HQ)",
+    ip_address: Optional[str] = None,
+    accuracy: Optional[float] = None,
+    office_allowed_ips: Optional[List[str]] = None,
 ) -> dict:
-    """Returns distance_meters, distance_label, and is_at_office status."""
+    """Returns distance_meters, distance_label, and is_at_office status.
+
+    Supports both GPS geofence AND verified Office Wi-Fi public IP matching so
+    desktop/laptop browsers with coarse Wi-Fi/ISP geolocation drift (e.g. +-2500m)
+    are accurately recognized as At Office when connected to the Thane Office Wi-Fi.
+    """
     dist = calculate_distance_meters(lat, lng, office_lat, office_lng)
-    if dist is None:
+    ip_str = str(ip_address or "").strip()
+    allowed_set = {
+        str(ip).strip()
+        for ip in (office_allowed_ips if office_allowed_ips is not None else DEFAULT_OFFICE_SETTINGS["office_allowed_ips"])
+        if ip
+    }
+    ip_matched = bool(ip_str and ip_str in allowed_set)
+
+    acc_val: Optional[float] = None
+    if accuracy is not None:
+        try:
+            acc_val = float(accuracy)
+        except Exception:
+            acc_val = None
+
+    effective_radius = max(float(office_radius or 250), 250.0)
+    gps_within_radius = dist is not None and dist <= effective_radius
+    gps_within_indoor_jitter = (
+        dist is not None
+        and acc_val is not None
+        and acc_val <= 250
+        and dist <= (effective_radius + min(acc_val, 150.0))
+    )
+
+    # Office Wi-Fi IP match handles desktop browser ISP geolocation drift (e.g. 854m with +-2553m accuracy)
+    wifi_verified = ip_matched and (
+        dist is None
+        or dist <= 5000
+        or (acc_val is not None and dist <= acc_val + effective_radius)
+    )
+
+    if dist is None and not wifi_verified:
         return {
             "distance_meters": None,
             "distance_label": None,
             "is_at_office": None,
             "office_name": office_name,
+            "verified_by": None,
         }
-    
-    is_at_office = dist <= office_radius
+
+    is_at_office = bool(gps_within_radius or gps_within_indoor_jitter or wifi_verified)
     if is_at_office:
         label = "At Office"
+        if gps_within_radius and ip_matched:
+            verified_by = "gps_and_wifi"
+        elif wifi_verified:
+            verified_by = "office_wifi"
+        else:
+            verified_by = "gps"
     elif dist < 1000:
         label = f"{int(dist)}m away from Office"
+        verified_by = "gps"
     else:
         label = f"{dist/1000:.1f} km away from Office"
+        verified_by = "gps"
 
     return {
-        "distance_meters": dist,
+        "distance_meters": 0.0 if (wifi_verified and dist is None) else dist,
         "distance_label": label,
         "is_at_office": is_at_office,
         "office_name": office_name,
+        "verified_by": verified_by,
     }
 
 
@@ -400,6 +501,16 @@ async def get_settings() -> dict:
         s["office_longitude"] = DEFAULT_OFFICE_SETTINGS["office_longitude"]
         s["office_radius_meters"] = DEFAULT_OFFICE_SETTINGS["office_radius_meters"]
         s["office_maps_url"] = DEFAULT_OFFICE_SETTINGS["office_maps_url"]
+    if not s.get("office_allowed_ips"):
+        s["office_allowed_ips"] = list(DEFAULT_OFFICE_SETTINGS["office_allowed_ips"])
+    else:
+        merged_ips = list(s["office_allowed_ips"])
+        for default_ip in DEFAULT_OFFICE_SETTINGS["office_allowed_ips"]:
+            if default_ip not in merged_ips:
+                merged_ips.append(default_ip)
+        s["office_allowed_ips"] = merged_ips
+    if not s.get("office_radius_meters") or float(s.get("office_radius_meters", 0)) < 250:
+        s["office_radius_meters"] = DEFAULT_OFFICE_SETTINGS["office_radius_meters"]
 
     # Daily & Weekly work-hour / overtime / Policy 6 defaults
     policy6_defaults = {
@@ -427,6 +538,7 @@ async def get_settings() -> dict:
         "flexi_core_end": "17:30",
         "flexi_min_team_coverage_pct": 50,
         "forgot_checkout_policy": "incomplete_needs_regularization",
+        "auto_punch_out_time": DEFAULT_AUTO_PUNCH_OUT_TIME,
     }
     for k, v in policy6_defaults.items():
         if s.get(k) is None:
@@ -2153,24 +2265,61 @@ async def check_team_client_coverage(
 
 
 # ────────────────────────────────────────────────────────
-# Policy 6: Auto Punch-Out (11:00 PM IST) & Missed Check-Out Guard
+# Policy 6: Auto Punch-Out (10:00 PM IST) & Missed Check-Out Guard
 # ────────────────────────────────────────────────────────
+def _parse_auto_punch_out_time(raw_time: Optional[str]) -> Tuple[int, int, str, str]:
+    """Parse HH:MM string (default 22:00) into (hour, minute, readable_label, source_key)."""
+    h, m = 22, 0
+    if raw_time:
+        try:
+            parts = str(raw_time).strip().split(":")
+            cand_h = int(parts[0])
+            cand_m = int(parts[1]) if len(parts) > 1 else 0
+            if 0 <= cand_h <= 23 and 0 <= cand_m <= 59:
+                h, m = cand_h, cand_m
+        except Exception:
+            pass
+    t_obj = time(h, m, 0)
+    readable = t_obj.strftime("%I:%M %p").lstrip("0")
+    hour_12 = h % 12 or 12
+    ampm = "am" if h < 12 else "pm"
+    source_key = f"auto_{hour_12}{ampm}" if m == 0 else f"auto_{h:02d}{m:02d}"
+    return h, m, readable, source_key
+
+
 async def auto_punch_out_unclosed_shifts(
     user_id: Optional[str] = None,
     target_date: Optional[str] = None,
     force: bool = False,
 ) -> dict:
-    """Automatically punch out employees who did not manually punch out by 11:00 PM IST (23:00)."""
-    now_local = now_ist()
-    date_str = target_date or now_local.strftime("%Y-%m-%d")
+    """Automatically punch out employees who did not manually punch out by 10:00 PM IST (22:00).
 
-    # Only run for today once 23:00 IST has been reached unless explicitly forced
-    if not force and date_str == now_local.strftime("%Y-%m-%d"):
-        if now_local.hour < 23:
-            return {"auto_punched_out": 0, "skipped_before_11pm": True, "date": date_str}
+    Safety guarantee:
+    - When called without target_date before the daily cutoff (10:00 PM IST) and force=False,
+      ONLY past-date unclosed shifts (date < today) are auto-closed. Currently active shifts
+      for today are NEVER disturbed.
+    - At or after 10:00 PM IST (or when force=True), today's unclosed shifts are also closed.
+    """
+    now_local = now_ist()
+    today_str = now_local.strftime("%Y-%m-%d")
+
+    settings = await get_settings()
+    cutoff_h, cutoff_m, cutoff_label, source_key = _parse_auto_punch_out_time(
+        settings.get("auto_punch_out_time") or DEFAULT_AUTO_PUNCH_OUT_TIME
+    )
+    past_cutoff_today = (now_local.hour, now_local.minute) >= (cutoff_h, cutoff_m)
+
+    if target_date:
+        if not force and target_date == today_str and not past_cutoff_today:
+            return {"auto_punched_out": 0, "skipped_before_cutoff": True, "date": target_date}
+        date_filter = target_date
+    else:
+        # Always catch up any unclosed past-date shifts (date < today).
+        # Only include today once 10:00 PM IST is reached (or explicitly forced).
+        date_filter = {"$lte": today_str} if (force or past_cutoff_today) else {"$lt": today_str}
 
     query = {
-        "date": date_str,
+        "date": date_filter,
         "punch_in_at": {"$ne": None},
         "punch_out_at": None,
         "missed_punch_out": {"$ne": True},
@@ -2178,7 +2327,6 @@ async def auto_punch_out_unclosed_shifts(
     if user_id:
         query["user_id"] = user_id
 
-    settings = await get_settings()
     exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
     configured_meal = int(settings.get("meal_break_minutes", 60) or 60)
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
@@ -2202,21 +2350,23 @@ async def auto_punch_out_unclosed_shifts(
 
     count = 0
     punched_user_ids = []
-    shift_date = date.fromisoformat(date_str)
-    cutoff_dt = datetime.combine(shift_date, time(23, 0, 0), tzinfo=IST_TIMEZONE)
+    closed_dates = set()
 
     async for lg in attendance_logs_col.find(query, {"_id": 0}):
         u_id = lg["user_id"]
+        lg_date_str = lg.get("date")
         punch_in_raw = lg.get("punch_in_at")
-        if not punch_in_raw:
+        if not punch_in_raw or not lg_date_str:
             continue
         try:
+            shift_date = date.fromisoformat(lg_date_str)
             punch_in_at = datetime.fromisoformat(punch_in_raw)
             if punch_in_at.tzinfo is None:
                 punch_in_at = punch_in_at.replace(tzinfo=IST_TIMEZONE)
         except Exception:
             continue
 
+        cutoff_dt = datetime.combine(shift_date, time(cutoff_h, cutoff_m, 0), tzinfo=IST_TIMEZONE)
         effective_out_dt = cutoff_dt if cutoff_dt >= punch_in_at else punch_in_at
         gross_minutes = max(0, int((effective_out_dt - punch_in_at).total_seconds() // 60))
         net_info = compute_net_working_minutes(
@@ -2239,13 +2389,13 @@ async def auto_punch_out_unclosed_shifts(
         )
         ot_approval = await evaluate_approved_overtime_for_date(
             user_doc,
-            date_str,
+            lg_date_str,
             ot_info["overtime_minutes"],
             settings=settings,
         )
         status = "short_hours" if ot_info["short_hours"] else "complete"
 
-        # Close open activity timeline interval at 11:00 PM IST
+        # Close open activity timeline interval at cutoff IST
         curr_act = lg.get("current_activity", "working")
         curr_started = lg.get("current_activity_started_at") or lg.get("punch_in_at")
         timeline = list(lg.get("activity_timeline") or [])
@@ -2263,7 +2413,7 @@ async def auto_punch_out_unclosed_shifts(
                     "started_at": curr_started,
                     "ended_at": effective_out_dt.isoformat(),
                     "duration_minutes": last_duration_mins,
-                    "notes": "Auto punched out at 11:00 PM IST cutoff",
+                    "notes": f"Auto punched out at {cutoff_label} IST cutoff",
                     "ip_address": lg.get("punch_in_ip"),
                 })
             except Exception:
@@ -2287,9 +2437,9 @@ async def auto_punch_out_unclosed_shifts(
         upd = {
             "punch_out_at": effective_out_dt.isoformat(),
             "auto_punched_out": True,
-            "auto_punch_out_reason": "Auto punched out at 11:00 PM IST",
-            "punch_out_source": "auto_11pm",
-            "notes_out": "Automatically punched out at 11:00 PM IST",
+            "auto_punch_out_reason": f"Auto punched out at {cutoff_label} IST",
+            "punch_out_source": source_key,
+            "notes_out": f"Automatically punched out at {cutoff_label} IST",
             "gross_minutes": gross_minutes,
             "meal_break_minutes": meal_break_minutes,
             "total_minutes": total_minutes,
@@ -2325,10 +2475,21 @@ async def auto_punch_out_unclosed_shifts(
         if not res.modified_count:
             continue
 
-        await users_col.update_one(
-            {"id": u_id},
-            {"$set": {"totp_verified_session": False}},
-        )
+        # Never disturb MFA/TOTP session of an employee who is currently punched in today
+        should_reset_totp = True
+        if lg_date_str < today_str:
+            active_today = await attendance_logs_col.find_one(
+                {"user_id": u_id, "date": today_str, "punch_in_at": {"$ne": None}, "punch_out_at": None},
+                {"_id": 1},
+            )
+            if active_today:
+                should_reset_totp = False
+
+        if should_reset_totp:
+            await users_col.update_one(
+                {"id": u_id},
+                {"$set": {"totp_verified_session": False}},
+            )
         try:
             await activity_audit_col.insert_one({
                 "id": str(uuid.uuid4()),
@@ -2337,7 +2498,7 @@ async def auto_punch_out_unclosed_shifts(
                 "employee_id": user_doc.get("employee_id"),
                 "department": user_doc.get("department"),
                 "designation": user_doc.get("designation") or user_doc.get("role"),
-                "date": date_str,
+                "date": lg_date_str,
                 "timestamp": effective_out_dt.isoformat(),
                 "readable_time": effective_out_dt.strftime("%I:%M %p"),
                 "readable_date_time": effective_out_dt.strftime("%d %b %Y, %I:%M %p"),
@@ -2345,10 +2506,10 @@ async def auto_punch_out_unclosed_shifts(
                 "previous_duration_minutes": last_duration_mins,
                 "previous_duration_str": fmt_mins_to_str(last_duration_mins),
                 "new_activity": "punched_out",
-                "new_activity_label": "Auto Punched Out (11:00 PM)",
+                "new_activity_label": f"Auto Punched Out ({cutoff_label})",
                 "action": "auto_punch_out",
-                "notes": "Automatically punched out at 11:00 PM IST",
-                "source": "auto_scheduler_11pm",
+                "notes": f"Automatically punched out at {cutoff_label} IST",
+                "source": f"auto_scheduler_{source_key}",
                 "created_at": datetime.now(timezone.utc),
             })
         except Exception:
@@ -2357,8 +2518,8 @@ async def auto_punch_out_unclosed_shifts(
             await notifications_col.insert_one({
                 "id": str(uuid.uuid4()),
                 "user_id": u_id,
-                "title": "Auto Punch-Out Completed (11:00 PM)",
-                "message": f"You did not punch out manually on {date_str}, so the system automatically punched you out at 11:00 PM IST.",
+                "title": f"Auto Punch-Out Completed ({cutoff_label})",
+                "message": f"You did not punch out manually on {lg_date_str}, so the system automatically punched you out at {cutoff_label} IST.",
                 "type": "auto_punch_out",
                 "read": False,
                 "created_at": datetime.now(timezone.utc),
@@ -2369,18 +2530,25 @@ async def auto_punch_out_unclosed_shifts(
             await _db["audit_logs"].insert_one({
                 "id": str(uuid.uuid4()),
                 "user_id": u_id,
-                "action": "auto_punch_out_11pm",
+                "action": f"auto_punch_out_{source_key}",
                 "entity_type": "attendance",
                 "entity_id": lg["id"],
-                "details": {"date": date_str, "punch_out_at": effective_out_dt.isoformat(), "total_minutes": total_minutes},
+                "details": {"date": lg_date_str, "punch_out_at": effective_out_dt.isoformat(), "total_minutes": total_minutes},
                 "created_at": datetime.now(timezone.utc),
             })
         except Exception:
             pass
         count += 1
         punched_user_ids.append(u_id)
+        closed_dates.add(lg_date_str)
 
-    return {"auto_punched_out": count, "date": date_str, "user_ids": punched_user_ids}
+    return {
+        "auto_punched_out": count,
+        "date": target_date or today_str,
+        "closed_dates": sorted(closed_dates),
+        "cutoff_time": f"{cutoff_h:02d}:{cutoff_m:02d}",
+        "user_ids": punched_user_ids,
+    }
 
 
 async def flag_missed_checkouts(user_id: Optional[str] = None) -> dict:

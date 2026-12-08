@@ -574,22 +574,32 @@ async def startup():
                 except Exception as e:
                     print(f"[Growth Pool Automation ERROR] {e}")
 
-                # Daily 11:00 PM IST Auto Punch-Out for unclosed employee shifts
+                # Daily 10:00 PM IST Auto Punch-Out + 15-min safety catch-up for unclosed employee shifts
                 try:
                     from core.attendance_logic import auto_punch_out_unclosed_shifts
 
                     async def _nightly_auto_punch_out_job():
                         return await auto_punch_out_unclosed_shifts(force=True)
 
+                    async def _auto_punch_out_sweep_job():
+                        return await auto_punch_out_unclosed_shifts(force=False)
+
                     _digest_scheduler.add_job(
                         _nightly_auto_punch_out_job,
-                        CronTrigger(hour=23, minute=0, timezone="Asia/Kolkata"),
-                        id="attendance_auto_punch_out_11pm_ist",
+                        CronTrigger(hour=22, minute=0, timezone="Asia/Kolkata"),
+                        id="attendance_auto_punch_out_10pm_ist",
+                        replace_existing=True,
+                    )
+                    _digest_scheduler.add_job(
+                        _auto_punch_out_sweep_job,
+                        "interval",
+                        minutes=15,
+                        id="attendance_auto_punch_out_sweep",
                         replace_existing=True,
                     )
                     import asyncio
-                    asyncio.create_task(auto_punch_out_unclosed_shifts())
-                    print("[Attendance Scheduler] Daily 11:00 PM IST Auto Punch-Out job active")
+                    asyncio.create_task(auto_punch_out_unclosed_shifts(force=False))
+                    print("[Attendance Scheduler] Daily 10:00 PM IST Auto Punch-Out + 15-min safety sweep active")
                 except Exception as e:
                     print(f"[Attendance Scheduler ERROR] {e}")
 

@@ -48,6 +48,7 @@ from core.attendance_logic import (
     get_employee_active_shift, is_weekly_off, is_department_saturday_off,
     get_all_shifts_master, get_shifts_for_department, get_shift_by_id, compute_grace_cutoff,
     calculate_distance_meters, compute_office_distance_info, DEFAULT_OFFICE_SETTINGS,
+    get_effective_office_ips,
 )
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
@@ -184,16 +185,20 @@ async def punch_in(
     if not maps_url and payload.latitude is not None and payload.longitude is not None:
         maps_url = f"https://www.google.com/maps?q={payload.latitude},{payload.longitude}"
 
-    # Calculate distance to LEAMSS Office
+    # Calculate distance to LEAMSS Office (GPS + verified Office Wi-Fi IP)
     off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
     off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
     off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
     off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
     off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
-    off_info = compute_office_distance_info(payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name)
+    effective_office_ips = await get_effective_office_ips(settings, today_str)
+    off_info = compute_office_distance_info(
+        payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name,
+        ip_address=in_ip, accuracy=payload.accuracy, office_allowed_ips=effective_office_ips,
+    )
 
     if off_info.get("is_at_office"):
-        loc_label = f"Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
+        loc_label = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
 
     log_id = str(uuid.uuid4())
     log = {
@@ -420,13 +425,17 @@ async def punch_out(
     if out_maps_url:
         update_fields["punch_out_maps_url"] = out_maps_url
 
-    if payload.latitude is not None and payload.longitude is not None:
+    if (payload.latitude is not None and payload.longitude is not None) or out_ip:
         off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
         off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
         off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
         off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
-        out_info = compute_office_distance_info(payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name)
-        if out_info["distance_meters"] is not None:
+        effective_office_ips = await get_effective_office_ips(settings, today_str)
+        out_info = compute_office_distance_info(
+            payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name,
+            ip_address=out_ip, accuracy=payload.accuracy, office_allowed_ips=effective_office_ips,
+        )
+        if out_info["distance_meters"] is not None or out_info["is_at_office"] is not None:
             update_fields["punch_out_distance_meters"] = out_info["distance_meters"]
             update_fields["punch_out_distance_label"] = out_info["distance_label"]
             update_fields["punch_out_is_at_office"] = out_info["is_at_office"]
@@ -698,6 +707,8 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     is_monday_today = now_local.weekday() == 0
     has_selected_next = bool(next_pref and next_pref.get("shift_id"))
 
+    effective_office_ips = await get_effective_office_ips(settings, today_str)
+
     base_context = {
         "today": today_str,
         "now_ist": now_local.isoformat(),
@@ -727,12 +738,14 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         "wfh_acknowledged": bool(wfh_ack),
         "wfh_eligibility": wfh_elig,
         "last_missed_checkout_date": missed_checkout_doc.get("date") if missed_checkout_doc else None,
+        "auto_punch_out_time": settings.get("auto_punch_out_time", "22:00"),
         "office_info": {
             "name": settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]),
             "address": settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]),
             "latitude": float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"])),
             "longitude": float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"])),
             "radius_meters": float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"])),
+            "allowed_ips": effective_office_ips,
             "maps_url": settings.get("office_maps_url", DEFAULT_OFFICE_SETTINGS["office_maps_url"]),
         },
         "available_activities": list(ACTIVITIES.values()),
@@ -757,16 +770,23 @@ async def current_status(current_user: dict = Depends(get_current_user)):
             **base_context,
         }
 
-    # Enrich log with office distance if missing
-    if log.get("punch_in_lat") and log.get("punch_in_lng") and not log.get("punch_in_distance_meters"):
+    # Enrich/re-evaluate log with office distance + Office Wi-Fi IP verification
+    if (log.get("punch_in_lat") is not None and log.get("punch_in_lng") is not None) or log.get("punch_in_ip"):
         off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
         off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
         off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
         off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
-        in_info = compute_office_distance_info(log["punch_in_lat"], log["punch_in_lng"], off_lat, off_lng, off_radius, off_name)
-        log["punch_in_distance_meters"] = in_info["distance_meters"]
-        log["punch_in_distance_label"] = in_info["distance_label"]
-        log["punch_in_is_at_office"] = in_info["is_at_office"]
+        in_info = compute_office_distance_info(
+            log.get("punch_in_lat"), log.get("punch_in_lng"), off_lat, off_lng, off_radius, off_name,
+            ip_address=log.get("punch_in_ip"), accuracy=log.get("punch_in_accuracy"),
+            office_allowed_ips=effective_office_ips,
+        )
+        if in_info["distance_meters"] is not None or in_info["is_at_office"] is not None:
+            log["punch_in_distance_meters"] = in_info["distance_meters"]
+            log["punch_in_distance_label"] = in_info["distance_label"]
+            log["punch_in_is_at_office"] = in_info["is_at_office"]
+            if in_info.get("is_at_office"):
+                log["punch_in_location"] = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
         log["office_name"] = off_name
         log["office_address"] = settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"])
 
@@ -1351,19 +1371,27 @@ async def _get_month_data(user_id: str, year: int, month: int):
             day["punch_in_maps_url"] = log.get("punch_in_maps_url") or (f"https://www.google.com/maps?q={log['punch_in_lat']},{log['punch_in_lng']}" if log.get("punch_in_lat") and log.get("punch_in_lng") else None)
             day["punch_in_ip"] = log.get("punch_in_ip")
 
-            # Enrich with office distance
+            # Enrich/re-evaluate with office distance + Office Wi-Fi IP verification
             off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
             off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
             off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
             off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+            month_office_ips = await get_effective_office_ips(settings, log.get("date"))
             in_dist = log.get("punch_in_distance_meters")
             in_label = log.get("punch_in_distance_label")
             in_is_off = log.get("punch_in_is_at_office")
-            if in_dist is None and log.get("punch_in_lat") and log.get("punch_in_lng"):
-                in_info = compute_office_distance_info(log["punch_in_lat"], log["punch_in_lng"], off_lat, off_lng, off_radius, off_name)
-                in_dist = in_info["distance_meters"]
-                in_label = in_info["distance_label"]
-                in_is_off = in_info["is_at_office"]
+            if (log.get("punch_in_lat") is not None and log.get("punch_in_lng") is not None) or log.get("punch_in_ip"):
+                in_info = compute_office_distance_info(
+                    log.get("punch_in_lat"), log.get("punch_in_lng"), off_lat, off_lng, off_radius, off_name,
+                    ip_address=log.get("punch_in_ip"), accuracy=log.get("punch_in_accuracy"),
+                    office_allowed_ips=month_office_ips,
+                )
+                if in_info["distance_meters"] is not None or in_info["is_at_office"] is not None:
+                    in_dist = in_info["distance_meters"]
+                    in_label = in_info["distance_label"]
+                    in_is_off = in_info["is_at_office"]
+                    if in_is_off:
+                        day["punch_in_location"] = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
             day["punch_in_distance_meters"] = in_dist
             day["punch_in_distance_label"] = in_label
             day["punch_in_is_at_office"] = in_is_off
@@ -1754,6 +1782,9 @@ async def get_team_attendance_history(
     if status and status != "all":
         log_query["status"] = status
 
+    # Catch up any past-date unclosed shifts (never touches today's active shifts before 10:00 PM IST)
+    await auto_punch_out_unclosed_shifts(force=False)
+
     logs = await attendance_logs_col.find(log_query, {"_id": 0}).sort([("date", -1), ("punch_in_at", -1)]).to_list(1000)
 
     settings = await get_settings()
@@ -1762,6 +1793,7 @@ async def get_team_attendance_history(
     off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
     off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
     off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
+    effective_office_ips = await get_effective_office_ips(settings, target_date if (target_date and target_date != "all") else today_ist_str())
 
     records = []
     punched_user_ids_on_target_date = set()
@@ -1832,25 +1864,41 @@ async def get_team_attendance_history(
         out_lng = log.get("punch_out_lng")
         out_maps = log.get("punch_out_maps_url") or (f"https://www.google.com/maps?q={out_lat},{out_lng}" if out_lat and out_lng else None)
 
-        # Calculate distance to office for punch in
+        # Calculate / re-evaluate distance to office for punch in (GPS + Office Wi-Fi IP)
         in_dist = log.get("punch_in_distance_meters")
         in_label = log.get("punch_in_distance_label")
         in_is_off = log.get("punch_in_is_at_office")
-        if in_dist is None and in_lat and in_lng:
-            off_info_in = compute_office_distance_info(in_lat, in_lng, off_lat, off_lng, off_radius, off_name)
-            in_dist = off_info_in["distance_meters"]
-            in_label = off_info_in["distance_label"]
-            in_is_off = off_info_in["is_at_office"]
+        in_loc_resolved = log.get("punch_in_location")
+        if (in_lat is not None and in_lng is not None) or log.get("punch_in_ip"):
+            off_info_in = compute_office_distance_info(
+                in_lat, in_lng, off_lat, off_lng, off_radius, off_name,
+                ip_address=log.get("punch_in_ip"), accuracy=log.get("punch_in_accuracy"),
+                office_allowed_ips=effective_office_ips,
+            )
+            if off_info_in["distance_meters"] is not None or off_info_in["is_at_office"] is not None:
+                in_dist = off_info_in["distance_meters"]
+                in_label = off_info_in["distance_label"]
+                in_is_off = off_info_in["is_at_office"]
+                if in_is_off:
+                    in_loc_resolved = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
 
-        # Calculate distance to office for punch out
+        # Calculate / re-evaluate distance to office for punch out (GPS + Office Wi-Fi IP)
         out_dist = log.get("punch_out_distance_meters")
         out_label = log.get("punch_out_distance_label")
         out_is_off = log.get("punch_out_is_at_office")
-        if out_dist is None and out_lat and out_lng:
-            off_info_out = compute_office_distance_info(out_lat, out_lng, off_lat, off_lng, off_radius, off_name)
-            out_dist = off_info_out["distance_meters"]
-            out_label = off_info_out["distance_label"]
-            out_is_off = off_info_out["is_at_office"]
+        out_loc_resolved = log.get("punch_out_location")
+        if (out_lat is not None and out_lng is not None) or log.get("punch_out_ip"):
+            off_info_out = compute_office_distance_info(
+                out_lat, out_lng, off_lat, off_lng, off_radius, off_name,
+                ip_address=log.get("punch_out_ip"), accuracy=log.get("punch_out_accuracy"),
+                office_allowed_ips=effective_office_ips,
+            )
+            if off_info_out["distance_meters"] is not None or off_info_out["is_at_office"] is not None:
+                out_dist = off_info_out["distance_meters"]
+                out_label = off_info_out["distance_label"]
+                out_is_off = off_info_out["is_at_office"]
+                if out_is_off:
+                    out_loc_resolved = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
 
         timeline = log.get("activity_timeline") or []
         curr_act = log.get("current_activity", "working" if rec_status == "in_progress" else "punched_out")
@@ -1905,7 +1953,7 @@ async def get_team_attendance_history(
             "overtime_hours": round(ot_mins / 60.0, 2),
             "overtime_str": format_duration_minutes(ot_mins),
             "is_overtime": ot_mins > 0,
-            "punch_in_location": log.get("punch_in_location"),
+            "punch_in_location": in_loc_resolved,
             "punch_in_lat": in_lat,
             "punch_in_lng": in_lng,
             "punch_in_accuracy": log.get("punch_in_accuracy"),
@@ -1914,7 +1962,7 @@ async def get_team_attendance_history(
             "punch_in_distance_meters": in_dist,
             "punch_in_distance_label": in_label,
             "punch_in_is_at_office": in_is_off,
-            "punch_out_location": log.get("punch_out_location"),
+            "punch_out_location": out_loc_resolved,
             "punch_out_lat": out_lat,
             "punch_out_lng": out_lng,
             "punch_out_accuracy": log.get("punch_out_accuracy"),
@@ -1979,6 +2027,7 @@ async def get_team_attendance_history(
             "latitude": off_lat,
             "longitude": off_lng,
             "radius_meters": off_radius,
+            "allowed_ips": effective_office_ips,
             "maps_url": settings.get("office_maps_url", DEFAULT_OFFICE_SETTINGS["office_maps_url"]),
         },
         "summary": summary,
@@ -2997,15 +3046,24 @@ async def get_all_shifts_tracking(
     off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
     off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
 
+    effective_office_ips = await get_effective_office_ips(settings, target_date_str or today_ist_str())
+
     punch_map = {}
     if target_date_str:
         async for log in attendance_logs_col.find({"date": target_date_str}, {"_id": 0}):
-            # Enrich with office distance info if coordinates exist
-            if log.get("punch_in_lat") and log.get("punch_in_lng") and not log.get("punch_in_distance_meters"):
-                in_info = compute_office_distance_info(log["punch_in_lat"], log["punch_in_lng"], off_lat, off_lng, off_radius, off_name)
-                log["punch_in_distance_meters"] = in_info["distance_meters"]
-                log["punch_in_distance_label"] = in_info["distance_label"]
-                log["punch_in_is_at_office"] = in_info["is_at_office"]
+            # Enrich/re-evaluate with office distance + Office Wi-Fi IP verification
+            if (log.get("punch_in_lat") is not None and log.get("punch_in_lng") is not None) or log.get("punch_in_ip"):
+                in_info = compute_office_distance_info(
+                    log.get("punch_in_lat"), log.get("punch_in_lng"), off_lat, off_lng, off_radius, off_name,
+                    ip_address=log.get("punch_in_ip"), accuracy=log.get("punch_in_accuracy"),
+                    office_allowed_ips=effective_office_ips,
+                )
+                if in_info["distance_meters"] is not None or in_info["is_at_office"] is not None:
+                    log["punch_in_distance_meters"] = in_info["distance_meters"]
+                    log["punch_in_distance_label"] = in_info["distance_label"]
+                    log["punch_in_is_at_office"] = in_info["is_at_office"]
+                    if in_info.get("is_at_office"):
+                        log["punch_in_location"] = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
             log["office_name"] = off_name
             log["office_address"] = off_addr
             punch_map[log["user_id"]] = log
@@ -3120,6 +3178,7 @@ async def get_all_shifts_tracking(
             "latitude": off_lat,
             "longitude": off_lng,
             "radius_meters": off_radius,
+            "allowed_ips": effective_office_ips,
             "maps_url": settings.get("office_maps_url", DEFAULT_OFFICE_SETTINGS["office_maps_url"]),
         },
         "records": records,

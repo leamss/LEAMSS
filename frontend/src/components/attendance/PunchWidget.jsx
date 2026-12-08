@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -41,6 +41,24 @@ const fmtTime = (iso) => {
 const fmtDuration = (mins) => {
   if (!mins || mins < 0) return '0h 0m';
   return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+};
+
+const getTodayIstStr = () => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  } catch (_) {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+};
+
+const getCurrentIstHour = () => {
+  try {
+    const h = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }).format(new Date()));
+    return isNaN(h) ? new Date().getHours() : h;
+  } catch (_) {
+    return new Date().getHours();
+  }
 };
 
 // High-precision street/building level reverse geocoding via OpenStreetMap Nominatim zoom=18
@@ -102,7 +120,14 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   const [pendingActivity, setPendingActivity] = useState(null);
   const [activityNoteInput, setActivityNoteInput] = useState('');
 
+  const lastFetchRef = useRef(0);
+  const dataRef = useRef(null);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
+
   const fetchStatus = useCallback(async () => {
+    lastFetchRef.current = Date.now();
     try {
       const token = localStorage.getItem('token');
       const r = await axios.get(`${API}/attendance/current-status`, {
@@ -158,9 +183,30 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
 
   useEffect(() => {
     fetchStatus();
-    const interval = setInterval(() => setTick((t) => t + 1), 60000); // refresh time every min
+    const interval = setInterval(() => {
+      setTick((t) => t + 1);
+      const cur = dataRef.current;
+      // Auto-refresh if calendar day rolled over in IST or passed 10:00 PM auto punch-out cutoff
+      if (cur) {
+        const todayIst = getTodayIstStr();
+        const cutoffHour = Number(String(cur.auto_punch_out_time || '22:00').split(':')[0]) || 22;
+        if ((cur.today && cur.today !== todayIst) || (cur.status === 'in_progress' && getCurrentIstHour() >= cutoffHour)) {
+          fetchStatus();
+        }
+      }
+    }, 60000); // refresh time every min
     const onShiftUpdate = () => fetchStatus();
+    const onResumeRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      const cur = dataRef.current;
+      const dayChanged = Boolean(cur?.today && cur.today !== getTodayIstStr());
+      if (dayChanged || Date.now() - lastFetchRef.current > 30000) {
+        fetchStatus();
+      }
+    };
     window.addEventListener('shift_updated', onShiftUpdate);
+    window.addEventListener('focus', onResumeRefresh);
+    document.addEventListener('visibilitychange', onResumeRefresh);
 
     // Pre-warm location on load
     let mounted = true;
@@ -175,6 +221,8 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     return () => {
       clearInterval(interval);
       window.removeEventListener('shift_updated', onShiftUpdate);
+      window.removeEventListener('focus', onResumeRefresh);
+      document.removeEventListener('visibilitychange', onResumeRefresh);
       mounted = false;
     };
   }, [fetchStatus, getLocation]);
@@ -254,6 +302,8 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       window.dispatchEvent(new Event('attendance_updated'));
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Punch-out failed');
+      // Refresh status so stale tabs (e.g. left open from previous day) immediately show today's Punch In
+      await fetchStatus();
     } finally {
       setPunching(false);
     }
@@ -345,16 +395,25 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   const allowedGrace = 3; // 3 times a month is ok
 
   const officeInfo = data?.office_info || LEAMSS_OFFICE;
-  const liveOfficeDistance = detectedLocation?.latitude
-    ? getOfficeDistanceStatus(detectedLocation.latitude, detectedLocation.longitude, officeInfo)
+  const liveOfficeDistance = (detectedLocation?.latitude || detectedLocation?.ip_address)
+    ? getOfficeDistanceStatus(detectedLocation.latitude, detectedLocation.longitude, officeInfo, {
+        ip: detectedLocation.ip_address,
+        accuracy: detectedLocation.accuracy,
+      })
     : null;
 
-  const punchInOfficeDistance = log?.punch_in_lat
-    ? getOfficeDistanceStatus(log.punch_in_lat, log.punch_in_lng, officeInfo)
+  const punchInOfficeDistance = (log?.punch_in_lat || log?.punch_in_ip)
+    ? getOfficeDistanceStatus(log.punch_in_lat, log.punch_in_lng, officeInfo, {
+        ip: log.punch_in_ip,
+        accuracy: log.punch_in_accuracy,
+      })
     : (log?.punch_in_distance_label ? { label: log.punch_in_distance_label, isAtOffice: log.punch_in_is_at_office } : null);
 
-  const punchOutOfficeDistance = log?.punch_out_lat
-    ? getOfficeDistanceStatus(log.punch_out_lat, log.punch_out_lng, officeInfo)
+  const punchOutOfficeDistance = (log?.punch_out_lat || log?.punch_out_ip)
+    ? getOfficeDistanceStatus(log.punch_out_lat, log.punch_out_lng, officeInfo, {
+        ip: log.punch_out_ip,
+        accuracy: log.punch_out_accuracy,
+      })
     : (log?.punch_out_distance_label ? { label: log.punch_out_distance_label, isAtOffice: log.punch_out_is_at_office } : null);
 
   const activeShift = data.active_shift || {
@@ -1073,7 +1132,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                     {log.short_hours && <Badge className="bg-rose-100 text-rose-800 text-xs">Short Hours (&lt;{totalSpan}h)</Badge>}
                     {log.auto_punched_out && (
                       <Badge className="bg-amber-100 text-amber-800 border border-amber-300 text-xs">
-                        Auto Punch-Out (11:00 PM)
+                        {log.auto_punch_out_reason || 'Auto Punch-Out (10:00 PM)'}
                       </Badge>
                     )}
                     {isOt && otMins > 0 && (
