@@ -92,6 +92,7 @@ const CaseManagerDashboard = () => {
   const [cmUploading, setCmUploading] = useState(null);
  const [stepDocuments, setStepDocuments] = useState([]);
   const [remarkOpenSignal, setRemarkOpenSignal] = useState(0);
+  const [caseSectionTab, setCaseSectionTab] = useState('workflow');
   const getAuthHeader = () => ({
     headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
   });
@@ -237,6 +238,9 @@ const loadCaseDetails = async (caseId) => {
     };
 
     setStepDocuments(stepDocsRes.data?.steps || []);
+    if (!selectedCase || selectedCase.id !== enrichedCase.id) {
+      setCaseSectionTab('workflow');
+    }
     setSelectedCase(enrichedCase);
     setCaseDocuments(docsRes.data || []);
     setCaseIntakeData(intakeRes.data);
@@ -774,6 +778,10 @@ const loadCaseDetails = async (caseId) => {
   const canPreviewDoc = !isTempGrant || tempPerms.includes('document.preview') || tempPerms.includes('*');
   const canUploadDoc = !isTempGrant || tempPerms.includes('document.upload') || tempPerms.includes('*');
   const canUpdateCase = !isTempGrant || tempPerms.includes('case.update') || tempPerms.includes('*');
+  const effectiveCaseSectionTab =
+    isDocsOnlyGrant && !canUploadDoc && caseSectionTab === 'workflow'
+      ? 'documents'
+      : caseSectionTab;
 
   return (
     <DashboardShell
@@ -1035,6 +1043,7 @@ const loadCaseDetails = async (caseId) => {
                   variant="outline"
                   className="shrink-0 border-[#2a777a]/40 text-[#2a777a] hover:bg-[#2a777a]/10"
                   onClick={() => {
+                    setCaseSectionTab('remarks');
                     setRemarkOpenSignal((s) => s + 1);
                     setTimeout(() => {
                       document.getElementById('case-remarks-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1057,7 +1066,65 @@ const loadCaseDetails = async (caseId) => {
             />
           )}
 
-          {(!isDocsOnlyGrant || canUploadDoc) && (
+          {/* Quick Section Tabs above Workflow Steps (Workflow Steps | Documents | Remarks | Case Timeline) */}
+          <Card className="px-4 pt-1 pb-0">
+            <div className="flex border-b border-slate-200 gap-1 overflow-x-auto pb-px" data-testid="case-section-tabs">
+              {[
+                ...((!isDocsOnlyGrant || canUploadDoc)
+                  ? [{
+                      key: 'workflow',
+                      label: 'Workflow Steps',
+                      icon: ClipboardList,
+                      count: ((selectedCase.steps && selectedCase.steps.length > 0) ? selectedCase.steps : stepDocuments)?.length || 0,
+                    }]
+                  : []),
+                {
+                  key: 'documents',
+                  label: 'Documents',
+                  icon: FileText,
+                  count: caseDocuments.length,
+                },
+                {
+                  key: 'remarks',
+                  label: 'Remarks',
+                  icon: MessageSquare,
+                  count: selectedCase.remarks_count || 0,
+                },
+                {
+                  key: 'timeline',
+                  label: 'Case Timeline',
+                  icon: Clock,
+                  count: null,
+                },
+              ].map((tab) => {
+                const TabIcon = tab.icon;
+                const isActive = effectiveCaseSectionTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setCaseSectionTab(tab.key)}
+                    data-testid={`case-tab-${tab.key}`}
+                    className={`flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-all whitespace-nowrap ${
+                      isActive
+                        ? 'border-[#1F4D44] text-[#1F4D44] bg-emerald-50/40 rounded-t'
+                        : 'border-transparent text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <TabIcon className="h-4 w-4" />
+                    {tab.label}
+                    {tab.count !== null && (
+                      <Badge variant="secondary" className="ml-1 text-xs px-1.5 py-0">
+                        {tab.count}
+                      </Badge>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+
+          {effectiveCaseSectionTab === 'workflow' && (!isDocsOnlyGrant || canUploadDoc) && (
           <Card className="p-6">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-lg font-semibold text-gray-900">Workflow Steps</h3>
@@ -1702,6 +1769,8 @@ const fieldValue = cmFieldValues[fieldKey] || '';
           </Card>
           )}
 
+          {effectiveCaseSectionTab === 'documents' && (
+          <>
           <Card className="p-6">
             <h3 className="text-lg font-semibold mb-4 text-gray-900">Documents</h3>
             <div className="space-y-3" data-testid="case-documents">
@@ -1980,7 +2049,11 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               </div>
             </Card>
           )}
+          </>
+          )}
+
           {/* Case Remarks, Notes & Tags */}
+          {effectiveCaseSectionTab === 'remarks' && (
           <div id="case-remarks-section">
             <CaseNotesAndTags
               caseId={selectedCase.id}
@@ -2009,12 +2082,15 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               }}
             />
           </div>
+          )}
 
           {/* Case Timeline */}
+          {effectiveCaseSectionTab === 'timeline' && (
           <Card className="p-6">
             <h3 className="text-lg font-semibold mb-4 text-gray-900">Case Timeline</h3>
             <CaseTimeline caseId={selectedCase.id} token={localStorage.getItem('token')} />
           </Card>
+          )}
         </div>
       )}
 

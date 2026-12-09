@@ -151,22 +151,39 @@ async def update_note(note_id: str, request: NoteCreate, current_user: dict = De
     """Update a remark / note"""
     if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
+    existing = await case_notes_col.find_one({"id": note_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Remark not found")
     content = (request.content or "").strip()
     if not content:
         raise HTTPException(status_code=400, detail="Remark content is required")
+    now_utc = datetime.now(timezone.utc)
+    note_type = _normalize_remark_type(request.note_type)
     await case_notes_col.update_one(
         {"id": note_id},
         {
             "$set": {
                 "content": content,
-                "note_type": _normalize_remark_type(request.note_type),
+                "note_type": note_type,
                 "color": request.color,
                 "is_pinned": request.is_pinned,
-                "updated_at": datetime.now(timezone.utc),
+                "edited": True,
+                "updated_at": now_utc,
             }
         },
     )
-    return {"message": "Updated"}
+    updated_doc = await case_notes_col.find_one({"id": note_id}, {"_id": 0})
+    serialized = serialize_case_note(updated_doc or existing)
+    author_name = current_user.get("name") or current_user.get("email") or "Case Manager"
+    await log_activity(
+        current_user["id"],
+        author_name,
+        "update_case_note",
+        "case",
+        existing.get("case_id", request.case_id),
+        {"note_id": note_id, "note_type": note_type},
+    )
+    return {"message": "Updated", **serialized}
 
 
 @router.delete("/{note_id}")

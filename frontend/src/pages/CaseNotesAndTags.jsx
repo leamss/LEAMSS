@@ -17,6 +17,7 @@ import {
   FileText,
   Clock,
   Save,
+  Pencil,
 } from 'lucide-react';
 
 const API =
@@ -24,14 +25,6 @@ const API =
   (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com')
     ? 'https://api.leamss.com'
     : 'http://localhost:8001');
-
-const NOTE_COLORS = [
-  { name: 'yellow', bg: 'bg-yellow-50 border-yellow-200', dot: 'bg-yellow-400' },
-  { name: 'blue', bg: 'bg-blue-50 border-blue-200', dot: 'bg-blue-400' },
-  { name: 'green', bg: 'bg-green-50 border-green-200', dot: 'bg-green-400' },
-  { name: 'pink', bg: 'bg-pink-50 border-pink-200', dot: 'bg-pink-400' },
-  { name: 'purple', bg: 'bg-leamss-orange-50 border-leamss-orange-200', dot: 'bg-leamss-orange-400' },
-];
 
 const REMARK_TYPES = [
   {
@@ -68,6 +61,32 @@ const REMARK_TYPES = [
   },
 ];
 
+function RemarkTypeSelector({ value, onChange }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {REMARK_TYPES.map((t) => {
+        const IconComp = t.icon;
+        const isSelected = value === t.key;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => onChange(t.key)}
+            className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition-all ${
+              isSelected
+                ? `${t.pillColor} shadow-xs ring-1 ring-offset-1 ring-slate-400 font-bold`
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <IconComp className="w-3.5 h-3.5" />
+            <span>{t.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function CaseNotesAndTags({
   caseId,
   token,
@@ -80,13 +99,19 @@ export default function CaseNotesAndTags({
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({
     content: '',
-    color: 'yellow',
+    is_pinned: false,
+    note_type: 'Other Remarks',
+  });
+  const [editingId, setEditingId] = useState(null);
+  const [editForm, setEditForm] = useState({
+    content: '',
     is_pinned: false,
     note_type: 'Other Remarks',
   });
   const [tagInput, setTagInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : '');
 
@@ -99,6 +124,7 @@ export default function CaseNotesAndTags({
   useEffect(() => {
     if (caseId) {
       setLoading(true);
+      setEditingId(null);
       fetchNotes();
       fetchTags();
     }
@@ -148,7 +174,12 @@ export default function CaseNotesAndTags({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ case_id: caseId, ...form, content: form.content.trim() }),
+        body: JSON.stringify({
+          case_id: caseId,
+          content: form.content.trim(),
+          is_pinned: form.is_pinned,
+          note_type: form.note_type,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -157,7 +188,7 @@ export default function CaseNotesAndTags({
       }
       const updated = [data, ...notes];
       setNotes(updated);
-      setForm({ content: '', color: 'yellow', is_pinned: false, note_type: 'Other Remarks' });
+      setForm({ content: '', is_pinned: false, note_type: 'Other Remarks' });
       setShowForm(false);
       toast.success('Case remark added');
       if (typeof onNotesChange === 'function') {
@@ -168,6 +199,63 @@ export default function CaseNotesAndTags({
       toast.error('Network error while saving remark');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const startEditNote = (note) => {
+    setEditingId(note.id);
+    setEditForm({
+      content: note.content || '',
+      is_pinned: Boolean(note.is_pinned),
+      note_type: note.note_type || 'Other Remarks',
+    });
+  };
+
+  const updateNote = async (noteId) => {
+    if (!editForm.content.trim() || savingEdit) return;
+    setSavingEdit(true);
+    try {
+      const res = await fetch(`${API}/api/case-notes/${noteId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          case_id: caseId,
+          content: editForm.content.trim(),
+          is_pinned: editForm.is_pinned,
+          note_type: editForm.note_type,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data?.detail || 'Failed to update remark');
+        return;
+      }
+      const updated = notes.map((n) =>
+        n.id === noteId
+          ? {
+              ...n,
+              ...data,
+              content: data.content || editForm.content.trim(),
+              note_type: data.note_type || editForm.note_type,
+              is_pinned: data.is_pinned !== undefined ? data.is_pinned : editForm.is_pinned,
+              edited: true,
+            }
+          : n
+      );
+      setNotes(updated);
+      setEditingId(null);
+      toast.success('Remark updated');
+      if (typeof onNotesChange === 'function') {
+        onNotesChange(updated);
+      }
+    } catch (e) {
+      console.error(e);
+      toast.error('Network error while updating remark');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -184,6 +272,7 @@ export default function CaseNotesAndTags({
       }
       const updated = notes.filter((n) => n.id !== id);
       setNotes(updated);
+      if (editingId === id) setEditingId(null);
       toast.success('Remark deleted');
       if (typeof onNotesChange === 'function') {
         onNotesChange(updated);
@@ -248,7 +337,6 @@ export default function CaseNotesAndTags({
     );
   }
 
-  const colorInfo = (c) => NOTE_COLORS.find((nc) => nc.name === c) || NOTE_COLORS[0];
   const remarkMeta = (typeStr) => {
     const norm = (typeStr || 'Other Remarks').toLowerCase();
     if (norm.includes('message')) return REMARK_TYPES[0];
@@ -304,7 +392,7 @@ export default function CaseNotesAndTags({
         </CardContent>
       </Card>
 
-      {/* Case Remarks & Notes Section */}
+      {/* Case Remarks Section */}
       <Card className="p-6">
         <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
           <div className="flex items-center gap-2">
@@ -336,27 +424,10 @@ export default function CaseNotesAndTags({
                 <label className="text-[11px] font-semibold text-slate-600 uppercase tracking-wider block mb-1.5">
                   Select Remark Type:
                 </label>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {REMARK_TYPES.map((t) => {
-                    const IconComp = t.icon;
-                    const isSelected = form.note_type === t.key;
-                    return (
-                      <button
-                        key={t.key}
-                        type="button"
-                        onClick={() => setForm({ ...form, note_type: t.key })}
-                        className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition-all ${
-                          isSelected
-                            ? `${t.pillColor} shadow-xs ring-1 ring-offset-1 ring-slate-400 font-bold`
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        <IconComp className="w-3.5 h-3.5" />
-                        <span>{t.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                <RemarkTypeSelector
+                  value={form.note_type}
+                  onChange={(val) => setForm({ ...form, note_type: val })}
+                />
               </div>
 
               <textarea
@@ -369,18 +440,6 @@ export default function CaseNotesAndTags({
               />
 
               <div className="flex items-center flex-wrap gap-3">
-                <div className="flex gap-1 items-center">
-                  {NOTE_COLORS.map((c) => (
-                    <button
-                      key={c.name}
-                      type="button"
-                      onClick={() => setForm({ ...form, color: c.name })}
-                      className={`w-5 h-5 rounded-full ${c.dot} ${
-                        form.color === c.name ? 'ring-2 ring-offset-1 ring-gray-500' : ''
-                      }`}
-                    />
-                  ))}
-                </div>
                 <label className="flex items-center gap-1 text-xs text-slate-600 cursor-pointer">
                   <input
                     type="checkbox"
@@ -439,9 +498,9 @@ export default function CaseNotesAndTags({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {sortedNotes.map((n) => {
-              const ci = colorInfo(n.color);
               const meta = remarkMeta(n.note_type);
               const IconType = meta.icon;
+              const isEditing = editingId === n.id;
               const dateDisplay =
                 n.date_display ||
                 (n.created_at
@@ -462,49 +521,122 @@ export default function CaseNotesAndTags({
                   : '');
 
               return (
-                <Card key={n.id} className={`${ci.bg} border`}>
+                <Card key={n.id} className="bg-slate-50/70 border border-slate-200 hover:border-slate-300 transition-colors">
                   <CardContent className="pt-3 pb-2.5 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${meta.badgeColor}`}
-                        >
-                          <IconType className="w-3 h-3" />
-                          <span>{n.note_type || 'Other Remarks'}</span>
-                        </span>
-                        {n.is_pinned && (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-700 bg-amber-100/70 px-1.5 py-0.5 rounded">
-                            <Pin className="w-2.5 h-2.5" /> Pinned
-                          </span>
-                        )}
+                    {isEditing ? (
+                      <div className="space-y-2.5">
+                        <RemarkTypeSelector
+                          value={editForm.note_type}
+                          onChange={(val) => setEditForm({ ...editForm, note_type: val })}
+                        />
+                        <textarea
+                          className="w-full border border-slate-200 bg-white rounded-md p-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#2a777a]/30"
+                          rows={3}
+                          value={editForm.content}
+                          onChange={(e) => setEditForm({ ...editForm, content: e.target.value })}
+                          data-testid={`edit-note-content-${n.id}`}
+                        />
+                        <div className="flex items-center flex-wrap gap-2">
+                          <label className="flex items-center gap-1 text-xs text-slate-600 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editForm.is_pinned}
+                              onChange={(e) => setEditForm({ ...editForm, is_pinned: e.target.checked })}
+                            />
+                            <Pin className="w-3 h-3" /> Pin
+                          </label>
+                          <div className="flex-1" />
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => updateNote(n.id)}
+                            disabled={savingEdit || !editForm.content.trim()}
+                            className="bg-[#2a777a] hover:bg-[#236466] text-white h-7 text-xs gap-1"
+                            data-testid={`update-note-btn-${n.id}`}
+                          >
+                            {savingEdit ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>Saving...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Save className="w-3 h-3" />
+                                <span>Save Changes</span>
+                              </>
+                            )}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setEditingId(null)}
+                            className="h-7 text-xs"
+                          >
+                            Cancel
+                          </Button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => deleteNote(n.id)}
-                        className="text-gray-400 hover:text-red-500 shrink-0"
-                        title="Delete remark"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    ) : (
+                      <>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${meta.badgeColor}`}
+                            >
+                              <IconType className="w-3 h-3" />
+                              <span>{n.note_type || 'Other Remarks'}</span>
+                            </span>
+                            {n.is_pinned && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-700 bg-amber-100/70 px-1.5 py-0.5 rounded">
+                                <Pin className="w-2.5 h-2.5" /> Pinned
+                              </span>
+                            )}
+                            {n.edited && (
+                              <span className="text-[10px] text-slate-400 italic">(edited)</span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditNote(n)}
+                              className="text-slate-400 hover:text-[#2a777a] p-0.5 rounded"
+                              title="Edit remark"
+                              data-testid={`edit-note-btn-${n.id}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteNote(n.id)}
+                              className="text-slate-400 hover:text-red-500 p-0.5 rounded"
+                              title="Delete remark"
+                              data-testid={`delete-note-btn-${n.id}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
 
-                    <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                      {n.content}
-                    </p>
+                        <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                          {n.content}
+                        </p>
 
-                    <div className="flex items-center justify-between flex-wrap gap-1 pt-1 border-t border-black/5 text-[11px] text-slate-500">
-                      <span className="font-medium text-slate-700">
-                        {n.author_name || 'Case Manager'}
-                        {n.author_role ? (
-                          <span className="text-slate-400 font-normal"> · {n.author_role}</span>
-                        ) : null}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-slate-400" />
-                        {dateDisplay}
-                        {timeDisplay ? ` • ${timeDisplay}` : ''}
-                      </span>
-                    </div>
+                        <div className="flex items-center justify-between flex-wrap gap-1 pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-500">
+                          <span className="font-medium text-slate-700">
+                            {n.author_name || 'Case Manager'}
+                            {n.author_role ? (
+                              <span className="text-slate-400 font-normal"> · {n.author_role}</span>
+                            ) : null}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-slate-400" />
+                            {dateDisplay}
+                            {timeDisplay ? ` • ${timeDisplay}` : ''}
+                          </span>
+                        </div>
+                      </>
+                    )}
                   </CardContent>
                 </Card>
               );
