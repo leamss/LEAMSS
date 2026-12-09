@@ -256,9 +256,9 @@ export default function CaseNotesAndTags({
 
   const activeTypeObj = remarkMeta(form.note_type);
   const sortedNotes = [...notes].sort((a, b) => {
-    const pinDiff = (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0);
-    if (pinDiff !== 0) return pinDiff;
-    return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
+    const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
+    return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
   });
 
   return (
@@ -311,7 +311,7 @@ export default function CaseNotesAndTags({
             </h3>
             {notes.length > 0 && (
               <span className="text-xs text-slate-400">
-                Chronological · Preserved without overwriting
+                Latest first · Preserved without overwriting
               </span>
             )}
           </div>
