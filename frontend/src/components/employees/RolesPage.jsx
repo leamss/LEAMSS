@@ -50,6 +50,19 @@ const defaultLevelForHierarchy = (h) => {
   return 'L1';
 };
 
+const hierarchyFromGrowthLevel = (levelCode, levelOptions = DEFAULT_LEVEL_OPTIONS) => {
+  const raw = String(levelCode || '').trim();
+  const upper = raw.toUpperCase();
+  if (upper === 'NOT ELIGIBLE' || upper === 'NOT_ELIGIBLE') return 6;
+  if (upper.startsWith('L') && /^\d+$/.test(upper.slice(1))) {
+    return Math.max(1, Math.min(6, Number(upper.slice(1))));
+  }
+  const idx = (levelOptions || []).findIndex(
+    (lf) => String(lf.level_code || '').trim().toUpperCase() === upper
+  );
+  return idx >= 0 ? Math.min(5, idx + 1) : 1;
+};
+
 export default function RolesPage() {
   const [roles, setRoles] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -231,11 +244,12 @@ export default function RolesPage() {
     setSubmitting(true);
     try {
       if (roleDialog.mode === 'create') {
+        const gpLevel = form.growth_pool_level || 'L1';
         const payload = {
           name: form.name.trim(),
           department: form.department,
-          hierarchy_level: Number(form.hierarchy_level) || 1,
-          growth_pool_level: form.growth_pool_level || defaultLevelForHierarchy(form.hierarchy_level),
+          hierarchy_level: hierarchyFromGrowthLevel(gpLevel, levelOptions),
+          growth_pool_level: gpLevel,
           description: form.description.trim() || undefined,
           copy_permissions_from: form.copy_permissions_from !== '__auto__' ? form.copy_permissions_from : undefined,
           reports_to_roles: form.reports_to_roles.length > 0 ? form.reports_to_roles : undefined,
@@ -245,11 +259,12 @@ export default function RolesPage() {
         toast.success(`Role '${createdName}' created successfully!`);
       } else {
         const isOwner = roleDialog.roleKey === 'admin_owner';
+        const gpLevel = form.growth_pool_level || 'L1';
         const payload = {
           name: form.name.trim(),
           department: isOwner ? undefined : form.department,
-          hierarchy_level: Number(form.hierarchy_level) || 1,
-          growth_pool_level: form.growth_pool_level,
+          hierarchy_level: isOwner ? Number(form.hierarchy_level) || 6 : hierarchyFromGrowthLevel(gpLevel, levelOptions),
+          growth_pool_level: gpLevel,
           description: form.description.trim(),
           reports_to_roles: isOwner ? undefined : form.reports_to_roles,
           permissions: isOwner ? undefined : form.permissions,
@@ -432,19 +447,21 @@ export default function RolesPage() {
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
-                  <div className="flex items-center justify-between text-slate-500">
-                    <span>Hierarchy Level</span>
-                    <span className={`px-2 py-0.5 rounded font-medium text-[11px] ${levelInfo.color}`}>
-                      {levelInfo.label}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between text-slate-500">
-                    <span>Growth Pool</span>
-                    <span className="font-mono font-semibold text-slate-700">
-                      {role.growth_pool_level || defaultLevelForHierarchy(role.hierarchy_level)}
-                    </span>
-                  </div>
+                  {(() => {
+                    const gpCode = role.growth_pool_level || defaultLevelForHierarchy(role.hierarchy_level);
+                    const gpMeta = levelOptions.find((lf) => String(lf.level_code || '').toLowerCase() === String(gpCode || '').toLowerCase());
+                    const gpFactorText = gpMeta
+                      ? (Number(gpMeta.level_factor) === 0 || gpMeta.is_eligible === false ? 'Not Eligible' : `${Number(gpMeta.level_factor).toFixed(2)}x`)
+                      : '';
+                    return (
+                      <div className="flex items-center justify-between text-slate-500">
+                        <span>Level (Growth Pool)</span>
+                        <span className={`px-2 py-0.5 rounded font-semibold font-mono text-[11px] ${gpCode === 'Not Eligible' ? 'bg-rose-50 text-rose-700' : levelInfo.color}`}>
+                          {gpCode}{gpFactorText ? ` · ${gpFactorText}` : ''}
+                        </span>
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex items-center justify-between text-slate-500">
                     <span>Reports To</span>
@@ -558,33 +575,14 @@ export default function RolesPage() {
               </div>
 
               <div>
-                <Label>Hierarchy Level *</Label>
-                <Select
-                  value={form.hierarchy_level}
-                  onValueChange={(v) => setForm((prev) => ({
-                    ...prev,
-                    hierarchy_level: v,
-                    growth_pool_level: roleDialog.mode === 'create' ? defaultLevelForHierarchy(v) : prev.growth_pool_level,
-                  }))}
-                  disabled={roleDialog.roleKey === 'admin_owner'}
-                >
-                  <SelectTrigger data-testid="role-form-hierarchy"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="1">L1 — Entry / Executive</SelectItem>
-                    <SelectItem value="2">L2 — Specialist / Mid-Level</SelectItem>
-                    <SelectItem value="3">L3 — Lead / Manager</SelectItem>
-                    <SelectItem value="4">L4 — Department Head</SelectItem>
-                    <SelectItem value="5">L5 — Executive Director</SelectItem>
-                    <SelectItem value="6">L6 — Owner / Board</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div>
-                <Label>Growth Pool Level</Label>
+                <Label>Level (Growth Pool) *</Label>
                 <Select
                   value={form.growth_pool_level}
-                  onValueChange={(v) => setForm({ ...form, growth_pool_level: v })}
+                  onValueChange={(v) => setForm((prev) => ({
+                    ...prev,
+                    growth_pool_level: v,
+                    hierarchy_level: String(hierarchyFromGrowthLevel(v, levelOptions)),
+                  }))}
                   disabled={roleDialog.roleKey === 'admin_owner'}
                 >
                   <SelectTrigger data-testid="role-form-growth-level"><SelectValue /></SelectTrigger>
@@ -597,16 +595,16 @@ export default function RolesPage() {
                   </SelectContent>
                 </Select>
               </div>
-            </div>
 
-            <div>
-              <Label>Description</Label>
-              <Input
-                placeholder="Key responsibilities and access scope"
-                value={form.description}
-                onChange={(e) => setForm({ ...form, description: e.target.value })}
-                data-testid="role-form-description"
-              />
+              <div>
+                <Label>Description</Label>
+                <Input
+                  placeholder="Key responsibilities and access scope"
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  data-testid="role-form-description"
+                />
+              </div>
             </div>
 
             {roleDialog.mode === 'create' && (
@@ -773,9 +771,9 @@ export default function RolesPage() {
                     <p className="font-semibold text-slate-800 capitalize mt-0.5">{viewRole.department || '—'}</p>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                    <p className="text-slate-400 text-[11px]">Hierarchy / GP</p>
-                    <p className="font-semibold text-slate-800 mt-0.5">
-                      L{viewRole.hierarchy_level ?? 1} · {viewRole.growth_pool_level || 'L1'}
+                    <p className="text-slate-400 text-[11px]">Level (Growth Pool)</p>
+                    <p className="font-semibold text-slate-800 mt-0.5 font-mono">
+                      {viewRole.growth_pool_level || defaultLevelForHierarchy(viewRole.hierarchy_level)}
                     </p>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
