@@ -19,6 +19,7 @@ import FeeCalculator from '@/components/FeeCalculator';
 import PartnerHome from '@/components/PartnerHome';
 import SalesWidgetsRow from '@/components/sales/SalesWidgets';
 import PartnerEarningsWidget from '@/components/PartnerEarningsWidget';
+import PartnerMailboxConfig from '@/components/partner/PartnerMailboxConfig';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
@@ -343,6 +344,7 @@ const PartnerDashboard = ({ mode = "partner" }) => {
         { id: 'sales-bulk-assessment', icon: Users, label: 'Bulk Pre-Assessment', onClick: () => navigate('/sales/bulk-assessment') },
         { id: 'sales-fee-master', icon: Calculator, label: 'Fee Master', onClick: () => navigate('/sales/fee-master') },
         { id: 'sales-email-templates', icon: Mail, label: 'Email Templates', onClick: () => navigate('/sales/email-templates') },
+        ...(mode === 'partner' ? [{ id: 'mailbox-config', icon: Mail, label: 'Mailbox & SMTP Setup', onClick: () => setActiveTab('mailbox-config') }] : []),
         { id: 'sales-whatsapp-templates', icon: MessageSquare, label: 'WhatsApp Templates', onClick: () => navigate('/sales/whatsapp-templates') },
         { id: 'sales-whatsapp-chat', icon: MessageSquare, label: 'WhatsApp Live Chat', onClick: () => navigate('/sales/whatsapp-chat') },
         { id: 'fee-calculator', icon: Calculator, label: 'Fee Calculator', onClick: () => setActiveTab('fee-calculator') },
@@ -351,7 +353,7 @@ const PartnerDashboard = ({ mode = "partner" }) => {
     },
   ];
 
-  const partnerPageTitle = { home: 'Home', dashboard: 'Classic Dashboard', 'pre-assessment': 'Pre-Assessments', 'lead-pipeline': 'Lead Pipeline', sales: 'My Sales', commission: 'Commission', performance: 'My Performance', 'fee-calculator': 'Fee Calculator', tickets: 'Support Tickets' }[activeTab] || 'Home';
+  const partnerPageTitle = { home: 'Home', dashboard: 'Classic Dashboard', 'pre-assessment': 'Pre-Assessments', 'lead-pipeline': 'Lead Pipeline', sales: 'My Sales', commission: 'Commission', performance: 'My Performance', 'fee-calculator': 'Fee Calculator', 'mailbox-config': 'Mailbox & SMTP Setup', tickets: 'Support Tickets' }[activeTab] || 'Home';
 
   return (
     <DashboardShell
@@ -895,6 +897,10 @@ const PartnerDashboard = ({ mode = "partner" }) => {
 
           {activeTab === 'fee-calculator' && (
             <FeeCalculator token={localStorage.getItem('token')} role="partner" />
+          )}
+
+          {mode === 'partner' && activeTab === 'mailbox-config' && (
+            <PartnerMailboxConfig />
           )}
     </DashboardShell>
   );
