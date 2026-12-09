@@ -857,32 +857,6 @@ const loadCaseDetails = async (caseId) => {
                   <p className="text-sm text-slate-600">{caseItem.client_email}</p>
                   <p className="text-sm text-slate-600 mt-2">Product: {caseItem.product_name}</p>
                   <p className="text-sm text-slate-500">Partner: {caseItem.partner_name}</p>
-                  {caseItem.latest_remark && (
-                    <div
-                      className="mt-2.5 p-2.5 rounded-md bg-amber-50/70 border border-amber-200/80 text-xs max-w-2xl"
-                      data-testid={`case-card-latest-remark-${caseItem.id}`}
-                    >
-                      <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
-                        <span className="inline-flex items-center gap-1 font-semibold text-amber-900">
-                          <MessageSquare className="h-3 w-3 text-amber-700" />
-                          Last Remark
-                          {caseItem.latest_remark.note_type ? ` · ${caseItem.latest_remark.note_type}` : ''}
-                        </span>
-                        <span className="text-[11px] text-slate-500">
-                          {caseItem.latest_remark.author_name || 'Case Manager'}
-                          {(caseItem.latest_remark.date_display || caseItem.latest_remark.created_at) && (
-                            <>
-                              {' • '}
-                              {caseItem.latest_remark.date_display ||
-                                new Date(caseItem.latest_remark.created_at).toLocaleDateString()}
-                              {caseItem.latest_remark.time_display ? ` ${caseItem.latest_remark.time_display}` : ''}
-                            </>
-                          )}
-                        </span>
-                      </div>
-                      <p className="text-slate-700 line-clamp-2">{caseItem.latest_remark.content}</p>
-                    </div>
-                  )}
                   {caseItem.access_via_temporary_grant && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-emerald-800">
                       <span>Granted by {caseItem.temporary_grant_granted_by}</span>
