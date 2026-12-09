@@ -12,7 +12,7 @@ import {
 import SignatureCanvas from '@/components/SignatureCanvas';
 import PaymentHistoryTimeline from '@/components/PaymentHistoryTimeline';
 import ClientAgreementSigning from '@/components/ClientAgreementSigning';
-import ClientOccupationReviewCard from '@/components/ClientOccupationReviewCard';
+import ClientOccupationReviewCard, { hasAssignedOccupationCode } from '@/components/ClientOccupationReviewCard';
 import ClientPaymentModal from '@/components/ClientPaymentModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -361,7 +361,7 @@ const [selectingPkg, setSelectingPkg] = useState(null);
 
   const handleSelectPackage = async (packageId) => {
     const occReviewStatus = currentPa?.client_occupation_review_status || 'pending_client_review';
-    const hasOccupation = Boolean(currentPa?.occupation_code || currentPa?.suggested_occupation_code);
+    const hasOccupation = hasAssignedOccupationCode(currentPa);
 
     if (hasOccupation && occReviewStatus === 'rejected_by_client') {
       toast.error('You requested an occupation code change. Please wait for partner & admin review before selecting a package.');

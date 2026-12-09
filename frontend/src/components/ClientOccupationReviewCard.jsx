@@ -13,6 +13,21 @@ import {
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
 
+const PLACEHOLDER_OCC_CODES = new Set(['not set', 'n/a', 'na', 'none', 'null', 'undefined', '-']);
+
+export const getAssignedOccupationCode = (record) => {
+  if (!record) return '';
+  for (const raw of [record.occupation_code, record.suggested_occupation_code]) {
+    const cleaned = String(raw || '').trim();
+    if (cleaned && !PLACEHOLDER_OCC_CODES.has(cleaned.toLowerCase())) {
+      return cleaned;
+    }
+  }
+  return '';
+};
+
+export const hasAssignedOccupationCode = (record) => Boolean(getAssignedOccupationCode(record));
+
 export default function ClientOccupationReviewCard({ caseData, onUpdated, getAuthHeader }) {
   const [showSuggestModal, setShowSuggestModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -27,6 +42,10 @@ export default function ClientOccupationReviewCard({ caseData, onUpdated, getAut
 
   if (!caseData) return null;
 
+  const occCode = getAssignedOccupationCode(caseData);
+  // Hide ANZSCO occupation review card completely if partner/salesperson did not add a code
+  if (!occCode) return null;
+
   const isPreAssessment = Boolean(
     caseData.pa_number ||
     caseData.pre_assessment_number ||
@@ -35,7 +54,6 @@ export default function ClientOccupationReviewCard({ caseData, onUpdated, getAut
     (caseData.stage && !caseData.steps)
   );
 
-  const occCode = caseData.occupation_code || caseData.suggested_occupation_code || 'Not Set';
   const occTitle = caseData.occupation_title || caseData.suggested_occupation_title || caseData.product_name || caseData.service_type || 'General Skilled Profile';
   const countryStr = String(
     caseData.country ||
