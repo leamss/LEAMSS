@@ -71,7 +71,7 @@ export function getOfficeDistanceStatus(lat, lng, officeOverride = null, options
   const accNum = options?.accuracy != null && !isNaN(Number(options.accuracy)) ? Number(options.accuracy) : null;
   const gpsWithinRadius = meters != null && meters <= office.radiusMeters;
   const gpsWithinIndoorJitter = meters != null && accNum != null && accNum <= 250 && meters <= (office.radiusMeters + Math.min(accNum, 150));
-  const wifiVerified = ipMatched && (meters == null || meters <= 5000 || (accNum != null && meters <= accNum + office.radiusMeters));
+  const wifiVerified = ipMatched && (meters == null || meters <= 3000 || (accNum != null && accNum <= 3500 && meters <= Math.min(accNum, 3000) + office.radiusMeters));
 
   if (meters == null && !wifiVerified) return null;
 

@@ -125,6 +125,7 @@ import EligibilityScoringRules from '@/pages/admin/EligibilityScoringRules';
 import VisaPathwaysEditor from '@/pages/admin/VisaPathwaysEditor';
 import ComparePage from '@/pages/sales/ComparePage';
 import CompareBar from '@/components/CompareBar';
+import SilentLocationTracker from '@/components/attendance/SilentLocationTracker';
 import AppErrorBoundary from '@/components/AppErrorBoundary';
 import ClientErrorsDashboard from '@/pages/admin/ClientErrorsDashboard';
 import CouponsAdmin from '@/pages/admin/CouponsAdmin';
@@ -815,6 +816,7 @@ function App() {
         </ScopedRouteBoundary>
         {/* Phase 18.5 — Floating CompareBar (auto-hides on /sales/compare + when empty) */}
         <CompareBar />
+        <SilentLocationTracker />
       </BrowserRouter>
       <Toaster position="top-right" richColors />
     </div>
