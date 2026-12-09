@@ -329,10 +329,18 @@ async def generate_public_link(
         and (pa.get("express_mode") or "direct") == "token"
         and not pa.get("express_token_paid", False)
     )
+    fee_skipped_non_express = (
+        pa.get("direct_package_flow")
+        or (pa.get("fee_payment_status") == "skipped" and pa.get("sale_type") != "express")
+    )
     fee_paid = (not is_express_token_unpaid) and (
-        pa.get("fee_payment_status") == "paid" or pa.get("stage") in (
+        bool(fee_skipped_non_express)
+        or pa.get("fee_payment_status") == "paid"
+        or pa.get("stage") in (
             "payment_received", "documents_submitted", "partner_review", "under_review",
-            "approved", "proposal_sent", "proposal_paid", "awaiting_final_approval", "case_created",
+            "approved", "awaiting_package_selection", "package_selected",
+            "proposal_sent", "installment_pending_approval", "proposal_paid",
+            "awaiting_final_approval", "case_created",
         )
     )
     has_user = bool(pa.get("client_user_id"))
@@ -437,8 +445,30 @@ async def generate_public_link(
             "email_error": email_error,
         }
 
-    # ----------- BRANCH B: Fee paid → magic link to MiniPortal -----------
-    if not has_user:
+    # ----------- BRANCH B: Fee paid / Direct Package Flow → magic link to MiniPortal -----------
+    client_user_id = pa.get("client_user_id")
+    if not client_user_id and fee_skipped_non_express and (pa.get("client_email") or "").strip():
+        from services.client_credentials_service import provision_and_email_client_credentials
+        creds_res = await provision_and_email_client_credentials(
+            client_name=pa.get("client_name") or "Valued Client",
+            client_email=pa["client_email"],
+            client_phone=pa.get("client_mobile"),
+            pa_id=data.pa_id,
+            service_type=pa.get("service_type"),
+            country=pa.get("country"),
+            triggered_by_user=current_user,
+            send_welcome_email=False,
+            frontend_base_url=base,
+        )
+        client_user_id = creds_res.get("user_id")
+        if client_user_id:
+            await pre_assessments_col.update_one(
+                {"id": data.pa_id},
+                {"$set": {"client_user_id": client_user_id, "updated_at": _now()}},
+            )
+            pa["client_user_id"] = client_user_id
+
+    if not client_user_id:
         raise HTTPException(status_code=400, detail="Client account not linked yet — wait for client to complete payment")
 
     minutes = 60 * 24 * days if days > 0 else 60 * 24 * 365 * 5  # "never" = 5 years
@@ -446,7 +476,7 @@ async def generate_public_link(
     await magic_col.insert_one({
         "id": str(uuid.uuid4()),
         "token": magic_token,
-        "user_id": pa["client_user_id"],
+        "user_id": client_user_id,
         "expires_at": _now() + timedelta(minutes=minutes),
         "used": False,
         "is_preview": False,  # real client login, not preview
@@ -457,7 +487,11 @@ async def generate_public_link(
     portal_url = f"{base}/magic/{magic_token}" if base else f"/magic/{magic_token}"
 
     proposal_pending = pa.get("stage") == "proposal_sent" and pa.get("proposal_status") in (None, "sent", "accepted")
-    purpose = "proposal_fee_payment" if proposal_pending else "view_portal"
+    purpose = (
+        "proposal_fee_payment" if proposal_pending
+        else "package_selection" if pa.get("stage") == "awaiting_package_selection"
+        else "view_portal"
+    )
     amount = int(pa.get("proposal_fee") or 0) if proposal_pending else 0
     amount_label = (
         f"₹{amount:,.0f}" if proposal_pending and amount > 0 else "—"

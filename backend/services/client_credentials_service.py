@@ -11,7 +11,7 @@ import os
 import secrets
 import string
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from core.auth import get_password_hash
@@ -423,21 +423,43 @@ async def send_payment_link_and_login_details_email(
     if gst_included:
         fee_details += " (Includes 18% GST)"
 
-    action_section_title = "Client Portal & Payment Link" if is_portal_access_only else "Pre-Assessment Payment"
-    action_button_label = "Open Your Client Portal &rarr;" if is_portal_access_only else f"Pay {amount_label} Securely Online &rarr;"
-    amount_line = "" if is_portal_access_only and amount_label in ("—", "", None) else f"""
+    is_direct_package_flow = bool(pa.get("direct_package_flow")) and not (
+        pa.get("stage") == "proposal_sent" and pa.get("proposal_status") in (None, "sent", "accepted")
+    )
+
+    if is_direct_package_flow:
+        intro_text = (
+            f"Your consultant has registered your application for <strong>{program_name}</strong> "
+            f"and opened direct package selection along with your Client Portal login details — "
+            f"no pre-assessment payment is required."
+        )
+        action_section_title = "Select Your Package & Client Portal"
+        action_button_label = "Choose Your Package &rarr;"
+        amount_line = ""
+        subject = f"Select Your Package & Portal Login Details — {program_name}"
+        first_instruction = "Click the orange button above to view available packages and select the one that fits you best."
+    else:
+        intro_text = (
+            f"Your consultant has registered your application for <strong>{program_name}</strong> "
+            f"and generated your secure Pre-Assessment link along with your Client Portal login details."
+        )
+        action_section_title = "Client Portal & Payment Link" if is_portal_access_only else "Pre-Assessment Payment"
+        action_button_label = "Open Your Client Portal &rarr;" if is_portal_access_only else f"Pay {amount_label} Securely Online &rarr;"
+        amount_line = "" if is_portal_access_only and amount_label in ("—", "", None) else f"""
         <p style="color: #374151; font-size: 14px; margin: 0 0 16px 0;">
             Total Amount Due: {fee_details}
         </p>
     """
+        subject = f"Pre-Assessment Payment Link & Portal Login Details — {program_name}"
+        first_instruction = "Click the orange button above to access your secure payment / portal link."
 
     body_html = f"""
     <p style="color: #374151; font-size: 15px; line-height: 1.6; margin-top: 0;">Dear {client_name},</p>
     <p style="color: #374151; font-size: 14px; line-height: 1.6;">
-        Your consultant has registered your application for <strong>{program_name}</strong> and generated your secure Pre-Assessment link along with your Client Portal login details.
+        {intro_text}
     </p>
 
-    <!-- SECTION 1: PRE-ASSESSMENT PAYMENT LINK -->
+    <!-- SECTION 1: ACTION LINK -->
     <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-left: 4px solid #16a34a; border-radius: 8px; padding: 20px 24px; margin: 20px 0;">
         <h3 style="margin: 0 0 10px 0; font-size: 16px; color: #15803d; font-weight: 700;">{action_section_title}</h3>
         <p style="color: #374151; font-size: 14px; margin: 0 0 8px 0;">
@@ -480,7 +502,7 @@ async def send_payment_link_and_login_details_email(
     <div style="background: #fffbeb; border: 1px solid #fef3c7; border-radius: 6px; padding: 14px 18px; margin: 20px 0;">
         <h4 style="margin: 0 0 6px 0; font-size: 13px; color: #92400e; font-weight: 700;">Instructions for Your Journey:</h4>
         <ol style="margin: 0; padding-left: 18px; color: #78350f; font-size: 13px; line-height: 1.6;">
-            <li>Click the orange button above to access your secure payment / portal link.</li>
+            <li>{first_instruction}</li>
             <li>Log in to your Client Portal using your email and password above to track your customized workflow and upload required documents.</li>
         </ol>
     </div>
@@ -490,8 +512,7 @@ async def send_payment_link_and_login_details_email(
     </p>
     """
 
-    subject = f"Pre-Assessment Payment Link & Portal Login Details — {program_name}"
-    sender_uid = triggered_by_user.get("id") if triggered_by_user else pa.get("created_by")
+    sender_uid = triggered_by_user.get("id") if triggered_by_user else (pa.get("created_by_user_id") or pa.get("created_by"))
     sender_name = triggered_by_user.get("name") if triggered_by_user else (pa.get("partner_name") or "LEAMSS Immigration")
     sender_email = triggered_by_user.get("email") if triggered_by_user else "info@leamss.com"
 
@@ -576,6 +597,7 @@ async def send_payment_link_and_login_details_email(
     logger.info(f"Payment link & login details emailed ({email_status}) to client {client_email} for PA {pa_id}")
     return {
         "ok": email_status == "sent",
+        "user_id": creds_res.get("user_id"),
         "client_email": client_email,
         "email_status": email_status,
         "email_provider": email_provider,
@@ -586,3 +608,32 @@ async def send_payment_link_and_login_details_email(
         "temp_password": raw_password,
         "login_url": login_url,
     }
+
+
+async def issue_client_portal_magic_link(
+    *,
+    user_id: str,
+    pa_id: str,
+    issued_by_id: Optional[str] = None,
+    frontend_base_url: Optional[str] = None,
+    expires_in_days: int = 30,
+) -> Dict[str, Any]:
+    """Create a magic portal login token for a provisioned client and return its URL."""
+    resolved_base = _resolve_frontend_url(frontend_base_url)
+    minutes = 60 * 24 * expires_in_days if expires_in_days > 0 else 60 * 24 * 365 * 5
+    magic_token = secrets.token_urlsafe(22)
+    now = datetime.now(timezone.utc)
+    await db["magic_links"].insert_one({
+        "id": str(uuid.uuid4()),
+        "token": magic_token,
+        "user_id": user_id,
+        "expires_at": now + timedelta(minutes=minutes),
+        "used": False,
+        "is_preview": False,
+        "issued_by": issued_by_id,
+        "issued_for_pa": pa_id,
+        "created_at": now,
+    })
+    portal_url = f"{resolved_base}/magic/{magic_token}"
+    return {"token": magic_token, "portal_url": portal_url, "frontend_base_url": resolved_base}
+

@@ -802,7 +802,9 @@ useEffect(() => {
               <div>
                 <h3 className="font-bold text-slate-800 text-lg">Choose Your Package</h3>
                 <p className="text-sm text-slate-600 mt-1">
-                  Review your pre-assessment report and pick the package that fits you best. Your partner will set up the payment plan once you select.
+                  {currentPa?.direct_package_flow
+                    ? 'Review the available packages below and pick the one that fits you best. Your partner will set up the payment plan once you select.'
+                    : 'Review your pre-assessment report and pick the package that fits you best. Your partner will set up the payment plan once you select.'}
                 </p>
               </div>
             </div>

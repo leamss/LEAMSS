@@ -139,8 +139,13 @@ export default function PaFinalizePaymentForm({
             : Math.round(selectedCoupon.discount_value);
         discountAmount = Math.min(discountAmount, basePrice);
     }
-    const actualPaFee = Number(pa.fee_base_amount ?? pa.fee_amount_paid ?? pa.pre_assessment_fee ?? 5100);
-    const deductPaFee = Boolean(paymentMethodForm.deduct_pre_assessment_fee);
+    const isPaFeeSkipped = Boolean(
+        pa.pa_fees_skipped || pa.fee_payment_status === 'skipped' || pa.direct_package_flow
+    );
+    const actualPaFee = isPaFeeSkipped
+        ? 0
+        : Number(pa.fee_base_amount ?? pa.fee_amount_paid ?? pa.pre_assessment_fee ?? 5100);
+    const deductPaFee = Boolean(paymentMethodForm.deduct_pre_assessment_fee) && actualPaFee > 0;
     const paDeduction = deductPaFee ? actualPaFee : 0;
     const netBasePrice = Math.max(0, basePrice - discountAmount - paDeduction);
     const discountedPrice = Math.max(0, basePrice - discountAmount);
@@ -285,18 +290,20 @@ return (
     </div>
 
     <div className="flex items-center gap-3 flex-wrap">
-        {/* Deduct actual Pre-assessment fee toggle */}
-        <label className="flex items-center gap-2 bg-white border border-fuchsia-200 rounded-lg px-3 py-2 cursor-pointer w-fit" data-testid="deduct-pa-fee-toggle">
-            <input
-                type="checkbox"
-                checked={deductPaFee}
-                onChange={(e) => setPaymentMethodForm({ ...paymentMethodForm, deduct_pre_assessment_fee: e.target.checked })}
-                className="h-4 w-4 text-fuchsia-600 rounded"
-            />
-            <span className="text-xs font-semibold text-slate-700">
-                Deduct Pre-Assessment Fee (₹{actualPaFee.toLocaleString('en-IN', { maximumFractionDigits: 2 })} already paid)
-            </span>
-        </label>
+        {/* Deduct actual Pre-assessment fee toggle (hidden when PA fee was skipped) */}
+        {!isPaFeeSkipped && actualPaFee > 0 && (
+            <label className="flex items-center gap-2 bg-white border border-fuchsia-200 rounded-lg px-3 py-2 cursor-pointer w-fit" data-testid="deduct-pa-fee-toggle">
+                <input
+                    type="checkbox"
+                    checked={deductPaFee}
+                    onChange={(e) => setPaymentMethodForm({ ...paymentMethodForm, deduct_pre_assessment_fee: e.target.checked })}
+                    className="h-4 w-4 text-fuchsia-600 rounded"
+                />
+                <span className="text-xs font-semibold text-slate-700">
+                    Deduct Pre-Assessment Fee (₹{actualPaFee.toLocaleString('en-IN', { maximumFractionDigits: 2 })} already paid)
+                </span>
+            </label>
+        )}
 
         {/* GST 18% toggle - applies to ALL packages, domestic (India) clients only */}
         <label className="flex items-center gap-2 bg-white border border-fuchsia-200 rounded-lg px-3 py-2 cursor-pointer w-fit" data-testid="gst-toggle-label">

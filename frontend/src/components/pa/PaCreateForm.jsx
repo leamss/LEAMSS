@@ -57,12 +57,14 @@ export default function PaCreateForm({ form, setForm, products, onCancel, onSubm
               {form.sale_type !== 'express' && <span className="ml-auto text-[10px] uppercase tracking-wide font-bold text-[#2a777a]">Default</span>}
             </div>
             <p className="text-xs text-slate-600">
-              Customer goes through screening · PA fees{' '}
               {(() => {
                 const selectedProd = (products || []).find(p => p.id === form.product_id);
+                if (selectedProd && !selectedProd.is_pre_assessment) {
+                  return 'Direct Package Flow (No Pre-Assessment Fee) · Client selects package & pays directly';
+                }
                 const feeVal = selectedProd?.pre_assessment_fee_inr != null ? Number(selectedProd.pre_assessment_fee_inr) : 5100;
-                return `₹${feeVal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
-              })()} · Standard 5-step funnel
+                return `Customer goes through screening · PA fees ₹${feeVal.toLocaleString('en-IN', { maximumFractionDigits: 2 })} · Standard 5-step funnel`;
+              })()}
             </p>
           </button>
           <button
@@ -243,6 +245,16 @@ export default function PaCreateForm({ form, setForm, products, onCancel, onSubm
               </option>
             ))}
           </select>
+          {(() => {
+            const selectedProd = (products || []).find(p => p.id === form.product_id);
+            if (!selectedProd || selectedProd.is_pre_assessment || isExpress) return null;
+            const activePkgCount = (selectedProd.packages || []).filter(pk => pk.is_active !== false).length;
+            return (
+              <div className="mt-2 p-2.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800" data-testid="direct-package-flow-notice">
+                <strong>Direct Package Flow:</strong> No Pre-Assessment fee is enabled for this product. On submit, client login details and {activePkgCount > 0 ? `${activePkgCount} active package(s)` : 'package selection access'} will be sent directly to the client email — no Pre-Assessment payment link required.
+              </div>
+            );
+          })()}
         </div>
         <div>
           <label className="text-sm font-medium text-slate-700 block mb-1">Country *</label>

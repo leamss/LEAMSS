@@ -133,6 +133,7 @@ class CreatePreAssessment(BaseModel):
     express_token_amount: Optional[float] = None  # required if express_mode=="token"
     standard_sale_reason: Optional[str] = None
     standard_sale_justification: Optional[str] = None
+    base_url: Optional[str] = None
 
 class AdminReview(BaseModel):
     decision: str  # "approved" or "rejected"
@@ -198,7 +199,7 @@ class FinalizePaymentMethodData(BaseModel):
 # ===================== PARTNER ENDPOINTS =====================
 
 @router.post("/create")
-async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = Depends(get_current_user)):
+async def create_pre_assessment(data: CreatePreAssessment, http_request: Request, current_user: dict = Depends(get_current_user)):
     """Create a new pre-assessment. Supports partners AND internal sales executives.
 
     Phase 4A: Sales executives are treated as 'internal partners' — their user_id
@@ -297,37 +298,62 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
     pa_id = str(uuid.uuid4())
     pa_number = f"PA-{datetime.now().strftime('%Y%m%d')}-{pa_id[:6].upper()}"
 
-    # Phase 20.3 — resolve fee using 3-tier policy resolver BEFORE creating the PA
-    from services.pre_assessment_fee_resolver import resolve_pre_assessment_fee
-    fee_resolution = await resolve_pre_assessment_fee(
-        db,
-        product_id=data.product_id,
-        country_code=(data.country or "").upper()[:2] if data.country else None,
-        visa_category=(data.service_type or "").upper() or None,
+    product = None
+    product_name = ""
+    if data.product_id:
+        product = await products_col.find_one(
+            {"id": data.product_id},
+            {"_id": 0, "name": 1, "is_pre_assessment": 1, "pre_assessment_fee_currency": 1, "packages": 1},
+        )
+        if product:
+            product_name = product.get("name", "")
+
+    is_direct_package_flow = bool(sale_type != "express" and product and not product.get("is_pre_assessment"))
+    active_packages = (
+        [p for p in (product.get("packages") or []) if p.get("is_active", True)]
+        if is_direct_package_flow
+        else []
     )
-    resolved_fee = int(fee_resolution["amount"])
+
+    # Phase 20.3 — resolve fee using 3-tier policy resolver BEFORE creating the PA
+    if is_direct_package_flow:
+        fee_resolution = {
+            "amount": 0,
+            "currency": product.get("pre_assessment_fee_currency") or "INR",
+            "source": "product_no_pa_flow",
+            "policy_id": None,
+        }
+        resolved_fee = 0
+        express_meta["pa_fees_skipped"] = True
+        express_meta["standard_sale_approval_status"] = "not_required"
+    else:
+        from services.pre_assessment_fee_resolver import resolve_pre_assessment_fee
+        fee_resolution = await resolve_pre_assessment_fee(
+            db,
+            product_id=data.product_id,
+            country_code=(data.country or "").upper()[:2] if data.country else None,
+            visa_category=(data.service_type or "").upper() or None,
+        )
+        resolved_fee = int(fee_resolution["amount"])
 
     # Inject resolved fee back into express_meta for backward compat
     if sale_type == "express":
         express_meta["pa_fees_amount"] = resolved_fee
 
-    product_name = ""
-    if data.product_id:
-        product = await products_col.find_one({"id": data.product_id}, {"_id": 0, "name": 1})
-        if product:
-            product_name = product.get("name", "")
-
     # Determine starting stage:
-    #  - Standard → "new"
+    #  - Direct package flow (is_pre_assessment == False) → "awaiting_package_selection" (or "approved" if no active packages)
     #  - Express auto-approved → "approved" (ready for proposal)
     #  - Express needs approval → "express_pending_approval"
+    #  - Standard with PA flow → "new"
     if sale_type == "express":
         if express_meta["express_sale_approval_status"] == "approved":
             starting_stage = "approved"
         else:
             starting_stage = "express_pending_approval"
+    elif is_direct_package_flow:
+        starting_stage = "awaiting_package_selection" if active_packages else "approved"
     else:
-        starting_stage = "new" 
+        starting_stage = "new"
 
     pre_assessment = {
         "id": pa_id,
@@ -352,11 +378,12 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
         "education": data.education,
         "work_experience": data.work_experience,
         "stage": starting_stage,
+        "direct_package_flow": is_direct_package_flow,
         "pre_assessment_fee": resolved_fee,
         "pre_assessment_fee_source": fee_resolution.get("source"),
         "pre_assessment_fee_policy_id": fee_resolution.get("policy_id"),
         "pre_assessment_fee_currency": fee_resolution.get("currency", "INR"),
-        "fee_payment_status": "skipped" if sale_type == "express" else "unpaid",
+        "fee_payment_status": "skipped" if (sale_type == "express" or is_direct_package_flow) else "unpaid",
         "fee_session_id": None,
         "admin_decision": None,
         "admin_reason": "",
@@ -372,13 +399,102 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
         "updated_at": datetime.now(timezone.utc),
         **express_meta,
     }
+    if is_direct_package_flow:
+        pre_assessment["available_packages_snapshot"] = active_packages
+        pre_assessment["selected_package_id"] = None
+
     await pre_assessments_col.insert_one(pre_assessment)
     pre_assessment.pop("_id", None)
 
-    action_label = "create_express_pre_assessment" if sale_type == "express" else "create_pre_assessment"
+    direct_email_sent = False
+    direct_email_sent_to = None
+    direct_email_error = None
+    direct_portal_url = None
+    if is_direct_package_flow and (data.client_email or "").strip():
+        try:
+            from services.client_credentials_service import (
+                provision_and_email_client_credentials,
+                issue_client_portal_magic_link,
+                send_payment_link_and_login_details_email,
+            )
+            frontend_base = None
+            for candidate in (
+                data.base_url,
+                http_request.headers.get("origin"),
+                http_request.headers.get("referer"),
+            ):
+                val = (candidate or "").strip()
+                if val.startswith(("http://", "https://")):
+                    from urllib.parse import urlparse
+                    parsed = urlparse(val)
+                    if parsed.scheme and parsed.netloc and "api.leamss.com" not in parsed.netloc:
+                        frontend_base = f"{parsed.scheme}://{parsed.netloc}"
+                        break
+
+            creds = await provision_and_email_client_credentials(
+                client_name=data.client_name,
+                client_email=data.client_email,
+                client_phone=data.client_mobile,
+                pa_id=pa_id,
+                service_type=data.service_type,
+                country=data.country,
+                triggered_by_user=current_user,
+                send_welcome_email=False,
+                frontend_base_url=frontend_base,
+            )
+            client_uid = creds.get("user_id")
+            if client_uid:
+                await pre_assessments_col.update_one(
+                    {"id": pa_id},
+                    {"$set": {"client_user_id": client_uid, "updated_at": datetime.now(timezone.utc)}},
+                )
+                magic_res = await issue_client_portal_magic_link(
+                    user_id=client_uid,
+                    pa_id=pa_id,
+                    issued_by_id=current_user["id"],
+                    frontend_base_url=frontend_base,
+                    expires_in_days=30,
+                )
+                direct_portal_url = magic_res["portal_url"]
+                email_res = await send_payment_link_and_login_details_email(
+                    pa_id=pa_id,
+                    payment_url=direct_portal_url,
+                    amount_label="—",
+                    amount=0,
+                    gst_included=False,
+                    triggered_by_user=current_user,
+                    frontend_base_url=frontend_base,
+                    is_portal_access_only=True,
+                )
+                direct_email_sent = bool(email_res.get("ok"))
+                direct_email_sent_to = email_res.get("client_email") or data.client_email.strip().lower()
+                direct_email_error = email_res.get("email_error")
+
+                if active_packages:
+                    await notifications_col.insert_one({
+                        "id": str(uuid.uuid4()),
+                        "user_id": client_uid,
+                        "title": "Choose your package",
+                        "message": f"Select from {len(active_packages)} available package option(s) for {product_name or data.service_type}.",
+                        "type": "package_selection_pending",
+                        "read": False,
+                        "created_at": datetime.now(timezone.utc),
+                    })
+        except Exception as exc:
+            logger.error(f"Failed provisioning/emailing direct package PA {pa_id}: {exc}")
+            direct_email_sent_to = (data.client_email or "").strip().lower()
+            direct_email_error = str(exc)
+
+    action_label = (
+        "create_express_pre_assessment" if sale_type == "express"
+        else "create_direct_package_application" if is_direct_package_flow
+        else "create_pre_assessment"
+    )
     detail_label = (
         f"Express PA created for {data.client_name} - {data.country} {data.service_type} (reason: {data.express_sale_reason})"
         if sale_type == "express"
+        else f"Direct package flow created for {data.client_name} - {data.country} {data.service_type} ({len(active_packages)} active package(s))"
+        if is_direct_package_flow
         else f"Pre-assessment created for {data.client_name} - {data.country} {data.service_type}"
     )
     await log_activity(current_user["id"], current_user.get("name", ""), action_label,
@@ -386,23 +502,27 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
 
     # Notify admins
     title = (
-    "🚀 New Express Sale — Approval Needed" if sale_type == "express" and starting_stage == "express_pending_approval"
-    else "📋 New Standard Sale — Approval Needed" if sale_type == "standard"
-    else "New Pre-Assessment Created"
-)
+        "🚀 New Express Sale — Approval Needed" if sale_type == "express" and starting_stage == "express_pending_approval"
+        else "📦 New Direct Package Application" if is_direct_package_flow
+        else "📋 New Standard Sale — Approval Needed" if sale_type == "standard"
+        else "New Pre-Assessment Created"
+    )
 
     link = (
-    "/admin/sales/express-approvals" if sale_type == "express" and starting_stage == "express_pending_approval"
-    else "/admin/sales/standard-approvals" if sale_type == "standard"
-    else "/admin/pre-assessments"
-)
+        "/admin/sales/express-approvals" if sale_type == "express" and starting_stage == "express_pending_approval"
+        else "/admin/pre-assessments" if is_direct_package_flow
+        else "/admin/sales/standard-approvals" if sale_type == "standard"
+        else "/admin/pre-assessments"
+    )
     msg = (
-    f"{current_user.get('name', '')} created Express Sale for {data.client_name} — please review"
-    if sale_type == "express" and starting_stage == "express_pending_approval"
-    else f"{current_user.get('name', '')} created Standard Sale for {data.client_name} — please review"
-    if sale_type == "standard"
-    else f"{current_user.get('name', '')} created pre-assessment for {data.client_name}"
-)
+        f"{current_user.get('name', '')} created Express Sale for {data.client_name} — please review"
+        if sale_type == "express" and starting_stage == "express_pending_approval"
+        else f"{current_user.get('name', '')} created Direct Package application for {data.client_name} (no PA fee)"
+        if is_direct_package_flow
+        else f"{current_user.get('name', '')} created Standard Sale for {data.client_name} — please review"
+        if sale_type == "standard"
+        else f"{current_user.get('name', '')} created pre-assessment for {data.client_name}"
+    )
     admins = await users_col.find({"role": "admin", "status": "active"}, {"_id": 0, "id": 1}).to_list(50)
     for admin in admins:
         await notifications_col.insert_one({
@@ -420,14 +540,27 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
         "pa_number": pa_number,
         "sale_type": sale_type,
         "stage": starting_stage,
+        "direct_package_flow": is_direct_package_flow,
         "express_sale_approval_status": pre_assessment.get("express_sale_approval_status"),
+        "email_sent": direct_email_sent,
+        "email_sent_to": direct_email_sent_to,
+        "email_error": direct_email_error,
+        "portal_url": direct_portal_url,
         "message": (
             "Express Sale submitted — awaiting admin approval"
             if starting_stage == "express_pending_approval"
             else (
                 "Express Sale auto-approved — proceed to proposal generation"
                 if sale_type == "express"
-                else "Pre-assessment created successfully"
+                else (
+                    f"Direct package flow started — login details & package link emailed to {direct_email_sent_to}"
+                    if is_direct_package_flow and direct_email_sent
+                    else (
+                        "Direct package flow started — client can select package directly in portal"
+                        if is_direct_package_flow
+                        else "Pre-assessment created successfully"
+                    )
+                )
             )
         ),
     }
@@ -504,6 +637,9 @@ async def send_payment_link(pa_id: str, http_request: Request, current_user: dic
     is_admin = current_user.get("role") in ("admin", "admin_owner", "superadmin") or current_user.get("rbac_role") in ("admin", "admin_owner", "superadmin")
     if not is_owner and not is_admin:
         raise HTTPException(status_code=403, detail="Not authorized")
+
+    if pa.get("direct_package_flow"):
+        raise HTTPException(status_code=400, detail="This product skips pre-assessment fee — client goes directly to package selection & payment.")
 
     if pa["stage"] not in ["new", "payment_pending"]:
         raise HTTPException(status_code=400, detail=f"Cannot send payment link at stage: {pa['stage']}")
@@ -1846,13 +1982,17 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
                 raise HTTPException(status_code=400, detail=f"Invalid or inactive promo code: {code_to_check}")
 
     deduct_pa = bool(data.deduct_pre_assessment_fee or data.deduct_pa_fee)
-    actual_pa_fee = float(
-        pa["fee_base_amount"] if pa.get("fee_base_amount") is not None else (
-            pa["fee_amount_paid"] if pa.get("fee_amount_paid") is not None else (
-                pa["pre_assessment_fee"] if pa.get("pre_assessment_fee") is not None else 5100.0
+    if pa.get("pa_fees_skipped") or pa.get("fee_payment_status") == "skipped" or pa.get("direct_package_flow"):
+        actual_pa_fee = 0.0
+        deduct_pa = False
+    else:
+        actual_pa_fee = float(
+            pa["fee_base_amount"] if pa.get("fee_base_amount") is not None else (
+                pa["fee_amount_paid"] if pa.get("fee_amount_paid") is not None else (
+                    pa["pre_assessment_fee"] if pa.get("pre_assessment_fee") is not None else 5100.0
+                )
             )
         )
-    )
     pa_deduction = actual_pa_fee if deduct_pa else 0.0
 
     include_gst = bool(data.include_gst)

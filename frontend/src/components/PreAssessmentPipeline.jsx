@@ -186,7 +186,9 @@ const PreAssessmentPipeline = ({ initialFilter = null, initialPaId = null }) => 
     }
     try {
       const res = await axios.post(`${API}/pre-assessment/create`, {
-        ...form, client_age: parseInt(form.client_age) || 0
+        ...form,
+        client_age: parseInt(form.client_age) || 0,
+        base_url: window.location.origin,
       }, getAuthHeader());
       toast.success(res.data.message || 'Pre-assessment created!');
       setShowCreate(false);
@@ -261,8 +263,15 @@ const confirmSendPayment = async () => {
       toast.error('Client email ID is missing. Please add client email first.');
       return;
     }
+    const isDirectOrPackageStage = Boolean(
+      pa.direct_package_flow || ['approved', 'awaiting_package_selection', 'package_selected'].includes(pa.stage)
+    );
     setEmailSendingId(pa.id);
-    const toastId = toast.loading(`Sending payment link & portal login details to ${pa.client_email}...`);
+    const toastId = toast.loading(
+      isDirectOrPackageStage
+        ? `Sending package selection link & portal login details to ${pa.client_email}...`
+        : `Sending payment link & portal login details to ${pa.client_email}...`
+    );
     try {
       const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
         pa_id: pa.id,
@@ -271,7 +280,12 @@ const confirmSendPayment = async () => {
         base_url: window.location.origin,
       }, getAuthHeader());
       if (res.data?.email_sent) {
-        toast.success(`Payment link & client login details emailed to ${res.data.email_sent_to || pa.client_email}`, { id: toastId });
+        toast.success(
+          isDirectOrPackageStage
+            ? `Package link & client login details emailed to ${res.data.email_sent_to || pa.client_email}`
+            : `Payment link & client login details emailed to ${res.data.email_sent_to || pa.client_email}`,
+          { id: toastId }
+        );
       } else {
         toast.warning(res.data?.email_error || `Could not deliver email to ${pa.client_email}. Check email configuration.`, { id: toastId });
       }
@@ -292,7 +306,11 @@ const confirmSendPayment = async () => {
       }, getAuthHeader());
       const publicUrl = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
       await navigator.clipboard.writeText(publicUrl);
-      toast.success('Public payment link copied — share via WhatsApp/Email');
+      toast.success(
+        res.data?.link_type === 'magic_portal'
+          ? 'Client portal link copied — share via WhatsApp/Email'
+          : 'Public payment link copied — share via WhatsApp/Email'
+      );
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed');
     }
@@ -302,8 +320,10 @@ const confirmSendPayment = async () => {
     try {
       const pa = assessments.find(a => a.id === paId);
       if (!pa) return;
-      // If client hasn't paid yet → open public payment page
-      if (['new', 'payment_pending'].includes(pa.stage) || pa.fee_payment_status !== 'paid') {
+      const isExpressTokenUnpaid = pa.sale_type === 'express' && (pa.express_mode || 'direct') === 'token' && !pa.express_token_paid;
+      const isDirectOrSkipped = Boolean(pa.direct_package_flow || (pa.fee_payment_status === 'skipped' && pa.sale_type !== 'express'));
+      // If client hasn't paid Step-1 PA fee (or Express token) yet → open public payment page
+      if (isExpressTokenUnpaid || (!isDirectOrSkipped && (['new', 'payment_pending'].includes(pa.stage) || pa.fee_payment_status !== 'paid'))) {
         const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
           pa_id: paId,
           send_email: false,
@@ -446,12 +466,13 @@ const handleSendProposal = async (paId) => {
   };
 
 const openFinalizePaymentForm = (pa) => {
+    const feeSkipped = Boolean(pa.pa_fees_skipped || pa.fee_payment_status === 'skipped' || pa.direct_package_flow);
     setFinalizingPaymentId(pa.id);
     setPaymentMethodForm({
       payment_method_type: pa.proposal_payment_method_type || 'full_payment',
       installment_schedule: pa.proposal_installment_schedule || null,
       include_gst: pa.proposal_gst_included ?? false,
-      deduct_pre_assessment_fee: pa.proposal_deduct_pa_fee ?? pa.deduct_pre_assessment_fee ?? false,
+      deduct_pre_assessment_fee: feeSkipped ? false : (pa.proposal_deduct_pa_fee ?? pa.deduct_pre_assessment_fee ?? false),
       coupon_code: pa.assigned_promo_code || pa.proposal_coupon_code || pa.proposal_promo_code || null,
       promo_code: pa.assigned_promo_code || pa.proposal_coupon_code || pa.proposal_promo_code || null,
       promo_enabled: pa.promo_enabled !== false,
@@ -992,7 +1013,7 @@ const getNextAction = (pa) => {
                       <div><span className="text-slate-500">Age:</span> <span className="font-medium">{pa.client_age || 'N/A'}</span></div>
                       <div><span className="text-slate-500">Education:</span> <span className="font-medium">{pa.education || 'N/A'}</span></div>
                       <div><span className="text-slate-500">Experience:</span> <span className="font-medium">{pa.work_experience || 'N/A'}</span></div>
-                      <div><span className="text-slate-500">Payment:</span> <Badge className={pa.fee_payment_status === 'paid' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}>{pa.fee_payment_status === 'paid' ? `₹${Number(pa.fee_amount_paid ?? pa.fee_base_amount ?? pa.pre_assessment_fee ?? 5100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Paid` : 'Unpaid'}</Badge></div>
+                      <div><span className="text-slate-500">Payment:</span> <Badge className={pa.fee_payment_status === 'paid' ? 'bg-emerald-100 text-emerald-700' : (pa.fee_payment_status === 'skipped' || pa.direct_package_flow) ? 'bg-teal-100 text-teal-700' : 'bg-amber-100 text-amber-700'}>{pa.fee_payment_status === 'paid' ? `₹${Number(pa.fee_amount_paid ?? pa.fee_base_amount ?? pa.pre_assessment_fee ?? 5100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Paid` : (pa.fee_payment_status === 'skipped' || pa.direct_package_flow) ? 'No PA Fee (Direct Package)' : 'Unpaid'}</Badge></div>
                       <div><span className="text-slate-500">Docs:</span> <span className="font-medium">{pa.documents_count || 0} uploaded</span></div>
                       {pa.admin_decision && (
                         <div><span className="text-slate-500">Decision:</span> <Badge className={pa.admin_decision === 'approved' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}>{pa.admin_decision}</Badge></div>
