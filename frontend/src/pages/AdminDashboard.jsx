@@ -60,24 +60,60 @@ import { isAssignableCaseManager } from '@/utils/complianceAccess';
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
 
+const INFO_SHEET_HIDDEN_KEYS = new Set([
+  'id', 'case_id', 'case_number', 'client_id', 'created_at', 'updated_at', '_id',
+  'required_fields', 'status', 'is_submitted', 'auto_filled_at', 'auto_filled_by',
+  'auto_filled_from', 'auto_filled_data', 'change_history', 'updated_by', 'updated_by_role'
+]);
+
+const toSafeText = (value, fallback = 'N/A') => {
+  if (value === null || value === undefined || value === '') return fallback;
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => toSafeText(item, ''))
+      .filter(Boolean);
+    return items.length > 0 ? items.join(' | ') : fallback;
+  }
+  if (typeof value === 'object') {
+    const pairs = Object.entries(value)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${toSafeText(v, '')}`)
+      .filter((entry) => !entry.endsWith(': '));
+    return pairs.length > 0 ? pairs.join(', ') : fallback;
+  }
+  return String(value);
+};
+
 const ClientInfoSheetSection = ({ caseId }) => {
   const [infoSheet, setInfoSheet] = useState(null);
   const [loading, setLoading] = useState(true);
   const token = localStorage.getItem('token');
 
   useEffect(() => {
-    if (!caseId) return;
+    if (!caseId) {
+      setInfoSheet(null);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
     const fetchInfoSheet = async () => {
       setLoading(true);
+      setInfoSheet(null);
       try {
         const res = await axios.get(`${API}/cases/${caseId}/information-sheet`, {
           headers: { Authorization: `Bearer ${token}` }
         });
-        if (res.data?.exists) setInfoSheet(res.data.data);
+        const data = res.data?.data;
+        if (!cancelled && res.data?.exists && data && typeof data === 'object' && !Array.isArray(data)) {
+          setInfoSheet(data);
+        }
       } catch (e) { /* no info sheet */ }
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     };
     fetchInfoSheet();
+    return () => { cancelled = true; };
   }, [caseId, token]);
 
   if (loading) return <Card className="p-6"><p className="text-slate-500 text-sm">Loading info sheet...</p></Card>;
@@ -90,14 +126,14 @@ const ClientInfoSheetSection = ({ caseId }) => {
       </h3>
       {infoSheet ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {Object.entries(infoSheet).filter(([key]) =>
-            !['id', 'case_id', 'client_id', 'created_at', 'updated_at', '_id'].includes(key)
-          ).map(([key, value]) => (
-            <div key={key} className="p-3 bg-slate-50 rounded-lg border border-slate-100">
-              <p className="text-xs text-slate-500 capitalize font-medium">{key.replace(/_/g, ' ')}</p>
-              <p className="text-sm font-medium text-slate-800 mt-1">{value || 'N/A'}</p>
-            </div>
-          ))}
+          {Object.entries(infoSheet)
+            .filter(([key]) => !INFO_SHEET_HIDDEN_KEYS.has(key))
+            .map(([key, value]) => (
+              <div key={key} className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                <p className="text-xs text-slate-500 capitalize font-medium">{key.replace(/_/g, ' ')}</p>
+                <p className="text-sm font-medium text-slate-800 mt-1 break-words">{toSafeText(value, 'N/A')}</p>
+              </div>
+            ))}
         </div>
       ) : (
         <div className="text-center py-6 bg-slate-50 rounded-lg">
@@ -1202,7 +1238,7 @@ const AdminDashboard = () => {
       resolved: <Badge className="bg-green-100 text-green-700 border-green-300">Resolved</Badge>,
       closed: <Badge className="bg-slate-100 text-slate-600 border-slate-300">Closed</Badge>
     };
-    return badges[status] || <Badge>{status}</Badge>;
+    return badges[status] || <Badge>{toSafeText(status, 'Unknown')}</Badge>;
   };
 
   const getPriorityBadge = (priority) => {
@@ -2434,10 +2470,10 @@ const AdminDashboard = () => {
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800">Case Information</h3>
                 <div className="grid grid-cols-2 gap-4">
-                  <div><p className="text-sm text-slate-500">Client</p><p className="font-medium text-slate-800">{selectedCase.client_name}</p></div>
-                  <div><p className="text-sm text-slate-500">Email</p><p className="font-medium text-slate-800">{selectedCase.client_email}</p></div>
-                  <div><p className="text-sm text-slate-500">Product</p><p className="font-medium text-slate-800">{selectedCase.product_name}</p></div>
-                  <div><p className="text-sm text-slate-500">Case Manager</p><p className="font-medium text-slate-800">{selectedCase.case_manager_name}</p></div>
+                  <div><p className="text-sm text-slate-500">Client</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.client_name, 'N/A')}</p></div>
+                  <div><p className="text-sm text-slate-500">Email</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.client_email, 'N/A')}</p></div>
+                  <div><p className="text-sm text-slate-500">Product</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.product_name, 'N/A')}</p></div>
+                  <div><p className="text-sm text-slate-500">Case Manager</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.case_manager_name, 'Unassigned')}</p></div>
                 </div>
               </Card>
 
@@ -2446,7 +2482,7 @@ const AdminDashboard = () => {
                 caseData={selectedCase}
                 onUpdate={() => {
                   loadData();
-                  if (selectedCase?.id) {
+                  if (selectedCase?.id || selectedCase?.case_id) {
                     viewCaseDetails(selectedCase);
                   }
                 }}
@@ -2455,14 +2491,14 @@ const AdminDashboard = () => {
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800">Workflow Progress</h3>
                 <div className="space-y-3">
-                  {selectedCase.steps && selectedCase.steps.map((step, idx) => (
-                    <div key={idx} className={`p-4 rounded-lg border-2 ${step.status === 'completed' ? 'bg-green-50 border-green-200' : step.status === 'in_progress' ? 'bg-blue-50 border-blue-300' : 'bg-slate-50 border-slate-200'}`}>
+                  {Array.isArray(selectedCase.steps) && selectedCase.steps.map((step, idx) => (
+                    <div key={step?.step_order ?? idx} className={`p-4 rounded-lg border-2 ${step?.status === 'completed' ? 'bg-green-50 border-green-200' : step?.status === 'in_progress' ? 'bg-blue-50 border-blue-300' : 'bg-slate-50 border-slate-200'}`}>
                       <div className="flex justify-between items-start">
                         <div className="flex-1">
-                          <p className="font-semibold text-slate-800">{step.step_order}. {step.step_name}</p>
-                          {step.notes && <p className="text-sm text-slate-600 mt-1">{step.notes}</p>}
+                          <p className="font-semibold text-slate-800">{toSafeText(step?.step_order, idx + 1)}. {toSafeText(step?.step_name, 'Step')}</p>
+                          {step?.notes && <p className="text-sm text-slate-600 mt-1">{toSafeText(step.notes, '')}</p>}
                         </div>
-                        {getStatusBadge(step.status)}
+                        {getStatusBadge(step?.status)}
                       </div>
                     </div>
                   ))}
@@ -2471,20 +2507,24 @@ const AdminDashboard = () => {
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800">Documents</h3>
                 <div className="space-y-3">
-                  {caseDocuments.length === 0 ? (
+                  {!Array.isArray(caseDocuments) || caseDocuments.length === 0 ? (
                     <p className="text-center text-slate-500 py-4">No documents uploaded</p>
                   ) : (
-                    caseDocuments.map((doc) => (
-                      <div key={doc.id} className="flex justify-between items-center p-3 border rounded-lg">
-                        <div><p className="font-medium text-slate-800">{doc.filename}</p><p className="text-sm text-slate-600">Step: {doc.step_name}</p><p className="text-sm text-slate-500">Status: {doc.status}</p></div>
-                        <Button onClick={() => downloadDocument(doc.id, doc.filename)} size="sm" variant="outline"><Download className="h-4 w-4" /></Button>
+                    caseDocuments.map((doc, idx) => (
+                      <div key={doc?.id || idx} className="flex justify-between items-center p-3 border rounded-lg">
+                        <div>
+                          <p className="font-medium text-slate-800">{toSafeText(doc?.filename, 'Document')}</p>
+                          <p className="text-sm text-slate-600">Step: {toSafeText(doc?.step_name, 'N/A')}</p>
+                          <p className="text-sm text-slate-500">Status: {toSafeText(doc?.status, 'pending')}</p>
+                        </div>
+                        <Button onClick={() => downloadDocument(doc.id, toSafeText(doc?.filename, 'document'))} size="sm" variant="outline"><Download className="h-4 w-4" /></Button>
                       </div>
                     ))
                   )}
                 </div>
               </Card>
               {/* Client Information Sheet */}
-              <ClientInfoSheetSection caseId={selectedCase?.id} />
+              <ClientInfoSheetSection caseId={selectedCase?.id || selectedCase?.case_id} />
             </div>
           )}
 
