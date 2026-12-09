@@ -115,7 +115,6 @@ export default function CaseNotesAndTags({
   useEffect(() => {
     if (caseId) {
       setLoading(true);
-      setEditingId(null);
       fetchNotes();
       fetchTags();
     }
