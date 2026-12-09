@@ -454,8 +454,9 @@ async def list_product_masters(
     cursor = product_master_col.find(query, {"_id": 0}).sort("updated_at", -1)
     items = await cursor.to_list(length=300)
 
-    # Format dates
+    # Format dates and checklist counts
     for item in items:
+        item["checklist_count"] = len(item.get("document_checklist_template") or [])
         for k in ("created_at", "updated_at", "last_verified_at", "next_review_at", "archived_at"):
             if isinstance(item.get(k), datetime):
                 item[k] = item[k].isoformat()
@@ -628,21 +629,40 @@ async def get_single_product_master(
             s["created_at"] = s["created_at"].isoformat()
     item["workflow_steps"] = steps
 
-    # If document_checklist_template is empty or has fewer items, synthesize from workflow_steps
+    # If document_checklist_template is empty, synthesize from workflow_steps
     if not item.get("document_checklist_template") and steps:
         synthesized_docs = []
         for s in steps:
             s_name = s.get("step_name") or s.get("name") or "Stage"
             for doc in s.get("required_documents") or []:
-                d_name = doc.get("name") if isinstance(doc, dict) else str(doc)
-                d_desc = doc.get("description") if isinstance(doc, dict) else ""
-                d_mand = doc.get("mandatory", True) if isinstance(doc, dict) else True
-                d_lock = doc.get("is_locked_until_paid", False) if isinstance(doc, dict) else False
+                if isinstance(doc, dict):
+                    d_name = (doc.get("document_name") or doc.get("doc_name") or doc.get("name") or "").strip()
+                    d_desc = doc.get("description") or ""
+                    d_mand = doc.get("is_mandatory", doc.get("mandatory", doc.get("required", True)))
+                    d_lock = doc.get("is_locked_until_paid", False)
+                    d_cat = doc.get("category") or "Statutory Dossier"
+                    d_scope = doc.get("required_for") or doc.get("applicant_scope") or "all_applicants"
+                    d_form = doc.get("form_code") or ""
+                    d_std = doc.get("standard") or ""
+                else:
+                    d_name = str(doc).strip()
+                    d_desc = ""
+                    d_mand = True
+                    d_lock = False
+                    d_cat = "Statutory Dossier"
+                    d_scope = "all_applicants"
+                    d_form = ""
+                    d_std = ""
+                if not d_name:
+                    continue
                 synthesized_docs.append({
                     "id": str(uuid.uuid4()),
                     "document_name": d_name,
-                    "category": "Statutory Dossier",
-                    "applicant_scope": "primary_applicant",
+                    "form_code": d_form,
+                    "standard": d_std,
+                    "category": d_cat,
+                    "required_for": d_scope,
+                    "applicant_scope": d_scope,
                     "is_mandatory": bool(d_mand),
                     "is_locked_until_paid": bool(d_lock),
                     "stage_name": s_name,

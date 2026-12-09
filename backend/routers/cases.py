@@ -809,8 +809,11 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
                     upsert=True
                 )
 
-    current_order = case.get("current_step_order") or 1
-    
+    try:
+        current_order = int(case.get("current_step_order") or 1)
+    except (TypeError, ValueError):
+        current_order = 1
+
     # Check linked PA payment parts for installment gates
     pa = None
     if case.get("pre_assessment_id"):
@@ -818,41 +821,58 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
     pa_unpaid_part = None
     target_unlock_step = 4
     if pa:
-        target_unlock_step = int(pa.get("second_installment_step_order") or 4)
+        try:
+            target_unlock_step = int(pa.get("second_installment_step_order") or 4)
+        except (TypeError, ValueError):
+            target_unlock_step = 4
         if pa.get("proposal_payment_parts"):
-            unpaid_parts = [p for p in pa["proposal_payment_parts"] if p.get("status") != "paid"]
+            unpaid_parts = [p for p in pa["proposal_payment_parts"] if isinstance(p, dict) and p.get("status") != "paid"]
             if unpaid_parts:
                 pa_unpaid_part = unpaid_parts[0]
             if not pa.get("second_installment_step_order"):
-                target_unlock_step = int(next((p.get("trigger_step_order") for p in pa["proposal_payment_parts"] if p.get("trigger_step_order")), 4))
+                raw_trig = next((p.get("trigger_step_order") for p in pa["proposal_payment_parts"] if isinstance(p, dict) and p.get("trigger_step_order")), 4)
+                try:
+                    target_unlock_step = int(raw_trig or 4)
+                except (TypeError, ValueError):
+                    target_unlock_step = 4
+
+    def _safe_int(val, default=1):
+        try:
+            return int(val) if val is not None and val != "" else default
+        except (TypeError, ValueError):
+            return default
 
     for s in steps:
-        s_order = s.get("step_order", 1)
+        s_order = _safe_int(s.get("step_order"), 1)
         if s_order <= 1:
             s["is_locked"] = False
             s["locked_reason"] = None
         else:
-            prev_steps = [ps for ps in steps if ps.get("step_order", 0) < s_order]
+            prev_steps = [ps for ps in steps if _safe_int(ps.get("step_order"), 0) < s_order]
             prev_uncompleted = next((ps for ps in prev_steps if ps.get("status") != "completed"), None)
             is_active = s.get("status") in ("in_progress", "completed") or s_order <= current_order
-            
+
             # Check if step is gated by unpaid 2nd installment
             if s_order >= target_unlock_step and pa_unpaid_part:
+                try:
+                    pending_amt = float(pa_unpaid_part.get("amount") or 0)
+                except (TypeError, ValueError):
+                    pending_amt = 0.0
                 s["is_locked"] = True
                 s["payment_required"] = True
-                s["payment_amount"] = pa_unpaid_part.get("amount", 0)
+                s["payment_amount"] = pending_amt
                 s["sale_id"] = pa.get("sale_id")
-                s["locked_reason"] = f"Step {s_order} ({s.get('step_name')}) is locked pending {pa_unpaid_part.get('label', '2nd Installment')} (₹{pa_unpaid_part.get('amount', 0):,.0f}). Please complete payment to unlock this step."
+                s["locked_reason"] = f"Step {s_order} ({s.get('step_name')}) is locked pending {pa_unpaid_part.get('label', '2nd Installment')} (₹{pending_amt:,.0f}). Please complete payment to unlock this step."
             elif prev_uncompleted is not None and not is_active:
                 s["is_locked"] = True
-                prev_order = prev_uncompleted.get("step_order", s_order - 1)
+                prev_order = _safe_int(prev_uncompleted.get("step_order"), s_order - 1)
                 prev_name = prev_uncompleted.get("step_name", "")
                 s["locked_reason"] = f"Step {s_order} is locked. It will automatically unlock once Case Manager completes Step {prev_order} ({prev_name})."
             else:
                 s["is_locked"] = False
                 s["locked_reason"] = None
     case["steps"] = steps
-    
+
     additional_docs = await additional_doc_requests_col.find({"case_id": case["id"]}, {"_id": 0}).to_list(100)
     for doc in additional_docs:
         for f in ["created_at", "due_date", "expiry_date"]:
@@ -862,8 +882,8 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
     case_notes_list = await case_notes_col.find({"case_id": case["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
     case["latest_remark"] = serialize_case_note(case_notes_list[0]) if case_notes_list else None
     case["remarks_count"] = len(case_notes_list)
-    
-    for f in ["created_at", "updated_at"]:
+
+    for f in ["created_at", "updated_at", "client_occupation_accepted_at", "client_occupation_rejected_at"]:
         if isinstance(case.get(f), datetime):
             case[f] = case[f].isoformat()
 
@@ -872,7 +892,8 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
     role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
     secondaries = [str(x) for x in (case.get("secondary_case_managers") or [])]
     is_permanent = (
-        role in ("admin", "admin_owner", "super_admin", "director", "case_manager_lead", "operations_head", "case_head")
+        is_admin_case_viewer(current_user)
+        or role in ("admin", "admin_owner", "super_admin", "superadmin", "director", "case_manager_lead", "operations_head", "case_head")
         or str(case.get("case_manager_id") or "") == uid
         or uid in secondaries
         or str(case.get("client_id") or "") == uid
@@ -906,7 +927,22 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
             case["temporary_grant_expires_at"] = latest_exp.isoformat() if isinstance(latest_exp, datetime) else latest_exp
             case["temporary_grant_granted_by"] = granted_by
 
-    return case
+    def _sanitize_json_safe(val):
+        if isinstance(val, dict):
+            return {k: _sanitize_json_safe(v) for k, v in val.items() if k != "_id"}
+        if isinstance(val, list):
+            return [_sanitize_json_safe(v) for v in val]
+        if isinstance(val, (datetime, date)):
+            return val.isoformat()
+        try:
+            from bson import ObjectId
+            if isinstance(val, ObjectId):
+                return str(val)
+        except Exception:
+            pass
+        return val
+
+    return _sanitize_json_safe(case)
 
 
 @router.post("/update-step")

@@ -27,8 +27,14 @@ import LEAMSSPricingTab from '@/components/admin/product-master/LEAMSSPricingTab
 import SalesPlaybookTab from '@/components/admin/product-master/SalesPlaybookTab';
 import SalesPerspectiveView from '@/components/admin/product-master/SalesPerspectiveView';
 import CaseManagerPerspectiveView from '@/components/admin/product-master/CaseManagerPerspectiveView';
+import { hasCaseManagerPortalAccess } from '@/utils/complianceAccess';
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const BACKEND_URL =
+  process.env.REACT_APP_BACKEND_URL ||
+  (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com')
+    ? 'https://api.leamss.com'
+    : 'http://localhost:8001');
+const API = `${BACKEND_URL}/api`;
 
 const ISO_CODES = {
   argentina: 'AR', australia: 'AU', austria: 'AT', bahrain: 'BH', belgium: 'BE', brazil: 'BR',
@@ -82,9 +88,9 @@ export default function ProductMasterManager() {
     }
   }, []);
 
-  const isAdmin = currentUser.role === 'admin' || currentUser.role === 'super_admin' || currentUser.role === 'admin_owner' || (currentUser.permissions || []).includes('product_cost.manage.any') || (currentUser.permissions || []).includes('system.user_manage.any');
-  const isSales = currentUser.role === 'salesperson' || currentUser.role === 'sales' || (currentUser.permissions || []).includes('lead.view.own');
-  const isCaseManager = currentUser.role === 'case_manager' || (currentUser.permissions || []).includes('case.view.own');
+  const isAdmin = currentUser.role === 'admin' || currentUser.role === 'super_admin' || currentUser.role === 'admin_owner' || currentUser.rbac_role === 'admin_owner' || (currentUser.permissions || []).includes('product_cost.manage.any') || (currentUser.permissions || []).includes('system.user_manage.any');
+  const isCaseManager = !isAdmin && (currentUser.role === 'case_manager' || hasCaseManagerPortalAccess(currentUser) || (currentUser.permissions || []).includes('case.view.own'));
+  const isSales = !isAdmin && !isCaseManager && (currentUser.role === 'salesperson' || currentUser.role === 'sales' || (currentUser.permissions || []).includes('lead.view.own'));
 
   // Role perspective: 'admin' | 'sales' | 'cm'
   const [viewMode, setViewMode] = useState(() => {
@@ -97,10 +103,10 @@ export default function ProductMasterManager() {
   const effectiveViewMode = isAdmin ? viewMode : (isCaseManager ? 'cm' : 'sales');
 
   useEffect(() => {
-    if (!isAdmin && isSales) {
+    if (!isAdmin && isSales && !isCaseManager) {
       navigate('/sales/pitch-guide', { replace: true });
     }
-  }, [isAdmin, isSales, navigate]);
+  }, [isAdmin, isSales, isCaseManager, navigate]);
 
   const [items, setItems] = useState([]);
   const [taxonomyCountries, setTaxonomyCountries] = useState([]);
@@ -323,7 +329,7 @@ export default function ProductMasterManager() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => navigate(isAdmin ? '/admin' : '/sales/crm')}
+            onClick={() => navigate(isAdmin ? '/admin' : isCaseManager ? '/case-manager' : '/sales/crm')}
             className="p-2 rounded-lg hover:bg-slate-200 transition"
             data-testid="back-btn"
           >
@@ -333,15 +339,25 @@ export default function ProductMasterManager() {
             <div className="flex items-center gap-2">
               <h1 className="text-2xl font-extrabold text-slate-900 flex items-center gap-2">
                 <Globe className="h-6 w-6 text-emerald-600" />
-                {isAdmin ? 'Product Master Hub' : 'Visa Pitch Guide & Sales Handbook'}
+                {isAdmin
+                  ? 'Product Master Hub'
+                  : effectiveViewMode === 'cm'
+                  ? 'Product Master & Document Checklists'
+                  : 'Visa Pitch Guide & Sales Handbook'}
               </h1>
               <Badge className="bg-emerald-100 text-emerald-800 text-xs font-bold">
-                {isAdmin ? 'Single Source of Truth' : 'Sales Enablement'}
+                {isAdmin
+                  ? 'Single Source of Truth'
+                  : effectiveViewMode === 'cm'
+                  ? 'Case Manager Checklists'
+                  : 'Sales Enablement'}
               </Badge>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {isAdmin
                 ? 'Comprehensive product architecture: criteria, process timeline, statutory fees, pricing & sales playbook.'
+                : effectiveViewMode === 'cm'
+                ? 'Country-wise visa document checklists, statutory forms, and workflow stages stored under Admin Product Master.'
                 : 'Official visa specifications, elevator pitches, client discovery questions, fees & objection handling.'}
             </p>
           </div>
@@ -389,6 +405,11 @@ export default function ProductMasterManager() {
                 Case Delivery Mode
               </button>
             </div>
+          ) : effectiveViewMode === 'cm' ? (
+            <Badge className="bg-blue-50 text-blue-800 text-xs font-bold px-3 py-1 border border-blue-200 flex items-center gap-1.5">
+              <ListChecks className="h-3.5 w-3.5 text-blue-600" />
+              Case Manager Checklist Mode
+            </Badge>
           ) : (
             <Badge className="bg-amber-50 text-amber-800 text-xs font-bold px-3 py-1 border border-amber-200 flex items-center gap-1.5">
               <Briefcase className="h-3.5 w-3.5 text-amber-600" />
@@ -1028,17 +1049,26 @@ export default function ProductMasterManager() {
                                 {govFees || 'Official Slabs'}
                               </span>
                             </div>
-                            <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
-                              <span className="text-[10px] uppercase font-bold text-slate-400 block">LEAMSS Fee:</span>
-                              <span className="font-extrabold text-emerald-700 text-xs">
-                                {formatINR(item.pricing?.base_fee ? item.pricing.base_fee / 100 : item.service_price || 0)}
-                              </span>
-                            </div>
+                            {effectiveViewMode === 'cm' ? (
+                              <div className="p-2 rounded-lg bg-emerald-50/60 border border-emerald-200/70">
+                                <span className="text-[10px] uppercase font-bold text-emerald-700 block">Checklist Docs:</span>
+                                <span className="font-extrabold text-emerald-900 text-xs">
+                                  {item.checklist_count ?? item.document_checklist_template?.length ?? 0} Document(s)
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
+                                <span className="text-[10px] uppercase font-bold text-slate-400 block">LEAMSS Fee:</span>
+                                <span className="font-extrabold text-emerald-700 text-xs">
+                                  {formatINR(item.pricing?.base_fee ? item.pricing.base_fee / 100 : item.service_price || 0)}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
 
                         <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-bold text-emerald-700 group-hover:text-emerald-800">
-                          <span>View Full Specs & Workflow</span>
+                          <span>{effectiveViewMode === 'cm' ? 'View Document Checklist & Workflow' : 'View Full Specs & Workflow'}</span>
                           <ChevronRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
                         </div>
                       </Card>

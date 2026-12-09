@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, HTTPException
 
-from core.auth import get_current_user, is_compliance_or_legal_user
+from core.auth import get_current_user, is_compliance_or_legal_user, is_admin_case_viewer
 from core.database import db
 
 logger = logging.getLogger(__name__)
@@ -25,10 +25,25 @@ CASES_COL = "cases"
 DOCS_COL = "documents"
 GRANTS_COL = "case_access_grants"
 
-ADMIN_ROLES = {"admin", "admin_owner", "super_admin", "director"}
+ADMIN_ROLES = {"admin", "admin_owner", "super_admin", "superadmin", "director"}
 CASE_HEAD_ROLES = {"case_manager_lead", "operations_head", "case_head"}
 COORDINATOR_ROLES = {"coordinator", "case_coordinator", "operations_coordinator"}
 SALES_ROLES = {"sales", "sales_executive", "sr_sales_executive", "sales_lead"}
+
+
+def _is_admin_user(user: Dict[str, Any]) -> bool:
+    """Return True if user holds any admin role across role, rbac_role, or wildcard permissions."""
+    if not user or not isinstance(user, dict):
+        return False
+    if is_admin_case_viewer(user):
+        return True
+    role = str(user.get("role") or "").strip().lower()
+    rbac_role = str(user.get("rbac_role") or "").strip().lower()
+    return (
+        role in ADMIN_ROLES
+        or rbac_role in ADMIN_ROLES
+        or "*" in (user.get("permissions") or [])
+    )
 
 # Actions strictly denied to clients
 CLIENT_DENIED_MAIL_ACTIONS = {
@@ -150,7 +165,7 @@ class CaseAccessService:
         case_id = str(case.get("id") or "")
 
         # 1. Admin Override (Always Audited)
-        if role in ADMIN_ROLES or "*" in (user.get("permissions") or []):
+        if _is_admin_user(user):
             return True
 
         # 2. Case Head / Lead (Departmental supervision, scoped to permitted area)
@@ -313,7 +328,10 @@ class CaseAccessService:
         required_action: str = "case.view",
     ) -> Dict[str, Any]:
         """Fetch case and enforce access check. Raises HTTPException 403/404."""
-        case = await db[CASES_COL].find_one({"id": case_id}, {"_id": 0})
+        case = await db[CASES_COL].find_one(
+            {"$or": [{"id": case_id}, {"case_id": case_id}]},
+            {"_id": 0},
+        )
         if not case:
             raise HTTPException(status_code=404, detail="Case not found")
 
@@ -341,12 +359,12 @@ class CaseAccessService:
         user_id = str(user.get("id") or "")
 
         # Admin override
-        if role in ADMIN_ROLES or "*" in (user.get("permissions") or []):
+        if _is_admin_user(user):
             return doc_record
 
         # Check sensitivity tier
         sensitivity = doc_record.get("sensitivity_tier", "standard")
-        if sensitivity == "highly_restricted" and role not in ADMIN_ROLES and role not in CASE_HEAD_ROLES and not is_compliance_or_legal_user(user):
+        if sensitivity == "highly_restricted" and not _is_admin_user(user) and role not in CASE_HEAD_ROLES and not is_compliance_or_legal_user(user):
             raise HTTPException(status_code=403, detail="Highly restricted document requires Case Head or Admin elevation")
 
         # Case-linked document check

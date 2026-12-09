@@ -789,16 +789,27 @@ const AdminDashboard = () => {
   };
 
   const viewCaseDetails = async (caseItem) => {
+    const targetId = caseItem?.id || caseItem?.case_id;
+    if (!targetId) {
+      toast.error('Invalid case identifier');
+      return;
+    }
     try {
       const [caseRes, docsRes] = await Promise.all([
-        axios.get(`${API}/cases/${caseItem.id}`, getAuthHeader()),
-        axios.get(`${API}/documents/case/${caseItem.id}`, getAuthHeader())
+        axios.get(`${API}/cases/${targetId}`, getAuthHeader()),
+        axios.get(`${API}/documents/case/${targetId}`, getAuthHeader()).catch((docErr) => {
+          console.warn('Case documents load failed for admin view:', docErr?.response?.data || docErr?.message);
+          return { data: [] };
+        })
       ]);
       setSelectedCase(caseRes.data);
-      setCaseDocuments(docsRes.data);
+      setCaseDocuments(Array.isArray(docsRes.data) ? docsRes.data : []);
       setActiveTab('case-detail');
     } catch (error) {
-      toast.error('Failed to load case details');
+      console.error('Admin viewCaseDetails error:', error?.response?.data || error);
+      const detail = error?.response?.data?.detail;
+      const msg = typeof detail === 'string' ? detail : detail?.message || 'Failed to load case details';
+      toast.error(msg);
     }
   };
 
