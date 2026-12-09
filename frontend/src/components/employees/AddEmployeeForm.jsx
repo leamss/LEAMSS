@@ -86,6 +86,13 @@ export default function AddEmployeeForm({ onNavigate }) {
       } catch (err) { console.error(err); }
     };
     load();
+    const onLevelsUpdated = () => {
+      axios.get(`${API}/growth-pool/policy-config`, { headers: { Authorization: `Bearer ${token}` } })
+        .then((p) => { if (p.data?.level_factors?.length) setLevelOptions(p.data.level_factors); })
+        .catch(() => {});
+    };
+    window.addEventListener('growth_pool_levels_updated', onLevelsUpdated);
+    return () => window.removeEventListener('growth_pool_levels_updated', onLevelsUpdated);
   }, [token]);
 
   // When department changes — fetch roles for that dept (cascading)

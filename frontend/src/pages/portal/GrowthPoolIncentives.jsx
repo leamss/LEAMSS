@@ -12,7 +12,7 @@ import {
   Info, Users, RefreshCw, UserCheck, Check, AlertCircle, XCircle,
   HelpCircle, ChevronDown, ChevronUp, Layers, Compass, Briefcase,
   Cpu, Receipt, BookOpen, Target, CheckCheck, Link2, Download,
-  Percent, ArrowRight, ShieldAlert, Sliders, FileSpreadsheet, Printer, ArrowLeft, Lock, User, History, Calculator
+  Percent, ArrowRight, ShieldAlert, Sliders, FileSpreadsheet, Printer, ArrowLeft, Lock, User, History, Calculator, Plus, Trash2
 } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -160,6 +160,16 @@ export default function GrowthPoolIncentives({ adminView = true }) {
 
   const [editingLevels, setEditingLevels] = useState(false);
   const [levelsForm, setLevelsForm] = useState([]);
+  const [showAddLevel, setShowAddLevel] = useState(false);
+  const [addingLevel, setAddingLevel] = useState(false);
+  const [addLevelForm, setAddLevelForm] = useState({
+    level_code: '',
+    level_name: '',
+    level_factor: '1.75',
+    is_eligible: true,
+    match_keywords: '',
+    description: '',
+  });
 
   const [editingScorecard, setEditingScorecard] = useState(false);
   const [structureForm, setStructureForm] = useState([]);
@@ -646,13 +656,13 @@ export default function GrowthPoolIncentives({ adminView = true }) {
     }
   };
 
-  // Save Level Factor Rules (L1/L2/L3/Not Eligible)
+  // Save Level Factor Rules (L1/L2/L3/Not Eligible + custom levels)
   const handleSaveLevelFactors = async () => {
     try {
       const token = localStorage.getItem('token');
       const payload = levelsForm.map(lf => ({
         ...lf,
-        level_factor: Number(lf.level_factor || 0),
+        level_factor: lf.is_eligible ? Number(lf.level_factor || 0) : 0,
         match_keywords: Array.isArray(lf.match_keywords)
           ? lf.match_keywords
           : String(lf.keywordsText || '').split(',').map(s => s.trim()).filter(Boolean),
@@ -663,8 +673,77 @@ export default function GrowthPoolIncentives({ adminView = true }) {
       toast.success(res.data.message);
       setEditingLevels(false);
       await refreshPoolViews();
+      window.dispatchEvent(new Event('growth_pool_levels_updated'));
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to save level factor rules');
+    }
+  };
+
+  // Add a brand-new Growth Pool Level (syncs to Employee Roles & Employee Assignment dropdowns)
+  const handleCreateLevel = async (e) => {
+    if (e) e.preventDefault();
+    const code = String(addLevelForm.level_code || '').trim();
+    const name = String(addLevelForm.level_name || '').trim();
+    if (!code) {
+      toast.error('Please enter a Level Code (e.g. L4, M1, Specialist)');
+      return;
+    }
+    if (!name) {
+      toast.error('Please enter Typical Titles / Level Name');
+      return;
+    }
+    const factorNum = addLevelForm.is_eligible ? Number(addLevelForm.level_factor || 0) : 0;
+    if (addLevelForm.is_eligible && (isNaN(factorNum) || factorNum <= 0)) {
+      toast.error('Eligible level factor must be greater than 0 (e.g. 1.75)');
+      return;
+    }
+    setAddingLevel(true);
+    try {
+      const token = localStorage.getItem('token');
+      const keywords = String(addLevelForm.match_keywords || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      const res = await axios.post(`${API}/growth-pool/policy-config/level-factors`, {
+        level_code: code,
+        level_name: name,
+        level_factor: factorNum,
+        is_eligible: Boolean(addLevelForm.is_eligible),
+        match_keywords: keywords,
+        description: String(addLevelForm.description || '').trim(),
+      }, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      toast.success(res.data?.message || `Level '${code}' created and synced with Employee Roles!`);
+      setAddLevelForm({
+        level_code: '',
+        level_name: '',
+        level_factor: '1.75',
+        is_eligible: true,
+        match_keywords: '',
+        description: '',
+      });
+      setShowAddLevel(false);
+      await refreshPoolViews();
+      window.dispatchEvent(new Event('growth_pool_levels_updated'));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to add level');
+    } finally {
+      setAddingLevel(false);
+    }
+  };
+
+  const handleDeleteCustomLevel = async (levelCode) => {
+    try {
+      const token = localStorage.getItem('token');
+      const res = await axios.delete(`${API}/growth-pool/policy-config/level-factors/${encodeURIComponent(levelCode)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      toast.success(res.data?.message || `Level '${levelCode}' deleted`);
+      await refreshPoolViews();
+      window.dispatchEvent(new Event('growth_pool_levels_updated'));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Cannot delete level');
     }
   };
 
@@ -2008,7 +2087,7 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                       </CardDescription>
                     </div>
                     {isAdminOrHr && (
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         {editingLevels ? (
                           <>
                             <Button size="sm" onClick={handleSaveLevelFactors} className="h-8 bg-emerald-600 text-white text-xs font-semibold">
@@ -2019,27 +2098,138 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                             </Button>
                           </>
                         ) : (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              const current = (policyConfig?.level_factors || DEFAULT_LEVEL_FACTORS).map(lf => ({
-                                ...lf,
-                                is_eligible: lf.is_eligible !== undefined ? lf.is_eligible : lf.level_code !== 'Not Eligible',
-                                keywordsText: Array.isArray(lf.match_keywords) ? lf.match_keywords.join(', ') : '',
-                              }));
-                              setLevelsForm(current);
-                              setEditingLevels(true);
-                            }}
-                            className="h-8 text-xs font-semibold"
-                          >
-                            Edit Level Rules
-                          </Button>
+                          <>
+                            <Button
+                              size="sm"
+                              onClick={() => setShowAddLevel(!showAddLevel)}
+                              className="h-8 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                              data-testid="add-growth-level-btn"
+                            >
+                              <Plus className="h-3.5 w-3.5 mr-1" /> Add Level
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setShowAddLevel(false);
+                                const current = (policyConfig?.level_factors || DEFAULT_LEVEL_FACTORS).map(lf => ({
+                                  ...lf,
+                                  is_eligible: lf.is_eligible !== undefined ? lf.is_eligible : lf.level_code !== 'Not Eligible',
+                                  keywordsText: Array.isArray(lf.match_keywords) ? lf.match_keywords.join(', ') : '',
+                                }));
+                                setLevelsForm(current);
+                                setEditingLevels(true);
+                              }}
+                              className="h-8 text-xs font-semibold"
+                              data-testid="edit-growth-levels-btn"
+                            >
+                              Edit Level Rules
+                            </Button>
+                          </>
                         )}
                       </div>
                     )}
                   </div>
                 </CardHeader>
+                {showAddLevel && isAdminOrHr && (
+                  <form
+                    onSubmit={handleCreateLevel}
+                    className="p-4 bg-teal-50/70 border-b border-teal-200 space-y-3 text-xs"
+                    data-testid="add-growth-level-form"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="font-bold text-teal-950 text-xs">Add New Growth Pool Level (Auto-syncs to Employee Roles & Profiles)</p>
+                        <p className="text-[11px] text-teal-800">Configure the level code, typical titles, factor multiplier, auto-match keywords, and pool eligibility.</p>
+                      </div>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setShowAddLevel(false)} className="h-7 text-xs">
+                        Close
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Level Code *</label>
+                        <input
+                          type="text"
+                          value={addLevelForm.level_code}
+                          onChange={e => setAddLevelForm({ ...addLevelForm, level_code: e.target.value })}
+                          placeholder="e.g. L4, M1, Lead+"
+                          className="w-full h-8 px-2.5 border border-slate-300 rounded bg-white font-mono font-bold text-slate-900"
+                          data-testid="new-level-code-input"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Typical Titles / Level Name *</label>
+                        <input
+                          type="text"
+                          value={addLevelForm.level_name}
+                          onChange={e => setAddLevelForm({ ...addLevelForm, level_name: e.target.value })}
+                          placeholder="e.g. AVP, Senior Manager, Principal"
+                          className="w-full h-8 px-2.5 border border-slate-300 rounded bg-white text-slate-900"
+                          data-testid="new-level-name-input"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Level Factor Multiplier</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0"
+                          disabled={!addLevelForm.is_eligible}
+                          value={addLevelForm.is_eligible ? addLevelForm.level_factor : 0}
+                          onChange={e => setAddLevelForm({ ...addLevelForm, level_factor: e.target.value })}
+                          className="w-full h-8 px-2.5 border border-slate-300 rounded bg-white font-mono font-bold text-slate-900 disabled:bg-slate-100"
+                          data-testid="new-level-factor-input"
+                        />
+                      </div>
+                      <div className="flex flex-col justify-end">
+                        <label className="flex items-center gap-2 h-8 px-2.5 bg-white border border-slate-300 rounded cursor-pointer font-semibold text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(addLevelForm.is_eligible)}
+                            onChange={e => setAddLevelForm({ ...addLevelForm, is_eligible: e.target.checked })}
+                            data-testid="new-level-eligible-checkbox"
+                          />
+                          Eligible for Growth Pool
+                        </label>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Position Match Keywords (comma-separated)</label>
+                        <input
+                          type="text"
+                          value={addLevelForm.match_keywords}
+                          onChange={e => setAddLevelForm({ ...addLevelForm, match_keywords: e.target.value })}
+                          placeholder="e.g. principal, avp, senior manager"
+                          className="w-full h-8 px-2.5 border border-slate-300 rounded bg-white font-mono text-slate-900"
+                          data-testid="new-level-keywords-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Description / Notes (optional)</label>
+                        <input
+                          type="text"
+                          value={addLevelForm.description}
+                          onChange={e => setAddLevelForm({ ...addLevelForm, description: e.target.value })}
+                          placeholder="Optional policy notes for this level"
+                          className="w-full h-8 px-2.5 border border-slate-300 rounded bg-white text-slate-900"
+                          data-testid="new-level-description-input"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setShowAddLevel(false)} className="h-8 text-xs">
+                        Cancel
+                      </Button>
+                      <Button type="submit" size="sm" disabled={addingLevel} className="h-8 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold" data-testid="save-new-level-btn">
+                        {addingLevel ? 'Creating...' : 'Save & Sync Level'}
+                      </Button>
+                    </div>
+                  </form>
+                )}
                 <CardContent className="p-0 overflow-x-auto">
                   <table className="w-full text-xs text-left border-collapse">
                     <thead className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600 text-[11px] uppercase tracking-wider">
@@ -2049,6 +2239,7 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                         <th className="p-3">Position Match Keywords</th>
                         <th className="p-3 text-center">Eligible</th>
                         <th className="p-3 text-right">Level Factor</th>
+                        {isAdminOrHr && <th className="p-3 text-right">Actions</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2107,11 +2298,28 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                                 className="w-20 h-8 px-2 text-right font-mono font-bold border border-slate-300 rounded bg-white disabled:bg-slate-100"
                               />
                             </td>
+                            {isAdminOrHr && (
+                              <td className="p-2.5 text-right">
+                                {!['l1', 'l2', 'l3', 'not eligible'].includes(String(lf.level_code || '').toLowerCase()) ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCustomLevel(lf.level_code)}
+                                    className="text-rose-600 hover:text-rose-800 p-1 rounded hover:bg-rose-50"
+                                    title={`Delete custom level ${lf.level_code}`}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400">Core</span>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         ))
                       ) : (
                         (policyConfig?.level_factors || DEFAULT_LEVEL_FACTORS).map(lf => {
                           const isElig = lf.is_eligible !== undefined ? lf.is_eligible : lf.level_code !== 'Not Eligible';
+                          const isCustom = !['l1', 'l2', 'l3', 'not eligible'].includes(String(lf.level_code || '').toLowerCase());
                           return (
                             <tr key={lf.level_code} className={!isElig ? 'bg-rose-50/40' : ''}>
                               <td className={`p-3 font-bold font-mono whitespace-nowrap ${!isElig ? 'text-rose-700' : 'text-slate-900'}`}>
@@ -2132,6 +2340,23 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                               <td className={`p-3 text-right font-mono font-bold ${!isElig ? 'text-rose-700' : 'text-emerald-700'}`}>
                                 {!isElig || Number(lf.level_factor) === 0 ? 'Not applicable' : Number(lf.level_factor).toFixed(2)}
                               </td>
+                              {isAdminOrHr && (
+                                <td className="p-3 text-right">
+                                  {isCustom ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteCustomLevel(lf.level_code)}
+                                      className="text-rose-600 hover:text-rose-800 p-1 rounded hover:bg-rose-50"
+                                      title={`Delete custom level ${lf.level_code}`}
+                                      data-testid={`delete-level-${lf.level_code}`}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  ) : (
+                                    <span className="text-[10px] text-slate-400">Core</span>
+                                  )}
+                                </td>
+                              )}
                             </tr>
                           );
                         })

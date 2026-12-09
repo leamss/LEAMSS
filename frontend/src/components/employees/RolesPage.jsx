@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import axios from 'axios';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -106,8 +106,20 @@ export default function RolesPage() {
     }
   };
 
+  const refreshLevelOptions = useCallback(async () => {
+    try {
+      const pRes = await axios.get(`${API}/growth-pool/policy-config`, authHeader);
+      if (pRes.data?.level_factors?.length) {
+        setLevelOptions(pRes.data.level_factors);
+      }
+    } catch (_) {}
+  }, [authHeader]);
+
   useEffect(() => {
     loadData();
+    const onLevelsUpdated = () => refreshLevelOptions();
+    window.addEventListener('growth_pool_levels_updated', onLevelsUpdated);
+    return () => window.removeEventListener('growth_pool_levels_updated', onLevelsUpdated);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ensurePermissionsLoaded = async () => {
@@ -124,6 +136,7 @@ export default function RolesPage() {
   };
 
   const openCreateModal = () => {
+    refreshLevelOptions();
     const defaultDept = selectedDept !== 'all' ? selectedDept : (departments[0]?.key || 'it');
     setForm({
       name: '',
@@ -140,6 +153,7 @@ export default function RolesPage() {
   };
 
   const openEditModal = async (role) => {
+    refreshLevelOptions();
     setPermSearch('');
     setForm({
       name: role.name || '',
@@ -577,7 +591,7 @@ export default function RolesPage() {
                   <SelectContent>
                     {levelOptions.map((lf) => (
                       <SelectItem key={lf.level_code} value={lf.level_code}>
-                        {lf.level_code} ({Number(lf.level_factor) === 0 ? 'Not Eligible' : `${Number(lf.level_factor).toFixed(2)}x`})
+                        {lf.level_code}{lf.level_name ? ` · ${lf.level_name}` : ''} ({Number(lf.level_factor) === 0 || lf.is_eligible === false ? 'Not Eligible' : `${Number(lf.level_factor).toFixed(2)}x`})
                       </SelectItem>
                     ))}
                   </SelectContent>

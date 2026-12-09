@@ -9,7 +9,7 @@ import {
   Loader2, Calendar, Check, Send, Info, MapPin,
   ExternalLink, Globe, Building, Laptop, Users, User, MessageSquare,
   PhoneCall, Coffee, Utensils, BookOpen, Sparkles, History,
-  ChevronDown, ChevronUp, Plus
+  ChevronDown, ChevronUp, Plus, Navigation
 } from 'lucide-react';
 import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../../utils/officeLocation';
 import ActivityAuditModal from './ActivityAuditModal';
@@ -109,6 +109,8 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   // Location state
   const [detectedLocation, setDetectedLocation] = useState(null);
   const [locating, setLocating] = useState(false);
+  const [pingingLocation, setPingingLocation] = useState(false);
+  const [showMidShiftTrail, setShowMidShiftTrail] = useState(false);
 
   // Activity tracking & AI state
   const [changingActivity, setChangingActivity] = useState(false);
@@ -227,6 +229,61 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     };
   }, [fetchStatus, getLocation]);
 
+  const sendLocationPing = useCallback(async (source = 'periodic', silent = true) => {
+    if (!silent) setPingingLocation(true);
+    try {
+      const token = localStorage.getItem('token');
+      if (!token) return;
+      const liveLoc = await getLocation();
+      const loc = liveLoc?.latitude ? liveLoc : detectedLocation;
+      if (liveLoc?.latitude) setDetectedLocation(liveLoc);
+      if (!loc?.latitude && !loc?.location_label && !loc?.ip_address) return;
+      const r = await axios.post(`${API}/attendance/location-ping`, {
+        ...loc,
+        source,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+      if (!silent) {
+        if (r.data?.recorded) {
+          toast.success('📍 Mid-shift location checkpoint recorded!');
+        } else {
+          toast.info('Location checked.');
+        }
+      }
+      if (r.data?.recorded) {
+        await fetchStatus();
+      }
+    } catch (e) {
+      if (!silent) {
+        toast.error(e.response?.data?.detail || 'Could not record mid-shift location');
+      }
+    } finally {
+      if (!silent) setPingingLocation(false);
+    }
+  }, [getLocation, detectedLocation, fetchStatus]);
+
+  // Automatic periodic in-between location checkpoints while punched in (every 15 min)
+  useEffect(() => {
+    if (data?.status !== 'in_progress') return;
+    const pings = data?.log?.mid_shift_locations || [];
+    const lastTs = pings.length ? Date.parse(pings[pings.length - 1]?.captured_at) : 0;
+    const staleMs = Date.now() - (isNaN(lastTs) ? 0 : lastTs);
+
+    let initialTimer = null;
+    if (!pings.length || staleMs >= 15 * 60 * 1000) {
+      initialTimer = setTimeout(() => {
+        sendLocationPing('periodic', true);
+      }, 10000);
+    }
+    const periodicTimer = setInterval(() => {
+      sendLocationPing('periodic', true);
+    }, 15 * 60 * 1000);
+
+    return () => {
+      if (initialTimer) clearTimeout(initialTimer);
+      clearInterval(periodicTimer);
+    };
+  }, [data?.status, data?.log?.id, sendLocationPing]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handlePunchIn = async (workMode = 'office') => {
     setPunching(true);
     try {
@@ -275,10 +332,10 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
-      let loc = detectedLocation;
-      if (!loc || !loc.latitude) {
-        loc = await getLocation();
-      }
+      // Always acquire fresh live GPS on punch-out (fallback to last known only if unavailable)
+      const freshLoc = await getLocation();
+      const loc = freshLoc?.latitude ? freshLoc : (detectedLocation || {});
+      if (freshLoc?.latitude) setDetectedLocation(freshLoc);
 
       const r = await axios.post(`${API}/attendance/punch-out`, {
         confirm_short_hours: confirmShort,
@@ -313,10 +370,18 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     setChangingActivity(true);
     try {
       const token = localStorage.getItem('token');
+      const liveLoc = await getLocation();
+      const loc = liveLoc?.latitude ? liveLoc : (detectedLocation || {});
+      if (liveLoc?.latitude) setDetectedLocation(liveLoc);
       const r = await axios.post(`${API}/attendance/activity/change`, {
         activity: activityId,
         notes: note,
-        ip_address: detectedLocation?.ip_address,
+        ip_address: loc?.ip_address,
+        latitude: loc?.latitude,
+        longitude: loc?.longitude,
+        accuracy: loc?.accuracy,
+        location_label: loc?.location_label,
+        maps_url: loc?.maps_url,
       }, { headers: { Authorization: `Bearer ${token}` } });
 
       const meta = r.data.current_activity_meta || {};
@@ -803,6 +868,66 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                   )}
                 </div>
 
+                {/* Mid-Shift In-Between Location Tracking Bar */}
+                <div className="mt-2.5 flex items-center gap-2 flex-wrap text-xs" data-testid="mid-shift-location-bar">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => sendLocationPing('manual', false)}
+                    disabled={pingingLocation}
+                    className="h-6 px-2 text-[11px] bg-white hover:bg-slate-50 border-slate-300 text-slate-700"
+                    data-testid="ping-mid-shift-location-btn"
+                  >
+                    {pingingLocation ? (
+                      <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                    ) : (
+                      <Navigation className="h-3 w-3 mr-1 text-emerald-600" />
+                    )}
+                    Check-In Location Now
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMidShiftTrail(!showMidShiftTrail)}
+                    className="text-[11px] text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded px-2 py-0.5 flex items-center gap-1 cursor-pointer"
+                    data-testid="toggle-mid-shift-trail-btn"
+                  >
+                    <MapPin className="h-3 w-3 text-sky-600" />
+                    <span>In-Between Locations: <strong>{(log.mid_shift_locations || []).length}</strong></span>
+                    {showMidShiftTrail ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                  {log.last_location_ping?.readable_time && (
+                    <span className="text-[10px] text-slate-500">
+                      Last ping {log.last_location_ping.readable_time}
+                      {log.last_location_ping.distance_label ? ` (${log.last_location_ping.distance_label})` : ''}
+                    </span>
+                  )}
+                </div>
+
+                {showMidShiftTrail && (log.mid_shift_locations || []).length > 0 && (
+                  <div className="mt-2 p-2.5 bg-white/90 border border-slate-200 rounded-lg space-y-1.5 text-[11px]" data-testid="mid-shift-location-list">
+                    {(log.mid_shift_locations || []).map((cp, idx) => (
+                      <div key={cp.id || idx} className="flex items-center justify-between gap-2 flex-wrap border-b last:border-b-0 border-slate-100 pb-1 last:pb-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono font-semibold text-slate-700">{cp.readable_time || fmtTime(cp.captured_at)}</span>
+                          <Badge variant="outline" className="text-[9px] uppercase px-1 py-0">{cp.source || 'periodic'}</Badge>
+                          <span className="truncate text-slate-700">{cp.location_label || (cp.latitude ? `${Number(cp.latitude).toFixed(4)}, ${Number(cp.longitude).toFixed(4)}` : 'Recorded')}</span>
+                          {cp.distance_label && (
+                            <span className={`text-[10px] font-medium ${cp.is_at_office ? 'text-emerald-700' : 'text-amber-700'}`}>
+                              · {cp.is_at_office ? '🟢 At Office' : cp.distance_label}
+                            </span>
+                          )}
+                        </div>
+                        {cp.maps_url && (
+                          <a href={cp.maps_url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline flex items-center gap-0.5 text-[10px]">
+                            <ExternalLink className="h-2.5 w-2.5" /> Map
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {/* ── REAL-TIME ACTIVITY / STATUS TRACKER & AUDIT BAR ── */}
                 {(() => {
                   const currAct = data.current_activity || 'working';
@@ -1166,7 +1291,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <Badge variant="outline" className="text-xs bg-white text-slate-700 font-medium flex items-center gap-1 shadow-xs">
                           <MapPin className="h-3 w-3 text-rose-500" />
-                          <span>{log.punch_in_location || `${Number(log.punch_in_lat).toFixed(4)}, ${Number(log.punch_in_lng).toFixed(4)}`}</span>
+                          <span>In: {punchInOfficeDistance?.isAtOffice ? 'Ladhani Education & Migration Services (Thane HQ)' : (log.punch_in_location || `${Number(log.punch_in_lat).toFixed(4)}, ${Number(log.punch_in_lng).toFixed(4)}`)}</span>
                           {log.punch_in_accuracy ? <span className="text-[10px] text-slate-400 font-normal">(±{log.punch_in_accuracy}m)</span> : null}
                         </Badge>
                         {(log.punch_in_maps_url || (log.punch_in_lat && log.punch_in_lng)) && (
@@ -1175,9 +1300,9 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-[11px] text-blue-600 hover:text-blue-800 underline flex items-center gap-0.5"
-                            title="Open exact location in Google Maps"
+                            title="Open exact punch-in location in Google Maps"
                           >
-                            <ExternalLink className="h-3 w-3" /> Maps
+                            <ExternalLink className="h-3 w-3" /> In Map
                           </a>
                         )}
                         {log.punch_in_ip && log.punch_in_ip !== '—' && (
@@ -1201,6 +1326,51 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                           </Badge>
                         )}
                       </div>
+                    )}
+                    {(log.punch_out_location || log.punch_out_lat) && (
+                      <div className="flex items-center gap-1.5 flex-wrap" data-testid="punch-out-location-completed">
+                        <Badge variant="outline" className="text-xs bg-white text-slate-700 font-medium flex items-center gap-1 shadow-xs">
+                          <MapPin className="h-3 w-3 text-indigo-500" />
+                          <span>Out: {punchOutOfficeDistance?.isAtOffice ? 'Ladhani Education & Migration Services (Thane HQ)' : (log.punch_out_location || `${Number(log.punch_out_lat).toFixed(4)}, ${Number(log.punch_out_lng).toFixed(4)}`)}</span>
+                          {log.punch_out_accuracy ? <span className="text-[10px] text-slate-400 font-normal">(±{log.punch_out_accuracy}m)</span> : null}
+                        </Badge>
+                        {(log.punch_out_maps_url || (log.punch_out_lat && log.punch_out_lng)) && (
+                          <a
+                            href={log.punch_out_maps_url || `https://www.google.com/maps?q=${log.punch_out_lat},${log.punch_out_lng}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] text-blue-600 hover:text-blue-800 underline flex items-center gap-0.5"
+                            title="Open exact punch-out location in Google Maps"
+                          >
+                            <ExternalLink className="h-3 w-3" /> Out Map
+                          </a>
+                        )}
+                        {log.punch_out_ip && log.punch_out_ip !== '—' && (
+                          <Badge variant="secondary" className="text-[10px] font-mono text-slate-500 bg-slate-100 flex items-center gap-1">
+                            <Globe className="h-2.5 w-2.5 text-slate-400" />
+                            Out IP: {log.punch_out_ip}
+                          </Badge>
+                        )}
+                        {punchOutOfficeDistance && (
+                          <Badge
+                            variant="outline"
+                            className={`text-xs font-semibold px-2 py-0.5 flex items-center gap-1 shadow-xs ${
+                              punchOutOfficeDistance.isAtOffice
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-300'
+                            }`}
+                          >
+                            <Building className="h-3 w-3 text-emerald-600" />
+                            <span>{punchOutOfficeDistance.isAtOffice ? '🟢 Out At Office' : `📍 Out: ${punchOutOfficeDistance.label}`}</span>
+                          </Badge>
+                        )}
+                      </div>
+                    )}
+                    {(log.mid_shift_locations || []).length > 0 && (
+                      <Badge variant="outline" className="text-[11px] bg-sky-50 text-sky-800 border-sky-200">
+                        <MapPin className="h-3 w-3 mr-1" />
+                        {(log.mid_shift_locations || []).length} Mid-Shift Checkpoints
+                      </Badge>
                     )}
                   </div>
                 </div>

@@ -14,8 +14,10 @@ Endpoints:
 """
 import uuid
 from datetime import datetime, timezone, timedelta, date
+from io import BytesIO
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from core.auth import get_current_user
@@ -34,6 +36,10 @@ from core.attendance_activity_service import (
     generate_company_business_ai_report,
     generate_department_ai_report,
     generate_department_comparison,
+)
+from core.attendance_export_service import (
+    resolve_export_period,
+    build_attendance_excel_bytes,
 )
 from core.attendance_logic import (
     now_ist, today_ist_str, IST_TIMEZONE,
@@ -100,6 +106,23 @@ class ActivityChangeRequest(BaseModel):
     notes: Optional[str] = None
     ip_address: Optional[str] = None
     custom_label: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy: Optional[float] = None
+    location_label: Optional[str] = None
+    maps_url: Optional[str] = None
+
+
+class LocationPingRequest(BaseModel):
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy: Optional[float] = None
+    location_label: Optional[str] = None
+    maps_url: Optional[str] = None
+    ip_address: Optional[str] = None
+    activity: Optional[str] = None
+    source: str = Field(default="periodic")  # periodic | manual | activity_change
+    notes: Optional[str] = None
 
 
 class AIEfficiencyRequest(BaseModel):
@@ -113,6 +136,163 @@ def _strip_log(log: dict) -> dict:
         if k not in ("_id", "created_at", "updated_at",
                      "punch_in_user_agent", "punch_out_user_agent")
     }
+
+
+def _resolve_client_ip(request: Optional[Request], payload_ip: Optional[str] = None, fallback_ip: Optional[str] = None) -> Optional[str]:
+    if payload_ip:
+        return payload_ip
+    if request:
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip:
+            return real_ip
+        if request.client:
+            return request.client.host
+    return fallback_ip
+
+
+async def _resolve_location_snapshot(
+    *,
+    latitude: Optional[float],
+    longitude: Optional[float],
+    accuracy: Optional[float],
+    location_label: Optional[str],
+    maps_url: Optional[str],
+    ip_address: Optional[str],
+    settings: dict,
+    today_str: str,
+    request: Optional[Request] = None,
+    fallback_ip: Optional[str] = None,
+) -> dict:
+    """Resolve coordinates, human label, Google Maps link, client IP, and office geofence distance (GPS + Office Wi-Fi)."""
+    resolved_ip = _resolve_client_ip(request, ip_address, fallback_ip)
+    off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+    off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+    off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+    off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+    off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
+    effective_office_ips = await get_effective_office_ips(settings, today_str)
+
+    resolved_label = location_label
+    if not resolved_label and latitude is not None and longitude is not None:
+        resolved_label = f"{latitude:.4f}, {longitude:.4f}"
+
+    resolved_maps = maps_url
+    if not resolved_maps and latitude is not None and longitude is not None:
+        resolved_maps = f"https://www.google.com/maps?q={latitude},{longitude}"
+
+    off_info = compute_office_distance_info(
+        latitude, longitude, off_lat, off_lng, off_radius, off_name,
+        ip_address=resolved_ip, accuracy=accuracy, office_allowed_ips=effective_office_ips,
+    )
+    if off_info.get("is_at_office"):
+        resolved_label = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
+
+    return {
+        "latitude": latitude,
+        "longitude": longitude,
+        "accuracy": accuracy,
+        "location_label": resolved_label,
+        "maps_url": resolved_maps,
+        "ip_address": resolved_ip,
+        "distance_meters": off_info.get("distance_meters"),
+        "distance_label": off_info.get("distance_label"),
+        "is_at_office": off_info.get("is_at_office"),
+        "office_name": off_name,
+        "office_address": off_addr,
+        "office_lat": off_lat,
+        "office_lng": off_lng,
+        "office_radius_meters": off_radius,
+    }
+
+
+async def _append_mid_shift_ping(
+    *,
+    log: dict,
+    current_user: dict,
+    now_local: datetime,
+    snap: dict,
+    source: str = "periodic",
+    activity: Optional[str] = None,
+    notes: Optional[str] = None,
+    min_interval_seconds: int = 300,
+) -> dict:
+    """Append an in-between shift location checkpoint to today's attendance log & audit trail."""
+    existing_pings = list(log.get("mid_shift_locations") or [])
+    if existing_pings and source == "periodic":
+        last = existing_pings[-1]
+        try:
+            last_dt = datetime.fromisoformat(last.get("captured_at"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=IST_TIMEZONE)
+            elapsed_sec = (now_local - last_dt).total_seconds()
+            moved = calculate_distance_meters(
+                last.get("latitude"), last.get("longitude"),
+                snap.get("latitude"), snap.get("longitude"),
+            )
+            if elapsed_sec < min_interval_seconds and (moved is None or moved < 50):
+                return {"recorded": False, "skipped_recent": True, "checkpoint": last, "total_checkpoints": len(existing_pings)}
+        except Exception:
+            pass
+
+    checkpoint = {
+        "id": str(uuid.uuid4()),
+        "captured_at": now_local.isoformat(),
+        "readable_time": now_local.strftime("%I:%M %p"),
+        "source": source,
+        "activity": activity or log.get("current_activity") or "working",
+        "latitude": snap.get("latitude"),
+        "longitude": snap.get("longitude"),
+        "accuracy": snap.get("accuracy"),
+        "location_label": snap.get("location_label"),
+        "maps_url": snap.get("maps_url"),
+        "ip_address": snap.get("ip_address"),
+        "distance_meters": snap.get("distance_meters"),
+        "distance_label": snap.get("distance_label"),
+        "is_at_office": snap.get("is_at_office"),
+        "notes": notes,
+    }
+    await attendance_logs_col.update_one(
+        {"id": log["id"]},
+        {
+            "$push": {"mid_shift_locations": checkpoint},
+            "$set": {"last_location_ping": checkpoint, "updated_at": datetime.now(timezone.utc)},
+        },
+    )
+    try:
+        act_key = checkpoint["activity"]
+        await attendance_activity_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": current_user["id"],
+            "user_name": current_user.get("name"),
+            "employee_id": current_user.get("employee_id"),
+            "department": current_user.get("department"),
+            "designation": current_user.get("designation") or current_user.get("role"),
+            "date": log.get("date") or now_local.strftime("%Y-%m-%d"),
+            "timestamp": now_local.isoformat(),
+            "readable_time": checkpoint["readable_time"],
+            "readable_date_time": now_local.strftime("%d %b %Y, %I:%M %p"),
+            "previous_activity": act_key,
+            "previous_duration_minutes": 0,
+            "new_activity": act_key,
+            "new_activity_label": get_activity_meta(act_key).get("label", act_key),
+            "action": "location_ping",
+            "notes": notes or f"Mid-shift location checkpoint ({source}): {snap.get('location_label') or snap.get('ip_address') or 'Recorded'}",
+            "ip_address": snap.get("ip_address"),
+            "location_label": snap.get("location_label"),
+            "latitude": snap.get("latitude"),
+            "longitude": snap.get("longitude"),
+            "maps_url": snap.get("maps_url"),
+            "distance_label": snap.get("distance_label"),
+            "is_at_office": snap.get("is_at_office"),
+            "source": "portal_web",
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception:
+        pass
+    return {"recorded": True, "checkpoint": checkpoint, "total_checkpoints": len(existing_pings) + 1}
 
 
 # ──────────────────────────────────────────────────────────────
@@ -250,6 +430,8 @@ async def punch_in(
         "current_activity_notes": payload.notes or "Started day (Punch In)",
         "activity_timeline": [],
         "activity_summary": compute_activity_summary([], "working", now_local.isoformat(), now_local),
+        "mid_shift_locations": [],
+        "last_location_ping": None,
         "ai_efficiency": None,
         "is_holiday": not (await is_working_day(parse_date(today_str), settings, current_user.get("department"))),
         "created_at": datetime.now(timezone.utc),
@@ -392,19 +574,21 @@ async def punch_out(
 
     status = "short_hours" if short_hours else "complete"
 
-    out_loc_label = payload.location_label
-    if not out_loc_label and payload.latitude is not None and payload.longitude is not None:
-        out_loc_label = f"{payload.latitude:.4f}, {payload.longitude:.4f}"
-
-    out_ip = (
-        payload.ip_address
-        or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or request.headers.get("x-real-ip")
-        or (request.client.host if request.client else None)
+    out_snap = await _resolve_location_snapshot(
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        location_label=payload.location_label,
+        maps_url=payload.maps_url,
+        ip_address=payload.ip_address,
+        settings=settings,
+        today_str=today_str,
+        request=request,
+        fallback_ip=log.get("punch_in_ip"),
     )
-    out_maps_url = payload.maps_url
-    if not out_maps_url and payload.latitude is not None and payload.longitude is not None:
-        out_maps_url = f"https://www.google.com/maps?q={payload.latitude},{payload.longitude}"
+    out_ip = out_snap["ip_address"]
+    out_loc_label = out_snap["location_label"]
+    out_maps_url = out_snap["maps_url"]
 
     update_fields = {
         "punch_out_at": now_local.isoformat(),
@@ -434,6 +618,8 @@ async def punch_out(
         "overtime_amount_inr": ot_approval["overtime_amount_inr"],
         "status": status,
         "mfa_verified": False,
+        "office_name": out_snap["office_name"],
+        "office_address": out_snap["office_address"],
         "updated_at": datetime.now(timezone.utc),
     }
     if payload.latitude is not None:
@@ -446,23 +632,10 @@ async def punch_out(
         update_fields["punch_out_location"] = out_loc_label
     if out_maps_url:
         update_fields["punch_out_maps_url"] = out_maps_url
-
-    if (payload.latitude is not None and payload.longitude is not None) or out_ip:
-        off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
-        off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
-        off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
-        off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
-        effective_office_ips = await get_effective_office_ips(settings, today_str)
-        out_info = compute_office_distance_info(
-            payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name,
-            ip_address=out_ip, accuracy=payload.accuracy, office_allowed_ips=effective_office_ips,
-        )
-        if out_info["distance_meters"] is not None or out_info["is_at_office"] is not None:
-            update_fields["punch_out_distance_meters"] = out_info["distance_meters"]
-            update_fields["punch_out_distance_label"] = out_info["distance_label"]
-            update_fields["punch_out_is_at_office"] = out_info["is_at_office"]
-            if out_info.get("is_at_office"):
-                update_fields["punch_out_location"] = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
+    if out_snap["distance_meters"] is not None or out_snap["is_at_office"] is not None:
+        update_fields["punch_out_distance_meters"] = out_snap["distance_meters"]
+        update_fields["punch_out_distance_label"] = out_snap["distance_label"]
+        update_fields["punch_out_is_at_office"] = out_snap["is_at_office"]
 
     # Close active activity interval on punch-out
     curr_act = log.get("current_activity", "working")
@@ -541,6 +714,12 @@ async def punch_out(
                 f"Punched out with {ot_info['overtime_str']} overtime" if ot_info["is_overtime"] else "Punched out for the day"
             ),
             "ip_address": out_ip,
+            "location_label": out_loc_label,
+            "latitude": payload.latitude,
+            "longitude": payload.longitude,
+            "maps_url": out_maps_url,
+            "distance_label": out_snap.get("distance_label"),
+            "is_at_office": out_snap.get("is_at_office"),
             "source": "portal_web",
             "created_at": datetime.now(timezone.utc),
         })
@@ -957,13 +1136,20 @@ async def change_activity(
     timeline = list(log.get("activity_timeline") or [])
     prev_duration_mins = 0
 
-    in_ip = (
-        payload.ip_address
-        or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or request.headers.get("x-real-ip")
-        or (request.client.host if request.client else None)
-        or log.get("punch_in_ip")
+    settings = await get_settings()
+    act_loc = await _resolve_location_snapshot(
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        location_label=payload.location_label,
+        maps_url=payload.maps_url,
+        ip_address=payload.ip_address,
+        settings=settings,
+        today_str=today_str,
+        request=request,
+        fallback_ip=log.get("punch_in_ip"),
     )
+    in_ip = act_loc["ip_address"]
 
     if curr_act and curr_started:
         try:
@@ -1049,6 +1235,19 @@ async def change_activity(
     except Exception as e:
         logger.warning(f"Error inserting activity audit log: {e}")
 
+    ping_result = None
+    if payload.latitude is not None or payload.longitude is not None or payload.location_label:
+        ping_result = await _append_mid_shift_ping(
+            log=log,
+            current_user=current_user,
+            now_local=now_local,
+            snap=act_loc,
+            source="activity_change",
+            activity=new_act,
+            notes=payload.notes or f"Location captured during switch to {get_activity_meta(new_act).get('label', new_act)}",
+            min_interval_seconds=0,
+        )
+
     return {
         "success": True,
         "current_activity": new_act,
@@ -1058,7 +1257,57 @@ async def change_activity(
         "previous_duration_str": fmt_mins_to_str(prev_duration_mins),
         "activity_summary": summary,
         "activity_timeline": timeline,
+        "mid_shift_checkpoint": ping_result.get("checkpoint") if ping_result else None,
         "audit_entry": {k: v for k, v in audit_entry.items() if k != "_id"},
+    }
+
+
+@router.post("/location-ping")
+async def record_mid_shift_location_ping(
+    payload: LocationPingRequest,
+    request: Request,
+    current_user: dict = Depends(require_any_permission("attendance.clock.own")),
+):
+    """Records an in-between shift GPS location checkpoint while the employee is actively punched in."""
+    user_id = current_user["id"]
+    now_local = now_ist()
+    today_str = now_local.strftime("%Y-%m-%d")
+
+    log = await attendance_logs_col.find_one(
+        {"user_id": user_id, "date": today_str}, {"_id": 0}
+    )
+    if not log or not log.get("punch_in_at") or log.get("punch_out_at"):
+        return {"recorded": False, "reason": "not_punched_in"}
+
+    settings = await get_settings()
+    snap = await _resolve_location_snapshot(
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        location_label=payload.location_label,
+        maps_url=payload.maps_url,
+        ip_address=payload.ip_address,
+        settings=settings,
+        today_str=today_str,
+        request=request,
+        fallback_ip=log.get("punch_in_ip"),
+    )
+    if snap["latitude"] is None and not snap["location_label"] and not snap["ip_address"]:
+        return {"recorded": False, "reason": "no_location_data"}
+
+    res = await _append_mid_shift_ping(
+        log=log,
+        current_user=current_user,
+        now_local=now_local,
+        snap=snap,
+        source=(payload.source or "periodic").strip().lower(),
+        activity=payload.activity,
+        notes=payload.notes,
+        min_interval_seconds=0 if payload.source == "manual" else 300,
+    )
+    return {
+        "status": "success",
+        **res,
     }
 
 
@@ -1455,6 +1704,24 @@ async def _get_month_data(user_id: str, year: int, month: int):
             day["punch_out_accuracy"] = log.get("punch_out_accuracy")
             day["punch_out_maps_url"] = log.get("punch_out_maps_url") or (f"https://www.google.com/maps?q={log['punch_out_lat']},{log['punch_out_lng']}" if log.get("punch_out_lat") and log.get("punch_out_lng") else None)
             day["punch_out_ip"] = log.get("punch_out_ip")
+            out_dist = log.get("punch_out_distance_meters")
+            out_label = log.get("punch_out_distance_label")
+            out_is_off = log.get("punch_out_is_at_office")
+            if out_dist is None and log.get("punch_out_lat") and log.get("punch_out_lng"):
+                out_info = compute_office_distance_info(
+                    log["punch_out_lat"], log["punch_out_lng"], off_lat, off_lng, off_radius, off_name,
+                    ip_address=log.get("punch_out_ip"), accuracy=log.get("punch_out_accuracy"),
+                    office_allowed_ips=await get_effective_office_ips(settings, date_str),
+                )
+                out_dist = out_info["distance_meters"]
+                out_label = out_info["distance_label"]
+                out_is_off = out_info["is_at_office"]
+            day["punch_out_distance_meters"] = out_dist
+            day["punch_out_distance_label"] = out_label
+            day["punch_out_is_at_office"] = out_is_off
+            day["mid_shift_locations"] = log.get("mid_shift_locations") or []
+            day["mid_shift_locations_count"] = len(day["mid_shift_locations"])
+            day["last_location_ping"] = log.get("last_location_ping")
             day["total_minutes"] = log.get("total_minutes")
             day["late_by_minutes"] = log.get("late_by_minutes", 0)
             day["work_mode"] = log.get("work_mode")
@@ -1692,6 +1959,12 @@ async def today_attendance(
             "punch_out_accuracy": log.get("punch_out_accuracy") if log else None,
             "punch_out_maps_url": (log.get("punch_out_maps_url") or (f"https://www.google.com/maps?q={out_lat},{out_lng}" if out_lat and out_lng else None)) if log else None,
             "punch_out_ip": log.get("punch_out_ip") if log else None,
+            "punch_out_distance_meters": log.get("punch_out_distance_meters") if log else None,
+            "punch_out_distance_label": log.get("punch_out_distance_label") if log else None,
+            "punch_out_is_at_office": log.get("punch_out_is_at_office") if log else None,
+            "mid_shift_locations": (log.get("mid_shift_locations") or []) if log else [],
+            "mid_shift_locations_count": len(log.get("mid_shift_locations") or []) if log else 0,
+            "last_location_ping": log.get("last_location_ping") if log else None,
             "late_by_minutes": log.get("late_by_minutes", 0) if log else 0,
             "work_mode": log.get("work_mode") if log else None,
             "total_minutes": tot_mins,
@@ -2023,6 +2296,9 @@ async def get_team_attendance_history(
             "punch_out_distance_meters": out_dist,
             "punch_out_distance_label": out_label,
             "punch_out_is_at_office": out_is_off,
+            "mid_shift_locations": log.get("mid_shift_locations") or [],
+            "mid_shift_locations_count": len(log.get("mid_shift_locations") or []),
+            "last_location_ping": log.get("last_location_ping"),
             "office_name": off_name,
             "office_address": off_addr,
             "notes_in": log.get("notes_in"),
@@ -2373,6 +2649,16 @@ async def get_company_attendance_report(
         eff_start = first_dt.strftime("%Y-%m-%d")
         eff_end = last_dt.strftime("%Y-%m-%d")
         date_range_label = f"Month of {first_dt.strftime('%B %Y')}"
+    elif timeframe_clean == "quarterly":
+        q_num = ((now.month - 1) // 3) + 1
+        start_m = (q_num - 1) * 3 + 1
+        end_m = start_m + 2
+        first_dt = date(now.year, start_m, 1)
+        end_first = date(now.year, end_m, 1)
+        last_dt = (end_first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        eff_start = first_dt.strftime("%Y-%m-%d")
+        eff_end = last_dt.strftime("%Y-%m-%d")
+        date_range_label = f"Quarter Q{q_num} {now.year} ({first_dt.strftime('%b')} - {last_dt.strftime('%b')})"
     elif timeframe_clean == "yearly":
         first_dt = now.date().replace(month=1, day=1)
         last_dt = now.date().replace(month=12, day=31)
@@ -3239,3 +3525,259 @@ async def get_all_shifts_tracking(
         "records": records,
         "department_groups": dept_groups,
     }
+
+
+@router.get("/export-excel")
+async def export_attendance_excel(
+    period_type: str = Query(default="monthly"),  # weekly | monthly | quarterly | yearly | custom
+    department: str = Query(default="all"),
+    year: Optional[int] = Query(default=None),
+    month: Optional[int] = Query(default=None),
+    quarter: Optional[str] = Query(default=None),
+    week_start: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """Export department-wise or all-departments attendance + GPS locations as a multi-sheet .xlsx workbook."""
+    user_id = current_user["id"]
+    emp_id = current_user.get("employee_id")
+    email = current_user.get("email")
+    role = str(current_user.get("role", "")).lower()
+    rbac_role = str(current_user.get("rbac_role", "")).lower()
+    perms = set(current_user.get("permissions", []))
+
+    is_admin_or_hr = (
+        role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr")
+        or rbac_role in ("admin", "superadmin", "hr_head", "admin_owner", "hr_admin", "hr")
+        or "system.view.all" in perms
+        or "attendance.view.all" in perms
+    )
+    is_dept_head = "attendance.view.dept" in perms
+    has_team_view = "attendance.view.team" in perms
+
+    dept_clean = (department or "all").strip().lower()
+    if is_admin_or_hr:
+        user_query = {"user_type": "internal"}
+        if dept_clean and dept_clean != "all":
+            user_query["department"] = dept_clean
+    elif is_dept_head:
+        user_dept = str(current_user.get("department", "")).strip().lower()
+        user_query = {"user_type": "internal", "department": user_dept}
+        dept_clean = user_dept or "all"
+    else:
+        reports_match = [{"reports_to": user_id}, {"reporting_manager_id": user_id}]
+        if emp_id:
+            reports_match.extend([{"reports_to": emp_id}, {"reporting_manager_id": emp_id}])
+        if email:
+            reports_match.extend([{"reports_to": email}, {"reporting_manager_id": email}])
+        sub_count = await users_col.count_documents({"user_type": "internal", "$or": reports_match})
+        if sub_count == 0 and not has_team_view:
+            raise HTTPException(
+                status_code=403,
+                detail="Access restricted: Only Admin, HR Head, HOD, or Reporting Managers can export attendance Excel.",
+            )
+        user_query = {"user_type": "internal", "$or": reports_match}
+        if dept_clean and dept_clean != "all":
+            user_query["department"] = dept_clean
+
+    try:
+        period_info = resolve_export_period(
+            period_type=period_type,
+            today=now_ist().date(),
+            year=year,
+            month=month,
+            quarter=quarter,
+            week_start=week_start,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid date or period parameter: {e}")
+
+    managers_map = {}
+    async for m in users_col.find({"user_type": "internal"}, {"_id": 0, "id": 1, "name": 1, "employee_id": 1, "email": 1}):
+        managers_map[m["id"]] = m.get("name")
+        if m.get("employee_id"):
+            managers_map[m["employee_id"]] = m.get("name")
+        if m.get("email"):
+            managers_map[m["email"]] = m.get("name")
+
+    users_map = {}
+    dept_headcount = {}
+    async for u in users_col.find(
+        user_query,
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "employee_id": 1, "reports_to": 1, "department": 1, "designation": 1, "role": 1, "status": 1},
+    ):
+        users_map[u["id"]] = u
+        d_name = (u.get("department") or "General").strip()
+        if u.get("status", "active") == "active":
+            dept_headcount[d_name] = dept_headcount.get(d_name, 0) + 1
+
+    log_query = {
+        "user_id": {"$in": list(users_map.keys())},
+        "date": {"$gte": period_info["start_date"], "$lte": period_info["end_date"]},
+    }
+    logs = await attendance_logs_col.find(log_query, {"_id": 0}).sort([("department", 1), ("date", 1), ("punch_in_at", 1)]).to_list(25000)
+
+    settings = await get_settings()
+    off_lat = float(settings.get("office_latitude", DEFAULT_OFFICE_SETTINGS["office_latitude"]))
+    off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
+    off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
+    off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
+    daily_target_hours = float(settings.get("min_work_hours") or 8.0)
+    ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
+    ot_enabled = settings.get("overtime_enabled", True) is not False
+
+    dept_agg = {}
+    emp_agg = {}
+    for uid, u in users_map.items():
+        d_label = (u.get("department") or "General").strip()
+        dept_agg.setdefault(d_label, {
+            "department": d_label,
+            "headcount": dept_headcount.get(d_label, 0),
+            "total_logs": 0,
+            "completed_days": 0,
+            "late_days": 0,
+            "wfh_days": 0,
+            "short_hours_days": 0,
+            "open_or_missed_days": 0,
+            "total_minutes": 0,
+            "overtime_minutes": 0,
+            "mid_shift_pings": 0,
+        })
+        mgr_key = u.get("reports_to")
+        emp_agg[uid] = {
+            "user_id": uid,
+            "employee_id": u.get("employee_id") or "—",
+            "name": u.get("name") or "Employee",
+            "department": d_label,
+            "designation": u.get("designation") or (u.get("role") or "").replace("_", " ").title() or "Team Member",
+            "manager_name": managers_map.get(mgr_key) or mgr_key or "—",
+            "days_logged": 0,
+            "late_days": 0,
+            "wfh_days": 0,
+            "short_hours_days": 0,
+            "incomplete_days": 0,
+            "total_minutes": 0,
+            "overtime_minutes": 0,
+            "mid_shift_pings": 0,
+        }
+
+    daily_records = []
+    for log in logs:
+        uid = log["user_id"]
+        u = users_map.get(uid, {})
+        d_label = (u.get("department") or log.get("department") or "General").strip()
+        mgr_key = u.get("reports_to")
+        mgr_name = managers_map.get(mgr_key) or mgr_key or "—"
+
+        tot_mins = log.get("total_minutes")
+        if tot_mins is not None and log.get("overtime_minutes") is not None:
+            ot_mins = int(log.get("overtime_minutes") or 0)
+        elif tot_mins is not None:
+            ot_mins = compute_daily_overtime(
+                tot_mins, daily_target_hours=daily_target_hours, grace_minutes=ot_grace, overtime_enabled=ot_enabled
+            )["overtime_minutes"]
+        else:
+            ot_mins = 0
+
+        in_lat, in_lng = log.get("punch_in_lat"), log.get("punch_in_lng")
+        in_label = log.get("punch_in_distance_label")
+        if in_label is None and in_lat is not None and in_lng is not None:
+            in_label = compute_office_distance_info(in_lat, in_lng, off_lat, off_lng, off_radius, off_name)["distance_label"]
+
+        out_lat, out_lng = log.get("punch_out_lat"), log.get("punch_out_lng")
+        out_label = log.get("punch_out_distance_label")
+        if out_label is None and out_lat is not None and out_lng is not None:
+            out_label = compute_office_distance_info(out_lat, out_lng, off_lat, off_lng, off_radius, off_name)["distance_label"]
+
+        pings = log.get("mid_shift_locations") or []
+        ping_count = len(pings)
+        rec_status = log.get("status") or ("complete" if log.get("punch_out_at") else "in_progress")
+
+        d_bucket = dept_agg.setdefault(d_label, {
+            "department": d_label, "headcount": 0, "total_logs": 0, "completed_days": 0,
+            "late_days": 0, "wfh_days": 0, "short_hours_days": 0, "open_or_missed_days": 0,
+            "total_minutes": 0, "overtime_minutes": 0, "mid_shift_pings": 0,
+        })
+        d_bucket["total_logs"] += 1
+        if log.get("punch_out_at"):
+            d_bucket["completed_days"] += 1
+        else:
+            d_bucket["open_or_missed_days"] += 1
+        if log.get("is_late"):
+            d_bucket["late_days"] += 1
+        if log.get("work_mode") == "wfh":
+            d_bucket["wfh_days"] += 1
+        if log.get("short_hours"):
+            d_bucket["short_hours_days"] += 1
+        d_bucket["total_minutes"] += int(tot_mins or 0)
+        d_bucket["overtime_minutes"] += ot_mins
+        d_bucket["mid_shift_pings"] += ping_count
+
+        if uid in emp_agg:
+            eb = emp_agg[uid]
+            eb["days_logged"] += 1
+            if log.get("is_late"):
+                eb["late_days"] += 1
+            if log.get("work_mode") == "wfh":
+                eb["wfh_days"] += 1
+            if log.get("short_hours"):
+                eb["short_hours_days"] += 1
+            if not log.get("punch_out_at"):
+                eb["incomplete_days"] += 1
+            eb["total_minutes"] += int(tot_mins or 0)
+            eb["overtime_minutes"] += ot_mins
+            eb["mid_shift_pings"] += ping_count
+
+        daily_records.append({
+            "date": log.get("date"),
+            "employee_id": u.get("employee_id") or "—",
+            "employee_name": u.get("name") or log.get("user_name") or "Employee",
+            "department": d_label,
+            "designation": u.get("designation") or (u.get("role") or "").replace("_", " ").title(),
+            "manager_name": mgr_name,
+            "work_mode": log.get("work_mode", "office"),
+            "status": rec_status,
+            "shift_name": log.get("shift_name") or "Standard Shift",
+            "shift_start": log.get("shift_start") or "10:00",
+            "shift_end": log.get("shift_end") or "19:00",
+            "punch_in_time": log.get("punch_in_at", "")[11:16] if log.get("punch_in_at") else None,
+            "punch_in_at": log.get("punch_in_at"),
+            "punch_in_location": log.get("punch_in_location"),
+            "punch_in_distance_label": in_label,
+            "punch_in_is_at_office": log.get("punch_in_is_at_office"),
+            "punch_in_maps_url": log.get("punch_in_maps_url") or (f"https://www.google.com/maps?q={in_lat},{in_lng}" if in_lat and in_lng else None),
+            "punch_in_ip": log.get("punch_in_ip"),
+            "mid_shift_locations": pings,
+            "punch_out_time": log.get("punch_out_at", "")[11:16] if log.get("punch_out_at") else None,
+            "punch_out_at": log.get("punch_out_at"),
+            "punch_out_location": log.get("punch_out_location"),
+            "punch_out_distance_label": out_label,
+            "punch_out_is_at_office": log.get("punch_out_is_at_office"),
+            "punch_out_maps_url": log.get("punch_out_maps_url") or (f"https://www.google.com/maps?q={out_lat},{out_lng}" if out_lat and out_lng else None),
+            "punch_out_ip": log.get("punch_out_ip"),
+            "total_minutes": tot_mins,
+            "work_hours_str": f"{tot_mins // 60}h {tot_mins % 60}m" if tot_mins is not None else ("In Progress" if log.get("punch_in_at") and not log.get("punch_out_at") else "0h 0m"),
+            "overtime_minutes": ot_mins,
+            "late_by_minutes": log.get("late_by_minutes", 0),
+        })
+
+    dept_summaries = sorted(dept_agg.values(), key=lambda x: x["department"].lower())
+    employee_summaries = sorted(emp_agg.values(), key=lambda x: (x["department"].lower(), x["name"].lower()))
+
+    xlsx_bytes = build_attendance_excel_bytes(
+        period_info=period_info,
+        department_filter=dept_clean,
+        dept_summaries=dept_summaries,
+        employee_summaries=employee_summaries,
+        daily_records=daily_records,
+    )
+    dept_slug = dept_clean if dept_clean != "all" else "all_departments"
+    filename = f"LEAMSS_Attendance_{dept_slug}_{period_info['slug']}.xlsx"
+    return StreamingResponse(
+        BytesIO(xlsx_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

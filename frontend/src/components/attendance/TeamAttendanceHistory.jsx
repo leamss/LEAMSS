@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../../utils/officeLocation';
 import ActivityAuditModal from './ActivityAuditModal';
+import AttendanceExcelExportBar from './AttendanceExcelExportBar';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
@@ -357,6 +358,12 @@ export default function TeamAttendanceHistory() {
             </div>
           </div>
         </div>
+        <div className="mt-3 pt-3 border-t border-slate-100">
+          <AttendanceExcelExportBar
+            defaultDepartment={department}
+            departmentsList={data?.departments || null}
+          />
+        </div>
       </Card>
 
       {/* ── NOT PUNCHED IN TODAY ALERT SECTION ── */}
@@ -423,7 +430,7 @@ export default function TeamAttendanceHistory() {
                   <th className="py-3 px-3">Work Hours</th>
                   <th className="py-3 px-3">Live Status</th>
                   <th className="py-3 px-3 min-w-[210px]">Performance Rate & Time Stats</th>
-                  <th className="py-3 px-3">Punch-In Place (GPS)</th>
+                  <th className="py-3 px-3">Locations (In · Mid · Out)</th>
                   <th className="py-3 px-3">IP Address</th>
                   <th className="py-3 px-3 text-right">Audit</th>
                 </tr>
@@ -705,12 +712,62 @@ export default function TeamAttendanceHistory() {
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="text-blue-600 hover:text-blue-800 font-medium underline flex items-center gap-0.5"
-                                    title="View pinpoint location on Google Maps"
+                                    title="View pinpoint punch-in location on Google Maps"
                                   >
-                                    <ExternalLink className="h-2.5 w-2.5" /> View Map
+                                    <ExternalLink className="h-2.5 w-2.5" /> In Map
                                   </a>
                                 )}
                               </div>
+
+                              {(rec.mid_shift_locations || []).length > 0 && (
+                                <div className="pt-1 border-t border-slate-100 text-[10px] text-sky-700 flex items-center gap-1 flex-wrap">
+                                  <Badge variant="outline" className="text-[10px] bg-sky-50 text-sky-800 border-sky-200 px-1.5 py-0">
+                                    Mid-Shift: {rec.mid_shift_locations.length} ping{rec.mid_shift_locations.length > 1 ? 's' : ''}
+                                  </Badge>
+                                  {rec.last_location_ping?.maps_url && (
+                                    <a
+                                      href={rec.last_location_ping.maps_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 underline"
+                                      title={`Last ping at ${rec.last_location_ping.readable_time || ''}`}
+                                    >
+                                      Last ({rec.last_location_ping.readable_time || ''})
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+
+                              {(rec.punch_out_location || (rec.punch_out_lat && rec.punch_out_lng)) && (() => {
+                                const outDist = getOfficeDistanceStatus(rec.punch_out_lat, rec.punch_out_lng, data?.office_info, { ip: rec.punch_out_ip, accuracy: rec.punch_out_accuracy }) ||
+                                  (rec.punch_out_distance_label ? {
+                                    label: rec.punch_out_distance_label,
+                                    isAtOffice: rec.punch_out_is_at_office
+                                  } : null);
+                                const outMap = rec.punch_out_maps_url || ((rec.punch_out_lat && rec.punch_out_lng) ? `https://www.google.com/maps?q=${rec.punch_out_lat},${rec.punch_out_lng}` : null);
+                                return (
+                                  <div className="pt-1 border-t border-slate-100 space-y-0.5">
+                                    <div className="flex items-start gap-1">
+                                      <MapPin className="h-3 w-3 text-indigo-500 flex-shrink-0 mt-0.5" />
+                                      <p className="text-slate-700 text-[11px] font-medium line-clamp-1 leading-snug">
+                                        Out: {outDist?.isAtOffice ? 'Thane HQ' : (rec.punch_out_location || `${Number(rec.punch_out_lat).toFixed(4)}, ${Number(rec.punch_out_lng).toFixed(4)}`)}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-[10px] flex-wrap">
+                                      {outDist && (
+                                        <span className={`px-1 rounded font-semibold ${outDist.isAtOffice ? 'text-emerald-700 bg-emerald-50' : 'text-amber-700 bg-amber-50'}`}>
+                                          {outDist.isAtOffice ? '🟢 At Office' : outDist.label}
+                                        </span>
+                                      )}
+                                      {outMap && (
+                                        <a href={outMap} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline flex items-center gap-0.5">
+                                          <ExternalLink className="h-2.5 w-2.5" /> Out Map
+                                        </a>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })() : (
@@ -934,31 +991,98 @@ export default function TeamAttendanceHistory() {
                 )}
               </div>
 
-              {selectedAuditLog.punch_out_location && (
-                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-xs">
-                  <div>
-                    <span className="text-slate-500 font-medium">Punch-Out Place:</span>
-                    <p className="font-semibold text-slate-900 mt-0.5">
-                      {selectedAuditLog.punch_out_location}
-                    </p>
+              {(selectedAuditLog.mid_shift_locations || []).length > 0 && (
+                <div className="p-3.5 bg-sky-50/70 rounded-xl border border-sky-200 space-y-2 text-xs">
+                  <span className="text-sky-900 font-semibold flex items-center justify-between">
+                    <span>In-Between Location Checkpoints ({selectedAuditLog.mid_shift_locations.length})</span>
+                  </span>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {selectedAuditLog.mid_shift_locations.map((cp, idx) => (
+                      <div key={cp.id || idx} className="bg-white p-2 rounded-lg border border-sky-100 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono font-bold text-slate-800">{cp.readable_time || (cp.captured_at || '').slice(11, 16)}</span>
+                            <Badge variant="outline" className="text-[9px] uppercase px-1 py-0">{cp.source || 'periodic'}</Badge>
+                            {cp.distance_label && (
+                              <span className={`text-[10px] font-semibold ${cp.is_at_office ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                {cp.is_at_office ? '🟢 At Office' : cp.distance_label}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-slate-600 truncate mt-0.5">{cp.location_label || (cp.latitude ? `${Number(cp.latitude).toFixed(5)}, ${Number(cp.longitude).toFixed(5)}` : '—')}</p>
+                        </div>
+                        {cp.maps_url && (
+                          <a href={cp.maps_url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline text-[11px] flex-shrink-0 flex items-center gap-0.5">
+                            <ExternalLink className="h-3 w-3" /> Map
+                          </a>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                  {selectedAuditLog.punch_out_lat && selectedAuditLog.punch_out_lng && (
-                    <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-slate-200/80">
-                      <p className="font-mono font-medium text-slate-800">
-                        {selectedAuditLog.punch_out_lat.toFixed(6)}, {selectedAuditLog.punch_out_lng.toFixed(6)}
-                      </p>
-                      <a
-                        href={selectedAuditLog.punch_out_maps_url || `https://www.google.com/maps?q=${selectedAuditLog.punch_out_lat},${selectedAuditLog.punch_out_lng}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-blue-600 underline flex items-center gap-1"
-                      >
-                        <ExternalLink className="h-3 w-3" /> Out Map
-                      </a>
-                    </div>
-                  )}
                 </div>
               )}
+
+              {(selectedAuditLog.punch_out_location || selectedAuditLog.punch_out_lat) && (() => {
+                const modalOutDist = getOfficeDistanceStatus(
+                  selectedAuditLog.punch_out_lat,
+                  selectedAuditLog.punch_out_lng,
+                  data?.office_info,
+                  { ip: selectedAuditLog.punch_out_ip, accuracy: selectedAuditLog.punch_out_accuracy }
+                ) || (selectedAuditLog.punch_out_distance_label ? {
+                  label: selectedAuditLog.punch_out_distance_label,
+                  isAtOffice: selectedAuditLog.punch_out_is_at_office,
+                } : null);
+                return (
+                  <div className="p-3.5 bg-indigo-50/40 rounded-xl border border-indigo-200 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div>
+                        <span className="text-indigo-700 font-medium">Punch-Out Place:</span>
+                        <p className="font-semibold text-slate-900 mt-0.5">
+                          {modalOutDist?.isAtOffice
+                            ? 'Ladhani Education & Migration Services (Thane HQ)'
+                            : (selectedAuditLog.punch_out_location || `${Number(selectedAuditLog.punch_out_lat).toFixed(5)}, ${Number(selectedAuditLog.punch_out_lng).toFixed(5)}`)}
+                        </p>
+                        {modalOutDist?.isAtOffice && selectedAuditLog.punch_out_location && (
+                          <p className="text-[11px] text-slate-500 mt-0.5 font-normal">
+                            Reverse geocoded: {selectedAuditLog.punch_out_location}
+                          </p>
+                        )}
+                      </div>
+                      {modalOutDist && (
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] font-semibold px-2 py-0.5 ${
+                            modalOutDist.isAtOffice
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-amber-50 text-amber-800 border-amber-300'
+                          }`}
+                        >
+                          {modalOutDist.isAtOffice ? '🟢 At Office' : `📍 ${modalOutDist.label}`}
+                        </Badge>
+                      )}
+                    </div>
+                    {selectedAuditLog.punch_out_lat && selectedAuditLog.punch_out_lng && (
+                      <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-indigo-200/80">
+                        <div>
+                          <span className="text-slate-500">Punch-Out GPS Coordinates:</span>
+                          <p className="font-mono font-medium text-slate-800">
+                            {Number(selectedAuditLog.punch_out_lat).toFixed(6)}, {Number(selectedAuditLog.punch_out_lng).toFixed(6)}
+                            {selectedAuditLog.punch_out_accuracy ? ` (±${selectedAuditLog.punch_out_accuracy}m accuracy)` : ''}
+                          </p>
+                        </div>
+                        <a
+                          href={selectedAuditLog.punch_out_maps_url || `https://www.google.com/maps?q=${selectedAuditLog.punch_out_lat},${selectedAuditLog.punch_out_lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium transition-colors"
+                        >
+                          <MapPin className="h-3.5 w-3.5" /> Open Punch-Out Map Pin
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Network & IP Audit */}

@@ -11,6 +11,7 @@ import {
   Award, ShieldCheck, Check, BarChart3, PieChart, Layers,
   Trophy, Zap, ArrowLeft, Briefcase, GraduationCap, Lightbulb,
 } from 'lucide-react';
+import AttendanceExcelExportBar from './AttendanceExcelExportBar';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
@@ -134,6 +135,7 @@ export default function CompanyAttendanceReport({ standalone = false }) {
               {[
                 { key: 'weekly', label: 'Weekly', testid: 'timeframe-weekly-btn' },
                 { key: 'monthly', label: 'Monthly', testid: 'timeframe-monthly-btn' },
+                { key: 'quarterly', label: 'Quarterly', testid: 'timeframe-quarterly-btn' },
                 { key: 'yearly', label: 'Yearly', testid: 'timeframe-yearly-btn' },
                 { key: 'custom', label: 'Custom', testid: 'timeframe-custom-btn' },
               ].map((tf) => (
@@ -208,6 +210,13 @@ export default function CompanyAttendanceReport({ standalone = false }) {
             </Button>
           </div>
         )}
+
+        <div className="mt-3 pt-3 border-t border-slate-100">
+          <AttendanceExcelExportBar
+            defaultDepartment={department}
+            defaultPeriod={timeframe}
+          />
+        </div>
       </Card>
 
       {loading && !data ? (

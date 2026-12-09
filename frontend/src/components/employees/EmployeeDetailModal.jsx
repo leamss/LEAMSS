@@ -165,6 +165,16 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
       .catch(() => setManagerOptions([]));
   }, [editing, editForm.rbac_role, editForm.level_grade, employeeId, token]);
 
+  useEffect(() => {
+    const onLevelsUpdated = () => {
+      axios.get(`${API}/growth-pool/policy-config`, { headers: { Authorization: `Bearer ${token}` } })
+        .then((pRes) => { if (pRes.data?.level_factors?.length) setLevelOptions(pRes.data.level_factors); })
+        .catch(() => {});
+    };
+    window.addEventListener('growth_pool_levels_updated', onLevelsUpdated);
+    return () => window.removeEventListener('growth_pool_levels_updated', onLevelsUpdated);
+  }, [token]);
+
   const deptRoles = useMemo(() => {
     if (!editForm.department) return roles;
     const filtered = roles.filter(r => r.department === editForm.department || r.key === editForm.rbac_role);

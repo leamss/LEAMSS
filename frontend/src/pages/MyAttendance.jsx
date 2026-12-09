@@ -834,7 +834,7 @@ export default function MyAttendance() {
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 underline font-medium"
                   >
-                    <ExternalLink className="h-3 w-3" /> View exact pin on Google Maps
+                    <ExternalLink className="h-3 w-3" /> View Punch-In Pin on Google Maps
                   </a>
                 </div>
               )}
@@ -842,7 +842,7 @@ export default function MyAttendance() {
               {selectedDayDetail.punch_in_ip && (
                 <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between">
                   <span className="text-slate-500 flex items-center gap-1">
-                    <Globe className="h-3 w-3 text-slate-400" /> IP Address:
+                    <Globe className="h-3 w-3 text-slate-400" /> Punch-In IP:
                   </span>
                   <span className="font-mono text-slate-800 font-medium">{selectedDayDetail.punch_in_ip}</span>
                 </div>
@@ -865,7 +865,7 @@ export default function MyAttendance() {
                 return (
                   <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between">
                     <span className="text-slate-500 flex items-center gap-1">
-                      <Building className="h-3.5 w-3.5 text-indigo-600" /> Distance to Office:
+                      <Building className="h-3.5 w-3.5 text-indigo-600" /> Punch-In Proximity:
                     </span>
                     <Badge
                       variant="outline"
@@ -882,6 +882,104 @@ export default function MyAttendance() {
                 );
               })()}
             </div>
+
+            {/* In-Between Shift Checkpoints */}
+            {(selectedDayDetail.mid_shift_locations || []).length > 0 && (
+              <div className="bg-sky-50/70 p-3 rounded-lg border border-sky-200 space-y-2 text-xs">
+                <span className="text-sky-800 font-semibold flex items-center gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-sky-600" /> In-Between Location Checkpoints ({selectedDayDetail.mid_shift_locations.length})
+                </span>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                  {selectedDayDetail.mid_shift_locations.map((cp, i) => (
+                    <div key={cp.id || i} className="bg-white px-2.5 py-1.5 rounded border border-sky-100 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                          <span className="font-mono text-[11px]">{cp.readable_time || (cp.captured_at || '').slice(11, 16)}</span>
+                          <span className="text-[10px] uppercase bg-slate-100 text-slate-600 px-1 rounded">{cp.source || 'periodic'}</span>
+                          {cp.distance_label && (
+                            <span className={`text-[10px] ${cp.is_at_office ? 'text-emerald-700' : 'text-amber-700'}`}>
+                              {cp.is_at_office ? '🟢 At Office' : cp.distance_label}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 truncate">{cp.location_label || (cp.latitude ? `${Number(cp.latitude).toFixed(4)}, ${Number(cp.longitude).toFixed(4)}` : '—')}</p>
+                      </div>
+                      {cp.maps_url && (
+                        <a href={cp.maps_url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-blue-600 underline flex-shrink-0 flex items-center gap-0.5">
+                          <ExternalLink className="h-3 w-3" /> Map
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Punch-Out Location & IP Details */}
+            {(selectedDayDetail.punch_out_location || selectedDayDetail.punch_out_lat || selectedDayDetail.punch_out_ip) && (
+              <div className="bg-indigo-50/50 p-3 rounded-lg border border-indigo-200 space-y-2 text-xs">
+                <div>
+                  <span className="text-indigo-700 font-medium flex items-center gap-1">
+                    <MapPin className="h-3.5 w-3.5 text-indigo-600" /> Punch-Out Location:
+                  </span>
+                  <p className="font-semibold text-slate-800 mt-0.5">
+                    {selectedDayDetail.punch_out_location || (selectedDayDetail.punch_out_lat ? `${selectedDayDetail.punch_out_lat}, ${selectedDayDetail.punch_out_lng}` : '—')}
+                  </p>
+                  {selectedDayDetail.punch_out_accuracy ? (
+                    <p className="text-[10px] text-slate-400 font-mono">Accuracy: ±{selectedDayDetail.punch_out_accuracy}m</p>
+                  ) : null}
+                </div>
+                {selectedDayDetail.punch_out_maps_url && (
+                  <div className="pt-1">
+                    <a
+                      href={selectedDayDetail.punch_out_maps_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 underline font-medium"
+                    >
+                      <ExternalLink className="h-3 w-3" /> View Punch-Out Pin on Google Maps
+                    </a>
+                  </div>
+                )}
+                {selectedDayDetail.punch_out_ip && (
+                  <div className="pt-2 border-t border-indigo-200/80 flex items-center justify-between">
+                    <span className="text-slate-500 flex items-center gap-1">
+                      <Globe className="h-3 w-3 text-slate-400" /> Punch-Out IP:
+                    </span>
+                    <span className="font-mono text-slate-800 font-medium">{selectedDayDetail.punch_out_ip}</span>
+                  </div>
+                )}
+                {(() => {
+                  const outDist = getOfficeDistanceStatus(
+                    selectedDayDetail.punch_out_lat,
+                    selectedDayDetail.punch_out_lng,
+                    null,
+                    { ip: selectedDayDetail.punch_out_ip, accuracy: selectedDayDetail.punch_out_accuracy }
+                  ) || (selectedDayDetail.punch_out_distance_label ? {
+                    label: selectedDayDetail.punch_out_distance_label,
+                    isAtOffice: selectedDayDetail.punch_out_is_at_office
+                  } : null);
+                  if (!outDist) return null;
+                  return (
+                    <div className="pt-2 border-t border-indigo-200/80 flex items-center justify-between">
+                      <span className="text-slate-500 flex items-center gap-1">
+                        <Building className="h-3.5 w-3.5 text-indigo-600" /> Punch-Out Proximity:
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={`text-[10px] font-semibold px-2 py-0.5 ${
+                          outDist.isAtOffice
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : 'bg-amber-50 text-amber-800 border-amber-300'
+                        }`}
+                      >
+                        {outDist.isAtOffice ? '🟢 At Office' : `📍 ${outDist.label}`}
+                      </Badge>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
 
             <div className="flex justify-end pt-1">
               <Button size="sm" variant="outline" onClick={() => setSelectedDayDetail(null)}>Close</Button>

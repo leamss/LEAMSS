@@ -1182,6 +1182,51 @@ async def create_level_factor(
     }
 
 
+@router.delete("/policy-config/level-factors/{level_code}")
+async def delete_level_factor(
+    level_code: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Deletes a custom Growth Pool Level if not a core default and not assigned to any active role/employee."""
+    if not check_is_admin_or_hr_head(current_user):
+        raise HTTPException(status_code=403, detail="Access denied: Only Admin and HR Head may delete level factors.")
+
+    target = str(level_code or "").strip()
+    if target.lower() in ("l1", "l2", "l3", "not eligible"):
+        raise HTTPException(status_code=400, detail=f"Core policy level '{target}' cannot be deleted.")
+
+    config = await get_or_seed_policy_config()
+    existing_levels = list(config.get("level_factors") or DEFAULT_LEVEL_FACTORS)
+    match = next((lf for lf in existing_levels if str(lf.get("level_code", "")).strip().lower() == target.lower()), None)
+    if not match:
+        raise HTTPException(status_code=404, detail=f"Level '{target}' not found.")
+
+    canonical_code = match["level_code"]
+    in_roles = await db["roles"].count_documents({"growth_pool_level": canonical_code, "is_active": {"$ne": False}})
+    if in_roles > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete '{canonical_code}': assigned to {in_roles} active role(s). Reassign those roles first.")
+    in_users = await users_col.count_documents({"level_grade": canonical_code, "status": "active"})
+    if in_users > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete '{canonical_code}': assigned to {in_users} active employee(s). Reassign them first.")
+
+    updated_levels = [lf for lf in existing_levels if lf.get("level_code") != canonical_code]
+    now = datetime.now(timezone.utc)
+    await growth_pool_policy_col.update_one(
+        {"id": config.get("id", "policy_config_v1")},
+        {"$set": {"level_factors": updated_levels, "updated_at": now}},
+    )
+    await record_growth_pool_audit(
+        action="DELETE_LEVEL_FACTOR",
+        category="Level Factors",
+        summary=f"Deleted custom level {canonical_code}",
+        current_user=current_user,
+        details={"deleted": match, "remaining_count": len(updated_levels)},
+        now=now,
+    )
+    await auto_recalculate_open_pools(current_user=current_user, reason=f"Custom level {canonical_code} removed")
+    return {"status": "success", "message": f"Level '{canonical_code}' removed.", "level_factors": updated_levels}
+
+
 @router.put("/policy-config/scorecard-rules")
 async def update_scorecard_rules(
     payload: ScorecardRulesUpdatePayload,
