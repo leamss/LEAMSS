@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import string
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from core.auth import get_password_hash
+from core.auth import get_password_hash, verify_password
 from core.database import db, users_col
 from core.email_service import send_email
 from core.mail_dispatch import dispatch_email
@@ -141,9 +142,34 @@ async def provision_and_email_client_credentials(
     name_clean = client_name.strip() if client_name else "Valued Client"
     now = datetime.now(timezone.utc)
 
-    # 1. Check if user already exists in users_col
+    # 1. Check if user already exists in users_col (escape regex special chars in email)
     existing_user = await users_col.find_one(
-        {"email": {"$regex": f"^{email_clean}$", "$options": "i"}}
+        {"email": {"$regex": f"^{re.escape(email_clean)}$", "$options": "i"}}
+    )
+    mini_portal = None
+    try:
+        mini_portal = await db[MINI_PORTAL_COLL].find_one({"client_email": email_clean})
+    except Exception:
+        mini_portal = None
+
+    pa_doc = None
+    if pa_id:
+        try:
+            pa_doc = await db["pre_assessments"].find_one({"id": pa_id}, {"_id": 0, "client_temp_password": 1})
+        except Exception:
+            pa_doc = None
+
+    stored_temp_candidates = [
+        (mini_portal or {}).get("temp_password"),
+        (pa_doc or {}).get("client_temp_password"),
+    ]
+    reusable_temp_password = next(
+        (
+            str(pw).strip()
+            for pw in stored_temp_candidates
+            if pw and str(pw).strip() not in ("", "Use your existing password", "None")
+        ),
+        None,
     )
 
     is_new_user = False
@@ -175,21 +201,33 @@ async def provision_and_email_client_credentials(
         user_record = new_user
         logger.info(f"Created new client account {email_clean} (id: {user_id})")
     else:
-        user_record = existing_user
+        user_record = dict(existing_user)
         user_id = existing_user.get("id") or str(existing_user.get("_id"))
-        # If user exists but has no password or password_hash set, set one
-        if not existing_user.get("password") and not existing_user.get("password_hash") and not existing_user.get("hashed_password"):
+        stored_hash = (
+            existing_user.get("password")
+            or existing_user.get("password_hash")
+            or existing_user.get("hashed_password")
+        )
+        existing_role = (existing_user.get("role") or existing_user.get("rbac_role") or "").lower()
+
+        if reusable_temp_password and stored_hash and verify_password(reusable_temp_password, stored_hash):
+            raw_password = reusable_temp_password
+        elif not stored_hash or existing_role in ("client", ""):
             raw_password = generate_temp_password()
             hashed_password = get_password_hash(raw_password)
             await users_col.update_one(
                 {"id": user_id},
                 {"$set": {"password": hashed_password, "password_hash": hashed_password, "updated_at": now}}
             )
-            logger.info(f"Updated password for client {email_clean}")
+            user_record["password"] = hashed_password
+            user_record["password_hash"] = hashed_password
+            logger.info(f"Synced portal password for client {email_clean}")
+        elif reusable_temp_password:
+            raw_password = reusable_temp_password
 
     # 2. Synchronize with client_mini_portals so /client-portal/login also works
     try:
-        mini_portal = await db[MINI_PORTAL_COLL].find_one({"client_email": email_clean})
+        synced_hash = user_record.get("password_hash") or user_record.get("password")
         if not mini_portal:
             portal_id = str(uuid.uuid4())
             mini_doc = {
@@ -201,19 +239,22 @@ async def provision_and_email_client_credentials(
                 "country": country,
                 "service_type": service_type,
                 "temp_password": raw_password or "Use your existing password",
-                "password_hash": user_record.get("password_hash") or user_record.get("password"),
+                "password_hash": synced_hash,
                 "status": "active",
                 "locked": False,
                 "created_at": now,
                 "updated_at": now,
             }
             await db[MINI_PORTAL_COLL].insert_one(mini_doc)
-        elif raw_password:
+        elif raw_password and (
+            mini_portal.get("temp_password") != raw_password
+            or mini_portal.get("password_hash") != synced_hash
+        ):
             await db[MINI_PORTAL_COLL].update_one(
                 {"client_email": email_clean},
                 {"$set": {
                     "temp_password": raw_password,
-                    "password_hash": user_record.get("password_hash") or user_record.get("password"),
+                    "password_hash": synced_hash,
                     "updated_at": now,
                 }}
             )
@@ -396,10 +437,10 @@ async def send_payment_link_and_login_details_email(
 
     # Get temporary password if available
     raw_password = creds_res.get("raw_password")
-    if not raw_password:
+    if not raw_password or raw_password == "Use your existing password":
         mini = await db[MINI_PORTAL_COLL].find_one({"client_email": client_email})
-        if mini and mini.get("temp_password"):
-            raw_password = mini.get("temp_password")
+        candidate = (mini or {}).get("temp_password") or pa.get("client_temp_password")
+        raw_password = candidate if (candidate and candidate != "Use your existing password") else None
 
     login_url = f"{resolved_frontend}/login"
 
@@ -580,17 +621,20 @@ async def send_payment_link_and_login_details_email(
         "payment_url": payment_url,
         "status": email_status,
     }
+    pa_set_fields = {
+        "payment_link_emailed_to": client_email,
+        "payment_link_emailed_at": datetime.now(timezone.utc),
+        "client_login_email": client_email,
+        "updated_at": datetime.now(timezone.utc),
+    }
+    if raw_password and raw_password != "Use your existing password":
+        pa_set_fields["client_temp_password"] = raw_password
+
     await pre_assessments_col.update_one(
         {"id": pa_id},
         {
             "$push": {"audit_log": audit_entry},
-            "$set": {
-                "payment_link_emailed_to": client_email,
-                "payment_link_emailed_at": datetime.now(timezone.utc),
-                "client_login_email": client_email,
-                "client_temp_password": raw_password,
-                "updated_at": datetime.now(timezone.utc),
-            }
+            "$set": pa_set_fields,
         }
     )
 
