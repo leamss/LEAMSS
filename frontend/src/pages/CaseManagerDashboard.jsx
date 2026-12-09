@@ -91,7 +91,6 @@ const CaseManagerDashboard = () => {
   const [cmFieldValues, setCmFieldValues] = useState({});
   const [cmUploading, setCmUploading] = useState(null);
  const [stepDocuments, setStepDocuments] = useState([]);
-  const [remarkOpenSignal, setRemarkOpenSignal] = useState(0);
   const [caseSectionTab, setCaseSectionTab] = useState('workflow');
   const getAuthHeader = () => ({
     headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
@@ -1004,57 +1003,6 @@ const loadCaseDetails = async (caseId) => {
                 <p className="text-sm text-slate-600">Partner</p>
                 <p className="font-medium text-gray-900">{selectedCase.partner_name}</p>
               </div>
-            </div>
-            <div className="mt-4 pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide flex items-center gap-1.5">
-                  <MessageSquare className="h-3.5 w-3.5 text-[#2a777a]" />
-                  Last Remark
-                  {selectedCase.latest_remark?.note_type && (
-                    <Badge variant="outline" className="text-[10px] font-semibold bg-amber-50 text-amber-800 border-amber-200">
-                      {selectedCase.latest_remark.note_type}
-                    </Badge>
-                  )}
-                </p>
-                {selectedCase.latest_remark ? (
-                  <div className="mt-1">
-                    <p className="text-sm text-slate-800 whitespace-pre-wrap">{selectedCase.latest_remark.content}</p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {selectedCase.latest_remark.author_name || 'Case Manager'}
-                      {selectedCase.latest_remark.author_role ? ` · ${selectedCase.latest_remark.author_role}` : ''}
-                      {(selectedCase.latest_remark.date_display || selectedCase.latest_remark.created_at) && (
-                        <>
-                          {' • '}
-                          {selectedCase.latest_remark.date_display ||
-                            new Date(selectedCase.latest_remark.created_at).toLocaleDateString()}
-                          {selectedCase.latest_remark.time_display ? ` • ${selectedCase.latest_remark.time_display}` : ''}
-                        </>
-                      )}
-                    </p>
-                  </div>
-                ) : (
-                  <p className="text-sm text-slate-400 mt-1">No remarks added yet.</p>
-                )}
-              </div>
-              {!isDocsOnlyGrant && canUpdateCase && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="shrink-0 border-[#2a777a]/40 text-[#2a777a] hover:bg-[#2a777a]/10"
-                  onClick={() => {
-                    setCaseSectionTab('remarks');
-                    setRemarkOpenSignal((s) => s + 1);
-                    setTimeout(() => {
-                      document.getElementById('case-remarks-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }, 50);
-                  }}
-                  data-testid="case-info-add-remark-btn"
-                >
-                  <Plus className="mr-1.5 h-3.5 w-3.5" />
-                  {selectedCase.latest_remark ? `Add / View Remarks (${selectedCase.remarks_count || 1})` : 'Add Remark'}
-                </Button>
-              )}
             </div>
           </Card>
 
@@ -2059,7 +2007,6 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               caseId={selectedCase.id}
               token={localStorage.getItem('token')}
               currentUser={user}
-              openComposerSignal={remarkOpenSignal}
               onNotesChange={(updatedNotes) => {
                 const list = Array.isArray(updatedNotes) ? updatedNotes : [];
                 const newestFirst = [...list].sort((a, b) =>

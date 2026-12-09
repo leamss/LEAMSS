@@ -94,13 +94,13 @@ async def get_case_timeline(case_id: str, current_user: dict = Depends(get_curre
             "color": "orange"
         })
 
-    # 5. Notes
+    # 5. Remarks
     notes = await case_notes_col.find({"case_id": case_id}, {"_id": 0}).to_list(50)
     for n in notes:
         ts = n.get("created_at")
         events.append({
-            "type": "note_added", "icon": "note",
-            "title": f"Note by {n.get('author_name', '')}",
+            "type": "remark_added", "icon": "note",
+            "title": f"Remark by {n.get('author_name', '')}",
             "description": n.get("content", "")[:150],
             "timestamp": ts.isoformat() if isinstance(ts, datetime) else str(ts),
             "color": "yellow"
