@@ -91,6 +91,7 @@ const CaseManagerDashboard = () => {
   const [cmFieldValues, setCmFieldValues] = useState({});
   const [cmUploading, setCmUploading] = useState(null);
  const [stepDocuments, setStepDocuments] = useState([]);
+  const [remarkOpenSignal, setRemarkOpenSignal] = useState(0);
   const getAuthHeader = () => ({
     headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
   });
@@ -849,6 +850,32 @@ const loadCaseDetails = async (caseId) => {
                   <p className="text-sm text-slate-600">{caseItem.client_email}</p>
                   <p className="text-sm text-slate-600 mt-2">Product: {caseItem.product_name}</p>
                   <p className="text-sm text-slate-500">Partner: {caseItem.partner_name}</p>
+                  {caseItem.latest_remark && (
+                    <div
+                      className="mt-2.5 p-2.5 rounded-md bg-amber-50/70 border border-amber-200/80 text-xs max-w-2xl"
+                      data-testid={`case-card-latest-remark-${caseItem.id}`}
+                    >
+                      <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-900">
+                          <MessageSquare className="h-3 w-3 text-amber-700" />
+                          Last Remark
+                          {caseItem.latest_remark.note_type ? ` · ${caseItem.latest_remark.note_type}` : ''}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {caseItem.latest_remark.author_name || 'Case Manager'}
+                          {(caseItem.latest_remark.date_display || caseItem.latest_remark.created_at) && (
+                            <>
+                              {' • '}
+                              {caseItem.latest_remark.date_display ||
+                                new Date(caseItem.latest_remark.created_at).toLocaleDateString()}
+                              {caseItem.latest_remark.time_display ? ` ${caseItem.latest_remark.time_display}` : ''}
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <p className="text-slate-700 line-clamp-2">{caseItem.latest_remark.content}</p>
+                    </div>
+                  )}
                   {caseItem.access_via_temporary_grant && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-emerald-800">
                       <span>Granted by {caseItem.temporary_grant_granted_by}</span>
@@ -969,6 +996,56 @@ const loadCaseDetails = async (caseId) => {
                 <p className="text-sm text-slate-600">Partner</p>
                 <p className="font-medium text-gray-900">{selectedCase.partner_name}</p>
               </div>
+            </div>
+            <div className="mt-4 pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide flex items-center gap-1.5">
+                  <MessageSquare className="h-3.5 w-3.5 text-[#2a777a]" />
+                  Last Remark
+                  {selectedCase.latest_remark?.note_type && (
+                    <Badge variant="outline" className="text-[10px] font-semibold bg-amber-50 text-amber-800 border-amber-200">
+                      {selectedCase.latest_remark.note_type}
+                    </Badge>
+                  )}
+                </p>
+                {selectedCase.latest_remark ? (
+                  <div className="mt-1">
+                    <p className="text-sm text-slate-800 whitespace-pre-wrap">{selectedCase.latest_remark.content}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {selectedCase.latest_remark.author_name || 'Case Manager'}
+                      {selectedCase.latest_remark.author_role ? ` · ${selectedCase.latest_remark.author_role}` : ''}
+                      {(selectedCase.latest_remark.date_display || selectedCase.latest_remark.created_at) && (
+                        <>
+                          {' • '}
+                          {selectedCase.latest_remark.date_display ||
+                            new Date(selectedCase.latest_remark.created_at).toLocaleDateString()}
+                          {selectedCase.latest_remark.time_display ? ` • ${selectedCase.latest_remark.time_display}` : ''}
+                        </>
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-400 mt-1">No remarks added yet.</p>
+                )}
+              </div>
+              {!isDocsOnlyGrant && canUpdateCase && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 border-[#2a777a]/40 text-[#2a777a] hover:bg-[#2a777a]/10"
+                  onClick={() => {
+                    setRemarkOpenSignal((s) => s + 1);
+                    setTimeout(() => {
+                      document.getElementById('case-remarks-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 50);
+                  }}
+                  data-testid="case-info-add-remark-btn"
+                >
+                  <Plus className="mr-1.5 h-3.5 w-3.5" />
+                  {selectedCase.latest_remark ? `Add / View Remarks (${selectedCase.remarks_count || 1})` : 'Add Remark'}
+                </Button>
+              )}
             </div>
           </Card>
 
@@ -1903,8 +1980,35 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               </div>
             </Card>
           )}
-          {/* Case Notes & Tags */}
-          <CaseNotesAndTags caseId={selectedCase.id} token={localStorage.getItem('token')} />
+          {/* Case Remarks, Notes & Tags */}
+          <div id="case-remarks-section">
+            <CaseNotesAndTags
+              caseId={selectedCase.id}
+              token={localStorage.getItem('token')}
+              currentUser={user}
+              openComposerSignal={remarkOpenSignal}
+              onNotesChange={(updatedNotes) => {
+                const list = Array.isArray(updatedNotes) ? updatedNotes : [];
+                const newestFirst = [...list].sort((a, b) =>
+                  String(b.created_at || '').localeCompare(String(a.created_at || ''))
+                );
+                const latest = newestFirst[0] || null;
+                const count = list.length;
+                setSelectedCase((prev) =>
+                  prev && prev.id === selectedCase.id
+                    ? { ...prev, latest_remark: latest, remarks_count: count }
+                    : prev
+                );
+                setCases((prev) =>
+                  prev.map((c) =>
+                    c.id === selectedCase.id
+                      ? { ...c, latest_remark: latest, remarks_count: count }
+                      : c
+                  )
+                );
+              }}
+            />
+          </div>
 
           {/* Case Timeline */}
           <Card className="p-6">

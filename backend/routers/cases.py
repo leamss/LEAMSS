@@ -6,9 +6,10 @@ from typing import List
 from core.database import (
     cases_col, case_steps_col, users_col, products_col, documents_col,
     additional_doc_requests_col, notifications_col, audit_logs_col,
-    information_sheets_col, workflow_steps_col, case_transfers_col, db
+    information_sheets_col, workflow_steps_col, case_transfers_col, case_notes_col, db
 )
 pre_assessments_col = db["pre_assessments"]
+from routers.case_notes import serialize_case_note
 from core.auth import (
     get_current_user,
     has_case_manager_portal_access,
@@ -161,6 +162,7 @@ async def _enrich_cases(cases):
     products_list = await products_col.find({"id": {"$in": list(product_ids)}}, {"_id": 0}).to_list(500) if product_ids else []
     all_steps = await case_steps_col.find({"case_id": {"$in": case_ids}}, {"_id": 0}).to_list(5000)
     all_docs = await additional_doc_requests_col.find({"case_id": {"$in": case_ids}}, {"_id": 0}).to_list(5000)
+    all_notes = await case_notes_col.find({"case_id": {"$in": case_ids}}, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
     # Batch fetch linked pre-assessments
     pa_ids = [c["pre_assessment_id"] for c in cases if c.get("pre_assessment_id")]
@@ -186,6 +188,15 @@ async def _enrich_cases(cases):
     docs_map = {}
     for d in all_docs:
         docs_map.setdefault(d["case_id"], []).append(d)
+    latest_remark_map = {}
+    remarks_count_map = {}
+    for n in all_notes:
+        cid = n.get("case_id")
+        if not cid:
+            continue
+        remarks_count_map[cid] = remarks_count_map.get(cid, 0) + 1
+        if cid not in latest_remark_map:
+            latest_remark_map[cid] = serialize_case_note(n)
     
     for case in cases:
         client = users_map.get(case.get("client_id"))
@@ -266,6 +277,8 @@ async def _enrich_cases(cases):
                 if isinstance(doc.get(f), datetime):
                     doc[f] = doc[f].isoformat()
         case["additional_doc_requests"] = additional_docs
+        case["latest_remark"] = latest_remark_map.get(case["id"])
+        case["remarks_count"] = remarks_count_map.get(case["id"], 0)
         
         for f in ["created_at", "updated_at", "client_occupation_accepted_at", "client_occupation_rejected_at"]:
             if isinstance(case.get(f), datetime):
@@ -846,6 +859,9 @@ async def get_case(case_id: str, current_user: dict = Depends(get_current_user))
             if isinstance(doc.get(f), datetime):
                 doc[f] = doc[f].isoformat()
     case["additional_doc_requests"] = additional_docs
+    case_notes_list = await case_notes_col.find({"case_id": case["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    case["latest_remark"] = serialize_case_note(case_notes_list[0]) if case_notes_list else None
+    case["remarks_count"] = len(case_notes_list)
     
     for f in ["created_at", "updated_at"]:
         if isinstance(case.get(f), datetime):
