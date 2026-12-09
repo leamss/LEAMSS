@@ -9,7 +9,7 @@ import {
   Loader2, Calendar, Check, Send, Info, MapPin,
   ExternalLink, Globe, Building, Laptop, Users, User, MessageSquare,
   PhoneCall, Coffee, Utensils, BookOpen, Sparkles, History,
-  ChevronDown, ChevronUp, Plus
+  ChevronDown, ChevronUp, Plus, FileText
 } from 'lucide-react';
 import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../../utils/officeLocation';
 import ActivityAuditModal from './ActivityAuditModal';
@@ -119,6 +119,58 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   const [showNoteModal, setShowNoteModal] = useState(false);
   const [pendingActivity, setPendingActivity] = useState(null);
   const [activityNoteInput, setActivityNoteInput] = useState('');
+
+  // Inline Attendance Regularization state (so employees can raise from Home or Attendance page directly)
+  const [showRegModal, setShowRegModal] = useState(false);
+  const [regDate, setRegDate] = useState(getTodayIstStr());
+  const [regType, setRegType] = useState('auto_punch_out_correction');
+  const [regPunchIn, setRegPunchIn] = useState('');
+  const [regPunchOut, setRegPunchOut] = useState('');
+  const [regReason, setRegReason] = useState('');
+  const [regSubmitting, setRegSubmitting] = useState(false);
+
+  const openRegModal = (dateStr, typeStr) => {
+    setRegDate(dateStr || data?.last_auto_punch_out_date || data?.today || getTodayIstStr());
+    setRegType(typeStr || (data?.last_auto_punch_out_date ? 'auto_punch_out_correction' : 'system_error_punch_in'));
+    setRegPunchIn('');
+    setRegPunchOut('');
+    setRegReason('');
+    setShowRegModal(true);
+  };
+
+  const handleSubmitRegularization = async () => {
+    if (regReason.trim().length < 10) {
+      toast.error('Reason must be at least 10 characters');
+      return;
+    }
+    if (regType === 'auto_punch_out_correction' && !regPunchOut) {
+      toast.error('Please enter your real Punch Out time');
+      return;
+    }
+    if (regType === 'system_error_punch_in' && !regPunchIn) {
+      toast.error('Please enter your real Punch In time');
+      return;
+    }
+    setRegSubmitting(true);
+    try {
+      const token = localStorage.getItem('token');
+      await axios.post(`${API}/attendance/regularize`, {
+        date: regDate,
+        reason: regReason.trim(),
+        request_type: regType,
+        correct_punch_in: ['missed_punch', 'wrong_time', 'system_error_punch_in', 'system_error'].includes(regType) && regPunchIn ? regPunchIn : null,
+        correct_punch_out: ['missed_punch', 'wrong_time', 'auto_punch_out_correction', 'system_error'].includes(regType) && regPunchOut ? regPunchOut : null,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success('✅ Regularization submitted to your Manager / HR Head for approval');
+      setShowRegModal(false);
+      await fetchStatus();
+      window.dispatchEvent(new Event('shift_updated'));
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to submit regularization');
+    } finally {
+      setRegSubmitting(false);
+    }
+  };
 
   const lastFetchRef = useRef(0);
   const dataRef = useRef(null);
@@ -568,12 +620,15 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
               Real Out Pending Approval
             </Badge>
           ) : (
-            <a
-              href={`/portal/attendance?regularize=${encodeURIComponent(data.last_auto_punch_out_date)}&type=auto_punch_out_correction`}
-              className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap"
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => openRegModal(data.last_auto_punch_out_date, 'auto_punch_out_correction')}
+              className="h-7 px-2.5 text-[11px] bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap"
+              data-testid="banner-submit-real-out-btn"
             >
               Submit Real Out Time
-            </a>
+            </Button>
           )}
         </div>
       )}
@@ -582,12 +637,14 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
           <span>
             <strong>Missed Check-Out Flagged ({data.last_missed_checkout_date}):</strong> You forgot to punch out on that day. Please submit an attendance regularization.
           </span>
-          <a
-            href={`/portal/attendance?regularize=${encodeURIComponent(data.last_missed_checkout_date)}&type=missed_punch`}
-            className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold whitespace-nowrap"
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => openRegModal(data.last_missed_checkout_date, 'missed_punch')}
+            className="h-7 px-2.5 text-[11px] bg-rose-600 hover:bg-rose-700 text-white font-semibold whitespace-nowrap"
           >
             Raise Regularization
-          </a>
+          </Button>
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-3 border-t border-slate-200/80 text-xs">
@@ -720,12 +777,21 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                 )}
               </div>
             </div>
-            <div className="flex gap-2">
+            <div className="flex gap-2 flex-wrap">
               <Button onClick={() => handlePunchIn('office')} disabled={punching} className="bg-emerald-600 hover:bg-emerald-700" data-testid="punch-in-office-btn">
                 <LogIn className="h-4 w-4 mr-1.5" /> Punch In (Office)
               </Button>
               <Button onClick={() => handlePunchIn('wfh')} disabled={punching} variant="outline" data-testid="punch-in-wfh-btn">
                 <LogIn className="h-4 w-4 mr-1.5" /> WFH
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => openRegModal(data?.last_auto_punch_out_date || data?.today, data?.last_auto_punch_out_date ? 'auto_punch_out_correction' : 'system_error_punch_in')}
+                className="border-amber-300 text-amber-900 hover:bg-amber-50"
+                data-testid="widget-regularize-btn"
+              >
+                <FileText className="h-4 w-4 mr-1.5" /> Request Regularization
               </Button>
             </div>
           </div>
@@ -1187,7 +1253,17 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                 })()}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openRegModal(data?.last_auto_punch_out_date || data?.today, data?.last_auto_punch_out_date ? 'auto_punch_out_correction' : 'system_error_punch_in')}
+                  className="border-amber-300 text-amber-900 bg-white hover:bg-amber-50 text-xs"
+                  data-testid="widget-regularize-in-progress-btn"
+                >
+                  <FileText className="h-3.5 w-3.5 mr-1.5" /> Request Regularization
+                </Button>
                 <Button onClick={() => handlePunchOut(false)} disabled={punching} className={canPunchOut ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-600 hover:bg-slate-700'} data-testid="punch-out-btn">
                   <LogOut className="h-4 w-4 mr-1.5" /> Punch Out
                 </Button>
@@ -1349,7 +1425,17 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                       </Badge>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openRegModal(log?.date || data?.today, log?.auto_punched_out ? 'auto_punch_out_correction' : 'wrong_time')}
+                        className="h-7 text-[11px] bg-white hover:bg-amber-50 border-amber-300 text-amber-900 flex items-center gap-1 shadow-2xs"
+                        data-testid="widget-regularize-completed-btn"
+                      >
+                        <FileText className="h-3 w-3 text-amber-600" />
+                        Raise Regularization
+                      </Button>
                       <Button
                         size="sm"
                         variant="outline"
@@ -1747,6 +1833,96 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
               >
                 {changingActivity ? 'Switching...' : 'Switch Activity'}
               </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* ── INLINE ATTENDANCE REGULARIZATION MODAL ── */}
+      {showRegModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60" onClick={() => setShowRegModal(false)}>
+          <Card className="w-full max-w-md p-5 bg-white shadow-xl rounded-2xl space-y-3 border border-slate-200" onClick={(e) => e.stopPropagation()} data-testid="widget-regularize-modal">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                <FileText className="h-4 w-4 text-amber-600" /> Request Attendance Regularization
+              </h3>
+              <button type="button" onClick={() => setShowRegModal(false)} className="text-slate-400 hover:text-slate-600 text-sm">✕</button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="font-semibold text-slate-700 uppercase">Date</label>
+                <input
+                  type="date"
+                  value={regDate}
+                  max={getTodayIstStr()}
+                  onChange={(e) => setRegDate(e.target.value)}
+                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 uppercase">Issue Type</label>
+                <select
+                  value={regType}
+                  onChange={(e) => setRegType(e.target.value)}
+                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                >
+                  <option value="auto_punch_out_correction">Auto Punch-Out (11:00 PM) — Enter Real Out Time</option>
+                  <option value="system_error_punch_in">Technical / System Error on Punch In</option>
+                  <option value="system_error">Technical / System Error (In &amp; Out)</option>
+                  <option value="missed_punch">Missed punch / Forgot to punch</option>
+                  <option value="wrong_time">Wrong punch time</option>
+                  <option value="lwp_dispute">LWP dispute (was on duty)</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                {['missed_punch', 'wrong_time', 'system_error_punch_in', 'system_error'].includes(regType) && (
+                  <div className={regType === 'system_error_punch_in' ? 'col-span-2' : ''}>
+                    <label className="font-semibold text-slate-700 uppercase">
+                      {regType === 'system_error_punch_in' ? 'Real Punch In *' : 'Punch In (optional)'}
+                    </label>
+                    <input
+                      type="time"
+                      value={regPunchIn}
+                      onChange={(e) => setRegPunchIn(e.target.value)}
+                      className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                    />
+                  </div>
+                )}
+                {['missed_punch', 'wrong_time', 'auto_punch_out_correction', 'system_error'].includes(regType) && (
+                  <div className={regType === 'auto_punch_out_correction' ? 'col-span-2' : ''}>
+                    <label className="font-semibold text-slate-700 uppercase">
+                      {regType === 'auto_punch_out_correction' ? 'Real Punch Out *' : 'Punch Out (optional)'}
+                    </label>
+                    <input
+                      type="time"
+                      value={regPunchOut}
+                      onChange={(e) => setRegPunchOut(e.target.value)}
+                      className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                    />
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 uppercase">
+                  Reason <span className="text-slate-400">(min 10 chars)</span>
+                </label>
+                <textarea
+                  value={regReason}
+                  onChange={(e) => setRegReason(e.target.value)}
+                  rows={3}
+                  placeholder="Describe the real punch time or technical error..."
+                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Original system/auto 11:00 PM records remain preserved in the Manager &amp; Admin audit trail.
+              </p>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="outline" size="sm" onClick={() => setShowRegModal(false)}>Cancel</Button>
+                <Button type="button" size="sm" onClick={handleSubmitRegularization} disabled={regSubmitting || regReason.trim().length < 10} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                  {regSubmitting ? 'Submitting...' : 'Submit Request'}
+                </Button>
+              </div>
             </div>
           </Card>
         </div>

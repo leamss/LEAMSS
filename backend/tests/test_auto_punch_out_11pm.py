@@ -55,6 +55,15 @@ def test_office_wifi_ip_and_coarse_gps_detection():
     assert manali_info["distance_label"] == "At Office"
     assert manali_info["verified_by"] == "gps_and_wifi"
 
+    # Remote GPS (18.1 km away) with high ISP accuracy (20000m) must NEVER be overridden to At Office
+    remote_high_acc = compute_office_distance_info(
+        19.2470, 73.1360,
+        ip_address="202.177.238.110",
+        accuracy=20000,
+    )
+    assert remote_high_acc["is_at_office"] is False
+    assert "away from Office" in remote_high_acc["distance_label"]
+
 
 def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
     loop = asyncio.new_event_loop()

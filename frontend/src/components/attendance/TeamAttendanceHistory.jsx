@@ -836,10 +836,16 @@ export default function TeamAttendanceHistory() {
 
                               {isInProgress && rec.last_location_ping && (() => {
                                 const lp = rec.last_location_ping;
-                                const liveAtOffice = Boolean(lp.is_at_office);
+                                const distMeters = lp.distance_meters !== null && lp.distance_meters !== undefined ? Number(lp.distance_meters) : null;
+                                const liveAtOffice = Boolean(lp.is_at_office) && (distMeters === null || distMeters <= 3000);
+                                const rawLivePlace = lp.raw_location_label || (
+                                  lp.location_label && !String(lp.location_label).startsWith('Ladhani Education')
+                                    ? lp.location_label
+                                    : null
+                                );
                                 const livePlace = liveAtOffice
-                                  ? 'Thane HQ'
-                                  : (lp.location_label || (lp.latitude && lp.longitude ? `${Number(lp.latitude).toFixed(4)}, ${Number(lp.longitude).toFixed(4)}` : 'Tracked'));
+                                  ? (distMeters !== null && distMeters > 350 && rawLivePlace ? rawLivePlace : 'Thane HQ')
+                                  : (rawLivePlace || lp.location_label || (lp.latitude && lp.longitude ? `${Number(lp.latitude).toFixed(4)}, ${Number(lp.longitude).toFixed(4)}` : 'Tracked'));
                                 const liveMap = lp.maps_url || (lp.latitude && lp.longitude ? `https://www.google.com/maps?q=${lp.latitude},${lp.longitude}` : null);
                                 return (
                                   <div className="mt-1.5 pt-1.5 border-t border-slate-100 space-y-0.5" data-testid={`live-location-${rec.id}`}>
@@ -848,7 +854,7 @@ export default function TeamAttendanceHistory() {
                                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                         Live{lp.readable_time ? ` · ${lp.readable_time}` : ''}
                                       </span>
-                                      <span className="text-[11px] font-medium text-slate-700 truncate max-w-[155px]" title={lp.location_label || livePlace}>
+                                      <span className="text-[11px] font-medium text-slate-700 truncate max-w-[155px]" title={rawLivePlace || lp.location_label || livePlace}>
                                         {livePlace}
                                       </span>
                                     </div>

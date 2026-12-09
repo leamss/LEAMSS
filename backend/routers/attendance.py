@@ -187,6 +187,7 @@ async def _resolve_location_snapshot(
         latitude, longitude, off_lat, off_lng, off_radius, off_name,
         ip_address=resolved_ip, accuracy=accuracy, office_allowed_ips=effective_office_ips,
     )
+    raw_label = location_label or resolved_label
     if off_info.get("is_at_office"):
         resolved_label = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
 
@@ -195,11 +196,13 @@ async def _resolve_location_snapshot(
         "longitude": longitude,
         "accuracy": accuracy,
         "location_label": resolved_label,
+        "raw_location_label": raw_label,
         "maps_url": resolved_maps,
         "ip_address": resolved_ip,
         "distance_meters": off_info.get("distance_meters"),
         "distance_label": off_info.get("distance_label"),
         "is_at_office": off_info.get("is_at_office"),
+        "verified_by": off_info.get("verified_by"),
         "office_name": off_name,
         "office_address": off_addr,
         "office_lat": off_lat,
@@ -257,11 +260,13 @@ async def _append_mid_shift_ping(
         "longitude": snap.get("longitude"),
         "accuracy": snap.get("accuracy"),
         "location_label": snap.get("location_label"),
+        "raw_location_label": snap.get("raw_location_label") or snap.get("location_label"),
         "maps_url": snap.get("maps_url"),
         "ip_address": snap.get("ip_address"),
         "distance_meters": snap.get("distance_meters"),
         "distance_label": snap.get("distance_label"),
         "is_at_office": snap.get("is_at_office"),
+        "verified_by": snap.get("verified_by"),
         "notes": notes,
     }
     await attendance_logs_col.update_one(
@@ -2267,6 +2272,38 @@ async def get_team_attendance_history(
                 if out_is_off:
                     out_loc_resolved = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
 
+        # Re-evaluate latest live checkpoint with current office geofence & Wi-Fi rules
+        last_ping = log.get("last_location_ping")
+        if isinstance(last_ping, dict) and (
+            (last_ping.get("latitude") is not None and last_ping.get("longitude") is not None)
+            or last_ping.get("ip_address")
+        ):
+            off_info_live = compute_office_distance_info(
+                last_ping.get("latitude"),
+                last_ping.get("longitude"),
+                off_lat,
+                off_lng,
+                off_radius,
+                off_name,
+                ip_address=last_ping.get("ip_address"),
+                accuracy=last_ping.get("accuracy"),
+                office_allowed_ips=effective_office_ips,
+            )
+            if off_info_live.get("distance_meters") is not None or off_info_live.get("is_at_office") is not None:
+                live_at_off = bool(off_info_live.get("is_at_office"))
+                last_ping = {
+                    **last_ping,
+                    "distance_meters": off_info_live.get("distance_meters"),
+                    "distance_label": off_info_live.get("distance_label"),
+                    "is_at_office": live_at_off,
+                    "verified_by": off_info_live.get("verified_by"),
+                    "location_label": (
+                        "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
+                        if live_at_off
+                        else (last_ping.get("raw_location_label") or last_ping.get("location_label"))
+                    ),
+                }
+
         timeline = log.get("activity_timeline") or []
         curr_act = log.get("current_activity", "working" if rec_status == "in_progress" else "punched_out")
         curr_started = log.get("current_activity_started_at") or log.get("punch_in_at")
@@ -2340,7 +2377,7 @@ async def get_team_attendance_history(
             "punch_out_is_at_office": out_is_off,
             "mid_shift_locations": log.get("mid_shift_locations") or [],
             "mid_shift_locations_count": len(log.get("mid_shift_locations") or []),
-            "last_location_ping": log.get("last_location_ping"),
+            "last_location_ping": last_ping,
             "office_name": off_name,
             "office_address": off_addr,
             "notes_in": log.get("notes_in"),

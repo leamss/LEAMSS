@@ -152,11 +152,11 @@ def compute_office_distance_info(
         and dist <= (effective_radius + min(acc_val, 150.0))
     )
 
-    # Office Wi-Fi IP match handles desktop browser ISP geolocation drift (e.g. 854m with +-2553m accuracy)
+    # Office Wi-Fi IP match handles desktop browser ISP geolocation drift (up to ~3km coarse drift)
     wifi_verified = ip_matched and (
         dist is None
-        or dist <= 5000
-        or (acc_val is not None and dist <= acc_val + effective_radius)
+        or dist <= 3000
+        or (acc_val is not None and acc_val <= 3500 and dist <= min(acc_val, 3000.0) + effective_radius)
     )
 
     if dist is None and not wifi_verified:
