@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Card } from '@/components/ui/card';
@@ -21,17 +21,22 @@ const InfoSheetEditor = ({ caseData, API, getAuthHeader, onRefresh, extractingRe
   const [saving, setSaving] = useState(false);
   const [expandedSections, setExpandedSections] = useState({});
   const [dirty, setDirty] = useState(false);
+  const getAuthHeaderRef = useRef(getAuthHeader);
+  getAuthHeaderRef.current = getAuthHeader;
+
+  const caseId = caseData?.id;
+  const productName = caseData?.product_name || '';
 
   const loadSchema = useCallback(async () => {
     try {
-      const productName = caseData?.product_name || '';
-      const schemaUrl = productName 
+      const schemaUrl = productName
         ? `${API}/cases/info-sheet-schema/${encodeURIComponent(productName)}`
         : `${API}/cases/info-sheet-schema`;
-      
+
+      const authHeaders = getAuthHeaderRef.current ? getAuthHeaderRef.current() : {};
       const [schemaRes, sheetRes] = await Promise.all([
-        axios.get(schemaUrl, getAuthHeader()),
-        caseData ? axios.get(`${API}/cases/${caseData.id}/information-sheet`, getAuthHeader()) : null,
+        axios.get(schemaUrl, authHeaders),
+        caseId ? axios.get(`${API}/cases/${caseId}/information-sheet`, authHeaders) : null,
       ]);
       setSchema(schemaRes.data);
       setProductSections(schemaRes.data.product_sections || []);
@@ -46,7 +51,7 @@ const InfoSheetEditor = ({ caseData, API, getAuthHeader, onRefresh, extractingRe
     } catch (e) {
       console.error('Failed to load schema:', e);
     }
-  }, [API, caseData, getAuthHeader]);
+  }, [API, caseId, productName]);
 
   useEffect(() => { loadSchema(); }, [loadSchema]);
 

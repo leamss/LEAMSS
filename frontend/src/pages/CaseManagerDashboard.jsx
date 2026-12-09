@@ -778,7 +778,7 @@ const loadCaseDetails = async (caseId) => {
   const canUploadDoc = !isTempGrant || tempPerms.includes('document.upload') || tempPerms.includes('*');
   const canUpdateCase = !isTempGrant || tempPerms.includes('case.update') || tempPerms.includes('*');
   const effectiveCaseSectionTab =
-    isDocsOnlyGrant && !canUploadDoc && caseSectionTab === 'workflow'
+    isDocsOnlyGrant && (caseSectionTab === 'info-sheet' || (!canUploadDoc && caseSectionTab === 'workflow'))
       ? 'documents'
       : caseSectionTab;
 
@@ -942,7 +942,12 @@ const loadCaseDetails = async (caseId) => {
               {!isDocsOnlyGrant && canUpdateCase && (
               <div className="flex gap-2">
                 <Button
-                  onClick={() => { setInfoSheetCaseId(selectedCase.id); setActiveTab('info-sheets'); }}
+                  onClick={() => {
+                    setCaseSectionTab('info-sheet');
+                    setTimeout(() => {
+                      document.getElementById('case-info-sheet-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 50);
+                  }}
                   size="sm"
                   variant="outline"
                   data-testid="info-sheet-btn"
@@ -1014,7 +1019,7 @@ const loadCaseDetails = async (caseId) => {
             />
           )}
 
-          {/* Quick Section Tabs above Workflow Steps (Workflow Steps | Documents | Remarks | Case Timeline) */}
+          {/* Quick Section Tabs above Workflow Steps (Workflow Steps | Info Sheet | Documents | Remarks | Case Timeline) */}
           <Card className="px-4 pt-1 pb-0">
             <div className="flex border-b border-slate-200 gap-1 overflow-x-auto pb-px" data-testid="case-section-tabs">
               {[
@@ -1024,6 +1029,14 @@ const loadCaseDetails = async (caseId) => {
                       label: 'Workflow Steps',
                       icon: ClipboardList,
                       count: ((selectedCase.steps && selectedCase.steps.length > 0) ? selectedCase.steps : stepDocuments)?.length || 0,
+                    }]
+                  : []),
+                ...(!isDocsOnlyGrant
+                  ? [{
+                      key: 'info-sheet',
+                      label: 'Info Sheet',
+                      icon: User,
+                      count: null,
                     }]
                   : []),
                 {
@@ -1206,7 +1219,7 @@ const workflowDocuments = stepDocData?.documents || [];
                     </Badge>
                   )}
                   {(fieldType === 'info_sheet' || docName.toLowerCase().includes('information sheet')) && (
-                    doc.uploaded ? (
+                    (doc.uploaded || selectedCase?.has_information_sheet || selectedCase?.info_sheet_status === 'submitted') ? (
                       <Badge className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold">
                         ✓ Completed by Client
                       </Badge>
@@ -1337,8 +1350,10 @@ const workflowDocuments = stepDocData?.documents || [];
                     size="sm"
                     className="h-8 text-xs bg-[#2a777a] hover:bg-[#236466] text-white flex items-center gap-1.5 px-3 font-semibold shadow-xs cursor-pointer"
                     onClick={() => {
-                      setInfoSheetCaseId(selectedCase.id);
-                      setActiveTab('info-sheets');
+                      setCaseSectionTab('info-sheet');
+                      setTimeout(() => {
+                        document.getElementById('case-info-sheet-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }, 50);
                     }}
                     data-testid="cm-view-info-sheet-btn"
                   >
@@ -1715,6 +1730,19 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               })}
             </div>
           </Card>
+          )}
+
+          {!isDocsOnlyGrant && effectiveCaseSectionTab === 'info-sheet' && (
+            <div id="case-info-sheet-section" data-testid="case-info-sheet-tab-content">
+              <InfoSheetEditor
+                caseData={selectedCase}
+                API={API}
+                getAuthHeader={getAuthHeader}
+                onRefresh={() => loadCaseDetails(selectedCase.id)}
+                extractingResume={extractingResume}
+                setExtractingResume={setExtractingResume}
+              />
+            </div>
           )}
 
           {effectiveCaseSectionTab === 'documents' && (
@@ -2503,9 +2531,9 @@ const fieldValue = cmFieldValues[fieldKey] || '';
       {activeTab === 'info-sheets' && infoSheetCaseId && (
         <div data-testid="info-sheet-editor-wrapper">
           <InfoSheetEditor
-            caseData={{ id: infoSheetCaseId, case_id: cases.find(c => c.id === infoSheetCaseId)?.case_id }}
+            caseData={cases.find(c => c.id === infoSheetCaseId) || { id: infoSheetCaseId }}
             API={API}
-            getAuthHeader={() => getAuthHeader()}
+            getAuthHeader={getAuthHeader}
             onRefresh={() => loadData()}
             extractingResume={extractingResume}
             setExtractingResume={setExtractingResume}

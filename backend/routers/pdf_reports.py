@@ -282,11 +282,18 @@ async def admin_download_sale_receipt(sale_id: str, current_user: dict = Depends
 @router.get("/info-sheet/{case_id}")
 async def export_info_sheet_pdf(case_id: str, current_user: dict = Depends(get_current_user)):
     """Export information sheet as a branded PDF"""
-    case = await cases_col.find_one({"id": case_id}, {"_id": 0})
+    case = await cases_col.find_one(
+        {"$or": [{"id": case_id}, {"case_id": case_id}, {"client_id": case_id}]},
+        {"_id": 0},
+    )
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    sheet = await information_sheets_col.find_one({"case_id": case_id}, {"_id": 0})
+    effective_ids = [cid for cid in (case_id, case.get("id"), case.get("case_id"), case.get("client_id")) if cid]
+    sheet = await information_sheets_col.find_one(
+        {"$or": [{"case_id": {"$in": effective_ids}}, {"client_id": {"$in": effective_ids}}]},
+        {"_id": 0},
+    )
     if not sheet:
         raise HTTPException(status_code=404, detail="No information sheet found for this case")
 
