@@ -558,16 +558,35 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
 
   const renderShiftBanner = () => (
     <>
-      {data.last_missed_checkout_date && (
-        <div className="mt-2.5 p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-950 flex items-center justify-between gap-2 flex-wrap">
+      {data.last_auto_punch_out_date && (
+        <div className="mt-2.5 p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-950 flex items-center justify-between gap-2 flex-wrap" data-testid="auto-punch-out-banner">
           <span>
-            <strong>Auto Punch-Out Recorded ({data.last_missed_checkout_date} · 11:00 PM):</strong> You did not manually punch out, so the system auto punched you out at 11:00 PM and capped work hours at your Shift End time. If you left at a different real time or faced a technical error, submit your real time for HR/manager audit.
+            <strong>Auto Punch-Out Recorded ({data.last_auto_punch_out_date} · 11:00 PM):</strong> You did not manually punch out, so the system auto punched you out at 11:00 PM and capped work hours at your Shift End{data.last_auto_punch_out_calc_until ? ` (${fmtTime(data.last_auto_punch_out_calc_until)})` : ''}. Raise your real punch-out time here for HR/Manager verification.
+          </span>
+          {data.last_auto_punch_out_pending ? (
+            <Badge className="bg-sky-100 text-sky-900 border border-sky-300 text-[11px] whitespace-nowrap">
+              Real Out Pending Approval
+            </Badge>
+          ) : (
+            <a
+              href={`/portal/attendance?regularize=${encodeURIComponent(data.last_auto_punch_out_date)}&type=auto_punch_out_correction`}
+              className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap"
+            >
+              Submit Real Out Time
+            </a>
+          )}
+        </div>
+      )}
+      {data.last_missed_checkout_date && data.last_missed_checkout_date !== data.last_auto_punch_out_date && (
+        <div className="mt-2.5 p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-[11px] text-rose-950 flex items-center justify-between gap-2 flex-wrap">
+          <span>
+            <strong>Missed Check-Out Flagged ({data.last_missed_checkout_date}):</strong> You forgot to punch out on that day. Please submit an attendance regularization.
           </span>
           <a
-            href={`/portal/attendance?regularize=${encodeURIComponent(data.last_missed_checkout_date)}&type=auto_punch_out_correction`}
-            className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap"
+            href={`/portal/attendance?regularize=${encodeURIComponent(data.last_missed_checkout_date)}&type=missed_punch`}
+            className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold whitespace-nowrap"
           >
-            Submit Real Out Time
+            Raise Regularization
           </a>
         </div>
       )}

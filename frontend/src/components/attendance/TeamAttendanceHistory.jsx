@@ -64,6 +64,8 @@ export default function TeamAttendanceHistory() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [data, setData] = useState(null);
+  const [pendingRegs, setPendingRegs] = useState([]);
+  const [regBusyId, setRegBusyId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [selectedAuditLog, setSelectedAuditLog] = useState(null);
@@ -83,10 +85,16 @@ export default function TeamAttendanceHistory() {
       if (employeeFilter && employeeFilter !== 'all') params.append('employee_id', employeeFilter);
       if (statusFilter && statusFilter !== 'all') params.append('status', statusFilter);
 
-      const r = await axios.get(`${API}/attendance/team-history?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const [r, rInbox] = await Promise.all([
+        axios.get(`${API}/attendance/team-history?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        }),
+        axios.get(`${API}/attendance/regularizations/inbox?status=pending`, {
+          headers: { Authorization: `Bearer ${token}` }
+        }).catch(() => ({ data: [] })),
+      ]);
       setData(r.data);
+      setPendingRegs(Array.isArray(rInbox.data) ? rInbox.data : []);
     } catch (e) {
       if (e.response?.status === 403) {
         setAccessError(e.response?.data?.detail || 'Access restricted: Only HR Head and Admin can view this.');
@@ -98,6 +106,24 @@ export default function TeamAttendanceHistory() {
       setRefreshing(false);
     }
   }, [targetDate, department, employeeFilter, statusFilter]);
+
+  const handleRegDecision = async (regId, decision) => {
+    setRegBusyId(regId);
+    try {
+      const token = localStorage.getItem('token');
+      await axios.post(
+        `${API}/attendance/regularizations/${regId}/decide`,
+        { decision, note: decision === 'approved' ? 'Approved via Attendance Audit' : 'Rejected via Attendance Audit' },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      toast.success(`Regularization ${decision}`);
+      fetchHistory(true);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || `Failed to mark ${decision}`);
+    } finally {
+      setRegBusyId(null);
+    }
+  };
 
   useEffect(() => {
     fetchHistory();
@@ -389,6 +415,59 @@ export default function TeamAttendanceHistory() {
                 </div>
               </div>
             </div>
+          </div>
+        </Card>
+      )}
+
+      {/* ── PENDING REGULARIZATION APPROVALS (AUTO OUT REAL TIME / TECH ERROR) ── */}
+      {pendingRegs.length > 0 && (
+        <Card className="p-4 bg-gradient-to-r from-amber-50/80 to-white border border-amber-300 shadow-xs space-y-2.5" data-testid="pending-regularizations-card">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              Pending Regularization Requests ({pendingRegs.length}) — Real Punch-Out / Technical Errors
+            </span>
+          </div>
+          <div className="space-y-2">
+            {pendingRegs.map((rg) => (
+              <div key={rg.id} className="bg-white p-3 rounded-xl border border-amber-200 flex items-center justify-between flex-wrap gap-3 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-slate-900">{rg.user_name}</span>
+                    {rg.employee_id && <Badge variant="outline" className="text-[10px] font-mono">{rg.employee_id}</Badge>}
+                    <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-[10px] uppercase">{String(rg.request_type || '').replace(/_/g, ' ')}</Badge>
+                    <span className="font-mono font-semibold text-slate-700">{rg.date}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    {rg.was_auto_punched_out && (
+                      <span className="text-amber-800 font-medium mr-2">Auto Out was {fmtTimeDisplay(rg.system_punch_out_at) || '11:00 pm'}</span>
+                    )}
+                    {rg.correct_punch_in && <span className="font-mono font-semibold text-purple-800 mr-2">Requested Real In: {rg.correct_punch_in}</span>}
+                    {rg.correct_punch_out && <span className="font-mono font-semibold text-sky-800 mr-2">Requested Real Out: {rg.correct_punch_out}</span>}
+                    <span>· Reason: {rg.reason}</span>
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  <Button
+                    size="sm"
+                    disabled={regBusyId === rg.id}
+                    onClick={() => handleRegDecision(rg.id, 'approved')}
+                    className="h-7 px-2.5 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white"
+                  >
+                    <Check className="h-3 w-3 mr-1" /> Approve
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={regBusyId === rg.id}
+                    onClick={() => handleRegDecision(rg.id, 'rejected')}
+                    className="h-7 px-2.5 text-[11px] border-rose-300 text-rose-700 hover:bg-rose-50"
+                  >
+                    <X className="h-3 w-3 mr-1" /> Reject
+                  </Button>
+                </div>
+              </div>
+            ))}
           </div>
         </Card>
       )}

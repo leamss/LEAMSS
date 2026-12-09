@@ -908,6 +908,18 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         {"_id": 0, "date": 1},
         sort=[("date", -1)],
     )
+    auto_punch_out_doc = await attendance_logs_col.find_one(
+        {"user_id": user_id, "auto_punched_out": True, "punch_out_regularized": {"$ne": True}},
+        {"_id": 0, "date": 1, "punch_out_at": 1, "calculated_until_at": 1, "calculated_time_rule": 1},
+        sort=[("date", -1)],
+    )
+    auto_out_pending = False
+    if auto_punch_out_doc and auto_punch_out_doc.get("date"):
+        pending_reg = await attendance_regularizations_col.find_one(
+            {"user_id": user_id, "date": auto_punch_out_doc["date"], "status": "pending"},
+            {"_id": 0, "id": 1},
+        )
+        auto_out_pending = bool(pending_reg)
     threshold = int(settings.get("late_marks_for_leave_deduction", 3))
     daily_target_hours = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
     weekly_target_hours = float(settings.get("weekly_work_hours") or 48.0)
@@ -949,6 +961,9 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         "wfh_acknowledged": bool(wfh_ack),
         "wfh_eligibility": wfh_elig,
         "last_missed_checkout_date": missed_checkout_doc.get("date") if missed_checkout_doc else None,
+        "last_auto_punch_out_date": auto_punch_out_doc.get("date") if auto_punch_out_doc else None,
+        "last_auto_punch_out_pending": auto_out_pending,
+        "last_auto_punch_out_calc_until": auto_punch_out_doc.get("calculated_until_at") if auto_punch_out_doc else None,
         "auto_punch_out_time": settings.get("auto_punch_out_time", "23:00"),
         "office_info": {
             "name": settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]),

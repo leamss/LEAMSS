@@ -2604,7 +2604,138 @@ async def auto_punch_out_unclosed_shifts(
         "closed_dates": sorted(closed_dates),
         "cutoff_time": f"{cutoff_h:02d}:{cutoff_m:02d}",
         "user_ids": punched_user_ids,
+        "reconciled_shift_cap": await reconcile_uncapped_auto_punch_outs(user_id=user_id, target_date=target_date),
     }
+
+
+async def reconcile_uncapped_auto_punch_outs(
+    user_id: Optional[str] = None,
+    target_date: Optional[str] = None,
+) -> int:
+    """Backfill Shift-End cap onto any older auto_punched_out record missing calculated_until_at."""
+    q: Dict[str, Any] = {
+        "auto_punched_out": True,
+        "punch_out_regularized": {"$ne": True},
+        "calculated_until_at": None,
+    }
+    if user_id:
+        q["user_id"] = user_id
+    if target_date:
+        q["date"] = target_date
+
+    existing_count = await attendance_logs_col.count_documents(q)
+    if existing_count == 0:
+        return 0
+
+    settings = await get_settings()
+    exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+    configured_meal = int(settings.get("meal_break_minutes", 60) or 60)
+    ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
+    ot_enabled = settings.get("overtime_enabled", True) is not False
+
+    from core.database import db as _db
+    fixed = 0
+    async for lg in attendance_logs_col.find(q, {"_id": 0}):
+        u_id = lg.get("user_id")
+        lg_date_str = lg.get("date")
+        pin_raw = lg.get("punch_in_at")
+        pout_raw = lg.get("punch_out_at")
+        if not u_id or not lg_date_str or not pin_raw or not pout_raw:
+            continue
+        try:
+            shift_date = date.fromisoformat(lg_date_str)
+            punch_in_at = datetime.fromisoformat(pin_raw)
+            if punch_in_at.tzinfo is None:
+                punch_in_at = punch_in_at.replace(tzinfo=IST_TIMEZONE)
+            out_dt = datetime.fromisoformat(pout_raw)
+            if out_dt.tzinfo is None:
+                out_dt = out_dt.replace(tzinfo=IST_TIMEZONE)
+        except Exception:
+            continue
+
+        user_doc = await users_col.find_one({"id": u_id}, {"_id": 0, "password": 0}) or {"id": u_id}
+        active_shift = await get_employee_active_shift(u_id, shift_date)
+        min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+        shift_end_str = active_shift.get("end_time") or settings.get("office_end_time") or "19:00"
+        try:
+            sh_h, sh_m = map(int, str(shift_end_str).split(":")[:2])
+            shift_end_dt = datetime.combine(shift_date, time(sh_h, sh_m, 0), tzinfo=IST_TIMEZONE)
+        except Exception:
+            shift_end_dt = datetime.combine(shift_date, time(19, 0, 0), tzinfo=IST_TIMEZONE)
+            shift_end_str = "19:00"
+
+        if shift_end_dt >= punch_in_at and shift_end_dt <= out_dt:
+            calc_end_dt = shift_end_dt
+            calc_rule = f"Capped at Shift End ({shift_end_str}) — Auto 11:00 PM pending regularization"
+        else:
+            calc_end_dt = out_dt
+            calc_rule = "Auto 11:00 PM cutoff (punch-in after Shift End)"
+
+        gross_minutes = max(0, int((calc_end_dt - punch_in_at).total_seconds() // 60))
+        net_info = compute_net_working_minutes(
+            gross_minutes,
+            meal_break_minutes=configured_meal,
+            exclude_meal_break=exclude_meal,
+            actual_break_minutes=int(lg.get("actual_break_minutes") or 0),
+            personal_work_minutes=int(lg.get("personal_work_minutes") or 0),
+        )
+        total_minutes = net_info["net_minutes"]
+        ot_info = compute_daily_overtime(
+            total_minutes,
+            daily_target_hours=min_span,
+            grace_minutes=ot_grace,
+            overtime_enabled=ot_enabled,
+        )
+        ot_approval = await evaluate_approved_overtime_for_date(
+            user_doc, lg_date_str, ot_info["overtime_minutes"], settings=settings
+        )
+        status = "short_hours" if ot_info["short_hours"] else "complete"
+
+        res = await attendance_logs_col.update_one(
+            {"id": lg["id"], "calculated_until_at": None, "punch_out_regularized": {"$ne": True}},
+            {"$set": {
+                "original_punch_out_at": lg.get("original_punch_out_at") or pout_raw,
+                "original_auto_punched_out": True,
+                "auto_punch_out_reason": f"Auto punched out at 11:00 PM IST · Hours calculated up to Shift End ({shift_end_str})",
+                "calculated_until_at": calc_end_dt.isoformat(),
+                "calculated_time_rule": calc_rule,
+                "gross_minutes": gross_minutes,
+                "meal_break_minutes": net_info["meal_break_minutes"],
+                "total_minutes": total_minutes,
+                "short_hours": ot_info["short_hours"],
+                "overtime_minutes": ot_info["overtime_minutes"],
+                "overtime_hours": ot_info["overtime_hours"],
+                "overtime_str": ot_info["overtime_str"],
+                "is_overtime": ot_info["is_overtime"],
+                "payable_overtime_minutes": ot_approval["payable_overtime_minutes"],
+                "payable_overtime_hours": ot_approval["payable_overtime_hours"],
+                "unapproved_overtime_minutes": ot_approval["unapproved_overtime_minutes"],
+                "status": status,
+                "updated_at": datetime.now(timezone.utc),
+            }},
+        )
+        if res.modified_count:
+            fixed += 1
+            try:
+                await _db["audit_logs"].insert_one({
+                    "id": str(uuid.uuid4()),
+                    "user_id": u_id,
+                    "action": "auto_punch_out_shift_cap_reconciled",
+                    "entity_type": "attendance",
+                    "entity_id": lg["id"],
+                    "details": {
+                        "date": lg_date_str,
+                        "original_punch_out_at": pout_raw,
+                        "calculated_until_at": calc_end_dt.isoformat(),
+                        "calculated_time_rule": calc_rule,
+                        "previous_total_minutes": lg.get("total_minutes"),
+                        "capped_total_minutes": total_minutes,
+                    },
+                    "created_at": datetime.now(timezone.utc),
+                })
+            except Exception:
+                pass
+    return fixed
 
 
 async def flag_missed_checkouts(user_id: Optional[str] = None) -> dict:

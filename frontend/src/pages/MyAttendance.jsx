@@ -48,6 +48,7 @@ export default function MyAttendance() {
   const [loading, setLoading] = useState(true);
   const [showRegularize, setShowRegularize] = useState(null);
   const [selectedDayDetail, setSelectedDayDetail] = useState(null);
+  const [myRegularizations, setMyRegularizations] = useState([]);
 
   // Tab State
   const [activeTab, setActiveTab] = useState('my_attendance'); // 'my_attendance' | 'team_attendance'
@@ -93,7 +94,7 @@ export default function MyAttendance() {
     setLoading(true);
     try {
       const token = localStorage.getItem('token');
-      const [rMonth, rShift, rTeam] = await Promise.all([
+      const [rMonth, rShift, rTeam, rMyRegs] = await Promise.all([
         axios.get(`${API}/attendance/my-month?year=${year}&month=${month}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
@@ -103,6 +104,9 @@ export default function MyAttendance() {
         axios.get(`${API}/attendance/shifts/team-schedules?week=next`, {
           headers: { Authorization: `Bearer ${token}` },
         }).catch(() => ({ data: { members: [] } })),
+        axios.get(`${API}/attendance/regularizations/my`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => ({ data: [] })),
       ]);
       setData(rMonth.data);
       setShiftPref(rShift.data);
@@ -110,6 +114,7 @@ export default function MyAttendance() {
         setSelectedShiftId(rShift.data.next_week.shift.id);
       }
       setTeamSchedules(rTeam.data);
+      setMyRegularizations(Array.isArray(rMyRegs.data) ? rMyRegs.data : []);
     } catch (e) {
       toast.error('Failed to load attendance');
     } finally {
@@ -725,6 +730,21 @@ export default function MyAttendance() {
                       {day.status === 'half_day' && (
                         <p className="text-[9px] mt-0.5 font-bold text-orange-800">Half Day</p>
                       )}
+                      {day.auto_punched_out && (
+                        <p className="text-[8px] mt-0.5 font-bold text-amber-900 bg-amber-100/90 border border-amber-300 rounded px-1 w-fit">
+                          Auto Out 11PM
+                        </p>
+                      )}
+                      {day.punch_out_regularized && (
+                        <p className="text-[8px] mt-0.5 font-bold text-sky-900 bg-sky-100 border border-sky-300 rounded px-1 w-fit">
+                          Real Out Approved
+                        </p>
+                      )}
+                      {day.punch_in_regularized && (
+                        <p className="text-[8px] mt-0.5 font-bold text-purple-900 bg-purple-100 border border-purple-300 rounded px-1 w-fit">
+                          In Regularized
+                        </p>
+                      )}
                       {day.is_overtime && day.overtime_minutes > 0 && (
                         <p className="text-[8px] mt-0.5 font-bold text-indigo-700">+{day.overtime_str} OT</p>
                       )}
@@ -771,6 +791,50 @@ export default function MyAttendance() {
                   </div>
                 ))}
               </div>
+            </Card>
+
+            {/* My Regularization Requests History & How to Raise */}
+            <Card className="p-4 bg-white border border-slate-200 space-y-3" data-testid="my-regularizations-card">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                    <FileText className="h-4 w-4 text-amber-600" /> My Attendance Regularization Requests ({myRegularizations.length})
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Auto Punch-Out at 11:00 PM or technical Punch-In/Out issue? Raise your real time using <strong>Request Regularization</strong> above or click the date in the calendar.
+                  </p>
+                </div>
+                <Button size="sm" variant="outline" className="border-amber-300 text-amber-900 hover:bg-amber-50" onClick={() => setShowRegularize({ open: true, requestType: 'auto_punch_out_correction' })}>
+                  <FileText className="h-3.5 w-3.5 mr-1.5" /> Raise Real Punch Time
+                </Button>
+              </div>
+              {myRegularizations.length > 0 && (
+                <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden">
+                  {myRegularizations.slice(0, 10).map((r) => (
+                    <div key={r.id} className="px-3 py-2 text-xs flex items-center justify-between flex-wrap gap-2 bg-slate-50/40">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-bold text-slate-900">{r.date}</span>
+                          <Badge variant="outline" className="text-[10px] uppercase">{String(r.request_type || '').replace(/_/g, ' ')}</Badge>
+                          {r.correct_punch_in && <span className="text-[11px] text-slate-600 font-mono">In: {r.correct_punch_in}</span>}
+                          {r.correct_punch_out && <span className="text-[11px] text-slate-600 font-mono">Out: {r.correct_punch_out}</span>}
+                        </div>
+                        <p className="text-[11px] text-slate-600">{r.reason}</p>
+                      </div>
+                      <div className="text-right">
+                        <Badge className={`text-[10px] uppercase ${
+                          r.status === 'approved' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
+                          r.status === 'rejected' ? 'bg-rose-100 text-rose-800 border-rose-300' :
+                          'bg-amber-100 text-amber-800 border-amber-300'
+                        }`}>
+                          {r.status}
+                        </Badge>
+                        {r.decided_by_name && <p className="text-[10px] text-slate-400 mt-0.5">By {r.decided_by_name}</p>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Card>
 
             {/* Policy Summary card */}

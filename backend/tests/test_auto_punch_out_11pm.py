@@ -18,6 +18,7 @@ from core.attendance_logic import (
     auto_punch_out_unclosed_shifts,
     compute_office_distance_info,
     now_ist,
+    reconcile_uncapped_auto_punch_outs,
 )
 from core.auth import build_token_payload, create_access_token
 from core.database import attendance_logs_col, audit_logs_col, db, notifications_col, users_col
@@ -186,12 +187,35 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
         notif = await notifications_col.find_one({"user_id": uid, "type": "auto_punch_out"}, {"_id": 0})
         assert notif is not None and "11:00 PM" in notif["message"]
 
+        # Simulate a legacy uncapped auto punch-out record on yest_s and verify Shift-End reconciliation
+        await attendance_logs_col.update_one(
+            {"user_id": uid, "date": yest_s},
+            {"$set": {
+                "calculated_until_at": None,
+                "gross_minutes": 780,
+                "total_minutes": 720,
+                "overtime_minutes": 240,
+                "is_overtime": True,
+            }},
+        )
+        reconciled = await reconcile_uncapped_auto_punch_outs(user_id=uid, target_date=yest_s)
+        assert reconciled == 1
+        rec_yest = await attendance_logs_col.find_one({"user_id": uid, "date": yest_s}, {"_id": 0})
+        assert rec_yest["calculated_until_at"] is not None
+        assert rec_yest["overtime_minutes"] == 0
+        assert rec_yest["total_minutes"] <= 540
+
         # 3. Employee regularizes real punch-out time (19:30), preserving original 11:00 PM & morning punch-in (10:00)
         emp_doc = await users_col.find_one({"id": uid}, {"_id": 0})
         mgr_doc = await users_col.find_one({"id": mgr_id}, {"_id": 0})
         emp_token = create_access_token(build_token_payload(emp_doc))
         mgr_token = create_access_token(build_token_payload(mgr_doc))
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r_cur_before = await ac.get("/api/attendance/current-status", headers={"Authorization": f"Bearer {emp_token}"})
+            assert r_cur_before.status_code == 200, r_cur_before.text
+            assert r_cur_before.json()["last_auto_punch_out_date"] == today_s
+            assert r_cur_before.json()["last_auto_punch_out_pending"] is False
+
             r_reg = await ac.post(
                 "/api/attendance/regularize",
                 json={
@@ -204,6 +228,10 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
             )
             assert r_reg.status_code == 200, r_reg.text
             reg_id = r_reg.json()["request_id"]
+
+            r_cur_pending = await ac.get("/api/attendance/current-status", headers={"Authorization": f"Bearer {emp_token}"})
+            assert r_cur_pending.status_code == 200
+            assert r_cur_pending.json()["last_auto_punch_out_pending"] is True
 
             r_dec = await ac.post(
                 f"/api/attendance/regularizations/{reg_id}/decide",
