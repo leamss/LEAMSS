@@ -233,7 +233,17 @@ async def _append_mid_shift_ping(
                 snap.get("latitude"), snap.get("longitude"),
             )
             if elapsed_sec < min_interval_seconds and (moved is None or moved < 50):
-                return {"recorded": False, "skipped_recent": True, "checkpoint": last, "total_checkpoints": len(existing_pings)}
+                refreshed = {
+                    **last,
+                    "captured_at": now_local.isoformat(),
+                    "readable_time": now_local.strftime("%I:%M %p"),
+                    "ip_address": snap.get("ip_address") or last.get("ip_address"),
+                }
+                await attendance_logs_col.update_one(
+                    {"id": log["id"]},
+                    {"$set": {"last_location_ping": refreshed, "updated_at": datetime.now(timezone.utc)}},
+                )
+                return {"recorded": False, "skipped_recent": True, "checkpoint": refreshed, "total_checkpoints": len(existing_pings)}
         except Exception:
             pass
 

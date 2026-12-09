@@ -887,7 +887,7 @@ export default function MyAttendance() {
             {(selectedDayDetail.mid_shift_locations || []).length > 0 && (
               <div className="bg-sky-50/70 p-3 rounded-lg border border-sky-200 space-y-2 text-xs">
                 <span className="text-sky-800 font-semibold flex items-center gap-1">
-                  <MapPin className="h-3.5 w-3.5 text-sky-600" /> In-Between Location Checkpoints ({selectedDayDetail.mid_shift_locations.length})
+                  <MapPin className="h-3.5 w-3.5 text-sky-600" /> Live Location History ({selectedDayDetail.mid_shift_locations.length})
                 </span>
                 <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                   {selectedDayDetail.mid_shift_locations.map((cp, i) => (

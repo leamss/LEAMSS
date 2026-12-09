@@ -9,7 +9,7 @@ import {
   Loader2, Calendar, Check, Send, Info, MapPin,
   ExternalLink, Globe, Building, Laptop, Users, User, MessageSquare,
   PhoneCall, Coffee, Utensils, BookOpen, Sparkles, History,
-  ChevronDown, ChevronUp, Plus, Navigation
+  ChevronDown, ChevronUp, Plus
 } from 'lucide-react';
 import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../../utils/officeLocation';
 import ActivityAuditModal from './ActivityAuditModal';
@@ -109,8 +109,6 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   // Location state
   const [detectedLocation, setDetectedLocation] = useState(null);
   const [locating, setLocating] = useState(false);
-  const [pingingLocation, setPingingLocation] = useState(false);
-  const [showMidShiftTrail, setShowMidShiftTrail] = useState(false);
 
   // Activity tracking & AI state
   const [changingActivity, setChangingActivity] = useState(false);
@@ -229,8 +227,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     };
   }, [fetchStatus, getLocation]);
 
-  const sendLocationPing = useCallback(async (source = 'periodic', silent = true) => {
-    if (!silent) setPingingLocation(true);
+  const sendLocationPing = useCallback(async () => {
     try {
       const token = localStorage.getItem('token');
       if (!token) return;
@@ -240,49 +237,36 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       if (!loc?.latitude && !loc?.location_label && !loc?.ip_address) return;
       const r = await axios.post(`${API}/attendance/location-ping`, {
         ...loc,
-        source,
+        source: 'periodic',
       }, { headers: { Authorization: `Bearer ${token}` } });
-      if (!silent) {
-        if (r.data?.recorded) {
-          toast.success('📍 Mid-shift location checkpoint recorded!');
-        } else {
-          toast.info('Location checked.');
-        }
-      }
       if (r.data?.recorded) {
         await fetchStatus();
       }
-    } catch (e) {
-      if (!silent) {
-        toast.error(e.response?.data?.detail || 'Could not record mid-shift location');
-      }
-    } finally {
-      if (!silent) setPingingLocation(false);
-    }
+    } catch (_) {}
   }, [getLocation, detectedLocation, fetchStatus]);
 
-  // Automatic periodic in-between location checkpoints while punched in (every 15 min)
+  // Automatic silent live location tracking while punched in (every 5 min + tab focus)
   useEffect(() => {
     if (data?.status !== 'in_progress') return;
-    const pings = data?.log?.mid_shift_locations || [];
-    const lastTs = pings.length ? Date.parse(pings[pings.length - 1]?.captured_at) : 0;
-    const staleMs = Date.now() - (isNaN(lastTs) ? 0 : lastTs);
-
-    let initialTimer = null;
-    if (!pings.length || staleMs >= 15 * 60 * 1000) {
-      initialTimer = setTimeout(() => {
-        sendLocationPing('periodic', true);
-      }, 10000);
-    }
+    const initialTimer = setTimeout(() => {
+      sendLocationPing();
+    }, 4000);
     const periodicTimer = setInterval(() => {
-      sendLocationPing('periodic', true);
-    }, 15 * 60 * 1000);
+      sendLocationPing();
+    }, 5 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        sendLocationPing();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
-      if (initialTimer) clearTimeout(initialTimer);
+      clearTimeout(initialTimer);
       clearInterval(periodicTimer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [data?.status, data?.log?.id, sendLocationPing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data?.status, data?.log?.id, sendLocationPing]);
 
   const handlePunchIn = async (workMode = 'office') => {
     setPunching(true);
@@ -868,66 +852,6 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                   )}
                 </div>
 
-                {/* Mid-Shift In-Between Location Tracking Bar */}
-                <div className="mt-2.5 flex items-center gap-2 flex-wrap text-xs" data-testid="mid-shift-location-bar">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => sendLocationPing('manual', false)}
-                    disabled={pingingLocation}
-                    className="h-6 px-2 text-[11px] bg-white hover:bg-slate-50 border-slate-300 text-slate-700"
-                    data-testid="ping-mid-shift-location-btn"
-                  >
-                    {pingingLocation ? (
-                      <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-                    ) : (
-                      <Navigation className="h-3 w-3 mr-1 text-emerald-600" />
-                    )}
-                    Check-In Location Now
-                  </Button>
-                  <button
-                    type="button"
-                    onClick={() => setShowMidShiftTrail(!showMidShiftTrail)}
-                    className="text-[11px] text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded px-2 py-0.5 flex items-center gap-1 cursor-pointer"
-                    data-testid="toggle-mid-shift-trail-btn"
-                  >
-                    <MapPin className="h-3 w-3 text-sky-600" />
-                    <span>In-Between Locations: <strong>{(log.mid_shift_locations || []).length}</strong></span>
-                    {showMidShiftTrail ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-                  </button>
-                  {log.last_location_ping?.readable_time && (
-                    <span className="text-[10px] text-slate-500">
-                      Last ping {log.last_location_ping.readable_time}
-                      {log.last_location_ping.distance_label ? ` (${log.last_location_ping.distance_label})` : ''}
-                    </span>
-                  )}
-                </div>
-
-                {showMidShiftTrail && (log.mid_shift_locations || []).length > 0 && (
-                  <div className="mt-2 p-2.5 bg-white/90 border border-slate-200 rounded-lg space-y-1.5 text-[11px]" data-testid="mid-shift-location-list">
-                    {(log.mid_shift_locations || []).map((cp, idx) => (
-                      <div key={cp.id || idx} className="flex items-center justify-between gap-2 flex-wrap border-b last:border-b-0 border-slate-100 pb-1 last:pb-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-mono font-semibold text-slate-700">{cp.readable_time || fmtTime(cp.captured_at)}</span>
-                          <Badge variant="outline" className="text-[9px] uppercase px-1 py-0">{cp.source || 'periodic'}</Badge>
-                          <span className="truncate text-slate-700">{cp.location_label || (cp.latitude ? `${Number(cp.latitude).toFixed(4)}, ${Number(cp.longitude).toFixed(4)}` : 'Recorded')}</span>
-                          {cp.distance_label && (
-                            <span className={`text-[10px] font-medium ${cp.is_at_office ? 'text-emerald-700' : 'text-amber-700'}`}>
-                              · {cp.is_at_office ? '🟢 At Office' : cp.distance_label}
-                            </span>
-                          )}
-                        </div>
-                        {cp.maps_url && (
-                          <a href={cp.maps_url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline flex items-center gap-0.5 text-[10px]">
-                            <ExternalLink className="h-2.5 w-2.5" /> Map
-                          </a>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
                 {/* ── REAL-TIME ACTIVITY / STATUS TRACKER & AUDIT BAR ── */}
                 {(() => {
                   const currAct = data.current_activity || 'working';
@@ -1365,12 +1289,6 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                           </Badge>
                         )}
                       </div>
-                    )}
-                    {(log.mid_shift_locations || []).length > 0 && (
-                      <Badge variant="outline" className="text-[11px] bg-sky-50 text-sky-800 border-sky-200">
-                        <MapPin className="h-3 w-3 mr-1" />
-                        {(log.mid_shift_locations || []).length} Mid-Shift Checkpoints
-                      </Badge>
                     )}
                   </div>
                 </div>

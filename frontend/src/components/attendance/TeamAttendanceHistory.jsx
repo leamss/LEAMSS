@@ -430,7 +430,7 @@ export default function TeamAttendanceHistory() {
                   <th className="py-3 px-3">Work Hours</th>
                   <th className="py-3 px-3">Live Status</th>
                   <th className="py-3 px-3 min-w-[210px]">Performance Rate & Time Stats</th>
-                  <th className="py-3 px-3">Locations (In · Mid · Out)</th>
+                  <th className="py-3 px-3 min-w-[235px]">Locations (In · Live · Out)</th>
                   <th className="py-3 px-3">IP Address</th>
                   <th className="py-3 px-3 text-right">Audit</th>
                 </tr>
@@ -719,24 +719,39 @@ export default function TeamAttendanceHistory() {
                                 )}
                               </div>
 
-                              {(rec.mid_shift_locations || []).length > 0 && (
-                                <div className="pt-1 border-t border-slate-100 text-[10px] text-sky-700 flex items-center gap-1 flex-wrap">
-                                  <Badge variant="outline" className="text-[10px] bg-sky-50 text-sky-800 border-sky-200 px-1.5 py-0">
-                                    Mid-Shift: {rec.mid_shift_locations.length} ping{rec.mid_shift_locations.length > 1 ? 's' : ''}
-                                  </Badge>
-                                  {rec.last_location_ping?.maps_url && (
-                                    <a
-                                      href={rec.last_location_ping.maps_url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-blue-600 underline"
-                                      title={`Last ping at ${rec.last_location_ping.readable_time || ''}`}
-                                    >
-                                      Last ({rec.last_location_ping.readable_time || ''})
-                                    </a>
-                                  )}
-                                </div>
-                              )}
+                              {isInProgress && rec.last_location_ping && (() => {
+                                const lp = rec.last_location_ping;
+                                const liveAtOffice = Boolean(lp.is_at_office);
+                                const livePlace = liveAtOffice
+                                  ? 'Thane HQ'
+                                  : (lp.location_label || (lp.latitude && lp.longitude ? `${Number(lp.latitude).toFixed(4)}, ${Number(lp.longitude).toFixed(4)}` : 'Tracked'));
+                                const liveMap = lp.maps_url || (lp.latitude && lp.longitude ? `https://www.google.com/maps?q=${lp.latitude},${lp.longitude}` : null);
+                                return (
+                                  <div className="mt-1.5 pt-1.5 border-t border-slate-100 space-y-0.5" data-testid={`live-location-${rec.id}`}>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-1.5 py-0.2 rounded">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                        Live{lp.readable_time ? ` · ${lp.readable_time}` : ''}
+                                      </span>
+                                      <span className="text-[11px] font-medium text-slate-700 truncate max-w-[155px]" title={lp.location_label || livePlace}>
+                                        {livePlace}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-[10px] flex-wrap">
+                                      {lp.distance_label && (
+                                        <span className={`px-1 rounded font-semibold ${liveAtOffice ? 'text-emerald-700 bg-emerald-50' : 'text-amber-700 bg-amber-50'}`}>
+                                          {liveAtOffice ? '🟢 At Office' : lp.distance_label}
+                                        </span>
+                                      )}
+                                      {liveMap && (
+                                        <a href={liveMap} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline flex items-center gap-0.5">
+                                          <ExternalLink className="h-2.5 w-2.5" /> Live Map
+                                        </a>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
 
                               {(rec.punch_out_location || (rec.punch_out_lat && rec.punch_out_lng)) && (() => {
                                 const outDist = getOfficeDistanceStatus(rec.punch_out_lat, rec.punch_out_lng, data?.office_info, { ip: rec.punch_out_ip, accuracy: rec.punch_out_accuracy }) ||
@@ -746,7 +761,7 @@ export default function TeamAttendanceHistory() {
                                   } : null);
                                 const outMap = rec.punch_out_maps_url || ((rec.punch_out_lat && rec.punch_out_lng) ? `https://www.google.com/maps?q=${rec.punch_out_lat},${rec.punch_out_lng}` : null);
                                 return (
-                                  <div className="pt-1 border-t border-slate-100 space-y-0.5">
+                                  <div className="mt-1.5 pt-1.5 border-t border-slate-100 space-y-0.5" data-testid={`out-location-${rec.id}`}>
                                     <div className="flex items-start gap-1">
                                       <MapPin className="h-3 w-3 text-indigo-500 flex-shrink-0 mt-0.5" />
                                       <p className="text-slate-700 text-[11px] font-medium line-clamp-1 leading-snug">
@@ -994,7 +1009,7 @@ export default function TeamAttendanceHistory() {
               {(selectedAuditLog.mid_shift_locations || []).length > 0 && (
                 <div className="p-3.5 bg-sky-50/70 rounded-xl border border-sky-200 space-y-2 text-xs">
                   <span className="text-sky-900 font-semibold flex items-center justify-between">
-                    <span>In-Between Location Checkpoints ({selectedAuditLog.mid_shift_locations.length})</span>
+                    <span>Live Location History ({selectedAuditLog.mid_shift_locations.length})</span>
                   </span>
                   <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
                     {selectedAuditLog.mid_shift_locations.map((cp, idx) => (
