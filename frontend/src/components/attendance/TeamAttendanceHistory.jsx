@@ -480,14 +480,26 @@ export default function TeamAttendanceHistory() {
 
                       {/* Punch In Column */}
                       <td className="py-3 px-3">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-900 text-xs font-mono">
-                            {fmtTimeDisplay(rec.punch_in_at || rec.punch_in_time)}
-                          </span>
-                          {rec.is_late && (
-                            <Badge className="bg-amber-100 text-amber-800 text-[10px] px-1 py-0 border-amber-300">
-                              +{rec.late_by_minutes}m late
-                            </Badge>
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-slate-900 text-xs font-mono">
+                              {fmtTimeDisplay(rec.punch_in_at || rec.punch_in_time)}
+                            </span>
+                            {rec.is_late && (
+                              <Badge className="bg-amber-100 text-amber-800 text-[10px] px-1 py-0 border-amber-300">
+                                +{rec.late_by_minutes}m late
+                              </Badge>
+                            )}
+                            {rec.punch_in_regularized && (
+                              <Badge className="bg-purple-100 text-purple-900 text-[10px] px-1 py-0 border-purple-300" title={rec.regularization_reason || 'Tech error / regularized Punch-In'}>
+                                Tech Error · Regularized
+                              </Badge>
+                            )}
+                          </div>
+                          {rec.punch_in_regularized && (
+                            <div className="text-[10px] text-purple-700 font-medium">
+                              Orig In: {rec.original_punch_in_at ? fmtTimeDisplay(rec.original_punch_in_at) : 'Not recorded'}
+                            </div>
                           )}
                         </div>
                       </td>
@@ -495,9 +507,33 @@ export default function TeamAttendanceHistory() {
                       {/* Punch Out Column */}
                       <td className="py-3 px-3">
                         {rec.punch_out_at ? (
-                          <span className="font-bold text-slate-900 text-xs font-mono">
-                            {fmtTimeDisplay(rec.punch_out_at || rec.punch_out_time)}
-                          </span>
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-900 text-xs font-mono">
+                                {fmtTimeDisplay(rec.punch_out_at || rec.punch_out_time)}
+                              </span>
+                              {rec.auto_punched_out && (
+                                <Badge className="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] px-1.5 py-0" title={rec.auto_punch_out_reason || 'Auto punched out at 11:00 PM IST'}>
+                                  Auto Punch-Out
+                                </Badge>
+                              )}
+                              {rec.punch_out_regularized && (
+                                <Badge className="bg-sky-100 text-sky-900 border border-sky-300 text-[10px] px-1.5 py-0" title={rec.regularization_reason || 'Approved real punch-out time'}>
+                                  Real Out (Regularized)
+                                </Badge>
+                              )}
+                            </div>
+                            {rec.auto_punched_out && (
+                              <div className="text-[10px] text-amber-800 font-medium">
+                                Calc: {rec.calculated_until_at ? `Shift End (${fmtTimeDisplay(rec.calculated_until_at)})` : 'Capped at Shift End'}
+                              </div>
+                            )}
+                            {rec.punch_out_regularized && rec.original_auto_punched_out && (
+                              <div className="text-[10px] text-sky-700 font-medium">
+                                Auto was {fmtTimeDisplay(rec.original_punch_out_at) || '11:00 pm'}
+                              </div>
+                            )}
+                          </div>
                         ) : isInProgress ? (
                           <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-300 text-[10px] flex items-center gap-1 w-fit">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -919,6 +955,76 @@ export default function TeamAttendanceHistory() {
                 )}
               </div>
             </div>
+
+            {/* Auto Punch-Out & Regularization Audit */}
+            {(selectedAuditLog.auto_punched_out || selectedAuditLog.original_auto_punched_out || selectedAuditLog.punch_in_regularized || selectedAuditLog.punch_out_regularized || (selectedAuditLog.regularization_history || []).length > 0) && (
+              <div className="p-3.5 bg-amber-50/80 rounded-xl border border-amber-200 space-y-2 text-xs" data-testid="audit-modal-auto-reg-card">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-amber-950 flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 text-amber-600" />
+                    Auto Punch-Out & Regularization Audit Log
+                  </span>
+                  {selectedAuditLog.calculated_time_rule && (
+                    <Badge variant="outline" className="text-[10px] bg-white border-amber-300 text-amber-900 font-mono">
+                      Rule: {selectedAuditLog.calculated_time_rule}
+                    </Badge>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                  <div className="bg-white/90 p-2 rounded-lg border border-amber-100">
+                    <span className="text-slate-500 font-medium">System Original Punch-In / Out</span>
+                    <p className="font-mono font-semibold text-slate-800 mt-0.5">
+                      In: {selectedAuditLog.original_punch_in_at ? fmtTimeDisplay(selectedAuditLog.original_punch_in_at) : (selectedAuditLog.punch_in_regularized ? 'Missing / System Error' : fmtTimeDisplay(selectedAuditLog.punch_in_at))}
+                      {' · '}
+                      Out: {selectedAuditLog.original_punch_out_at ? `${fmtTimeDisplay(selectedAuditLog.original_punch_out_at)}${selectedAuditLog.original_auto_punched_out ? ' (Auto 11 PM)' : ''}` : (selectedAuditLog.punch_out_at ? fmtTimeDisplay(selectedAuditLog.punch_out_at) : '—')}
+                    </p>
+                  </div>
+                  <div className="bg-white/90 p-2 rounded-lg border border-amber-100">
+                    <span className="text-slate-500 font-medium">Hours Calculated Until / Regularized Real Time</span>
+                    <p className="font-mono font-semibold text-slate-800 mt-0.5">
+                      {selectedAuditLog.calculated_until_at
+                        ? `Calc Until: ${fmtTimeDisplay(selectedAuditLog.calculated_until_at)} (${selectedAuditLog.work_hours_str})`
+                        : `Active Total: ${selectedAuditLog.work_hours_str}`}
+                    </p>
+                  </div>
+                </div>
+
+                {(selectedAuditLog.punch_in_regularized || selectedAuditLog.punch_out_regularized) && (
+                  <div className="bg-sky-50/90 p-2.5 rounded-lg border border-sky-200 text-[11px] space-y-1">
+                    <div className="font-semibold text-sky-950 flex items-center justify-between flex-wrap gap-1">
+                      <span>Regularization Approved ({selectedAuditLog.regularization_type || 'correction'})</span>
+                      {selectedAuditLog.regularized_by_name && (
+                        <span className="text-sky-700 font-normal">By {selectedAuditLog.regularized_by_name}</span>
+                      )}
+                    </div>
+                    {selectedAuditLog.regularization_reason && (
+                      <p className="text-slate-700">Reason: {selectedAuditLog.regularization_reason}</p>
+                    )}
+                  </div>
+                )}
+
+                {selectedAuditLog.auto_punch_out_reason && (
+                  <p className="text-[11px] text-amber-900">
+                    <strong>Note:</strong> {selectedAuditLog.auto_punch_out_reason}
+                  </p>
+                )}
+
+                {(selectedAuditLog.regularization_history || []).length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    <span className="text-[10px] font-semibold uppercase text-amber-800">Audit Trail History</span>
+                    {selectedAuditLog.regularization_history.map((h, i) => (
+                      <div key={i} className="bg-white px-2.5 py-1.5 rounded border border-amber-100 text-[11px] flex items-center justify-between gap-2 flex-wrap">
+                        <span>
+                          <strong>{h.request_type}</strong> · In: <span className="font-mono">{(h.approved_punch_in_at || h.new_punch_in_at) ? fmtTimeDisplay(h.approved_punch_in_at || h.new_punch_in_at) : 'unchanged'}</span> · Out: <span className="font-mono">{(h.approved_punch_out_at || h.new_punch_out_at) ? fmtTimeDisplay(h.approved_punch_out_at || h.new_punch_out_at) : 'unchanged'}</span>
+                        </span>
+                        <span className="text-slate-500 text-[10px]">{h.approved_by_name} · {(h.approved_at || '').slice(0, 16).replace('T', ' ')}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* GPS & Location Audit */}
             <div className="space-y-3">

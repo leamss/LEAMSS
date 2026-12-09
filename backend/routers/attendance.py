@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from core.auth import get_current_user
 from core.rbac.dependencies import require_any_permission
 from core.database import (
-    attendance_logs_col, attendance_activity_logs_col, users_col, notifications_col, holidays_col,
+    attendance_logs_col, attendance_activity_logs_col, audit_logs_col, users_col, notifications_col, holidays_col,
     attendance_regularizations_col, lwp_records_col,
     late_marks_tracker_col, leave_requests_col, employee_shift_preferences_col,
     leave_balances_col, leave_balance_history_col,
@@ -1736,6 +1736,23 @@ async def _get_month_data(user_id: str, year: int, month: int):
             day["late_by_minutes"] = log.get("late_by_minutes", 0)
             day["work_mode"] = log.get("work_mode")
             day["short_hours"] = log.get("short_hours", False)
+            day["auto_punched_out"] = bool(log.get("auto_punched_out", False))
+            day["auto_punch_out_reason"] = log.get("auto_punch_out_reason")
+            day["punch_out_source"] = log.get("punch_out_source")
+            day["calculated_until_at"] = log.get("calculated_until_at")
+            day["calculated_time_rule"] = log.get("calculated_time_rule")
+            day["original_punch_in_at"] = log.get("original_punch_in_at")
+            day["original_punch_out_at"] = log.get("original_punch_out_at")
+            day["original_auto_punched_out"] = bool(log.get("original_auto_punched_out", False))
+            day["punch_in_regularized"] = bool(log.get("punch_in_regularized", False))
+            day["punch_out_regularized"] = bool(log.get("punch_out_regularized", False))
+            day["real_punch_in_at"] = log.get("real_punch_in_at")
+            day["real_punch_out_at"] = log.get("real_punch_out_at")
+            day["regularization_type"] = log.get("regularization_type")
+            day["regularization_reason"] = log.get("regularization_reason")
+            day["regularized_by_name"] = log.get("regularized_by_name")
+            day["regularized_at"] = log.get("regularized_at")
+            day["regularization_history"] = log.get("regularization_history") or []
             tot_m = log.get("total_minutes")
             if log.get("overtime_minutes") is not None:
                 ot_mins = int(log.get("overtime_minutes") or 0)
@@ -2313,6 +2330,23 @@ async def get_team_attendance_history(
             "office_address": off_addr,
             "notes_in": log.get("notes_in"),
             "notes_out": log.get("notes_out"),
+            "auto_punched_out": bool(log.get("auto_punched_out", False)),
+            "auto_punch_out_reason": log.get("auto_punch_out_reason"),
+            "punch_out_source": log.get("punch_out_source"),
+            "calculated_until_at": log.get("calculated_until_at"),
+            "calculated_time_rule": log.get("calculated_time_rule"),
+            "original_punch_in_at": log.get("original_punch_in_at"),
+            "original_punch_out_at": log.get("original_punch_out_at"),
+            "original_auto_punched_out": bool(log.get("original_auto_punched_out", False)),
+            "punch_in_regularized": bool(log.get("punch_in_regularized", False)),
+            "punch_out_regularized": bool(log.get("punch_out_regularized", False)),
+            "real_punch_in_at": log.get("real_punch_in_at"),
+            "real_punch_out_at": log.get("real_punch_out_at"),
+            "regularization_type": log.get("regularization_type"),
+            "regularization_reason": log.get("regularization_reason"),
+            "regularized_by_name": log.get("regularized_by_name"),
+            "regularized_at": log.get("regularized_at"),
+            "regularization_history": log.get("regularization_history") or [],
             "current_activity": curr_act,
             "current_activity_meta": get_activity_meta(curr_act),
             "current_activity_started_at": curr_started,
@@ -2419,17 +2453,24 @@ async def regularize_attendance(
 
     from core.attendance_logic import resolve_approvers
     approvers = await resolve_approvers(current_user)
+    existing_log = await attendance_logs_col.find_one(
+        {"user_id": current_user["id"], "date": payload.date}, {"_id": 0}
+    )
 
     req = {
         "id": str(uuid.uuid4()),
         "user_id": current_user["id"],
         "user_name": current_user.get("name"),
+        "employee_id": current_user.get("employee_id"),
         "department": current_user.get("department"),
         "date": payload.date,
         "reason": payload.reason,
         "request_type": payload.request_type,
         "correct_punch_in": payload.correct_punch_in,
         "correct_punch_out": payload.correct_punch_out,
+        "system_punch_in_at": existing_log.get("punch_in_at") if existing_log else None,
+        "system_punch_out_at": existing_log.get("punch_out_at") if existing_log else None,
+        "was_auto_punched_out": bool(existing_log.get("auto_punched_out")) if existing_log else False,
         "manager_id": approvers["l1_manager_id"],
         "manager_name": approvers["l1_manager_name"],
         "status": "pending",
@@ -2437,12 +2478,33 @@ async def regularize_attendance(
     }
     await attendance_regularizations_col.insert_one(req)
 
+    try:
+        await audit_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": current_user["id"],
+            "action": "attendance_regularization_submitted",
+            "entity_type": "attendance_regularization",
+            "entity_id": req["id"],
+            "details": {
+                "date": payload.date,
+                "request_type": payload.request_type,
+                "correct_punch_in": payload.correct_punch_in,
+                "correct_punch_out": payload.correct_punch_out,
+                "was_auto_punched_out": req["was_auto_punched_out"],
+                "system_punch_out_at": req["system_punch_out_at"],
+                "reason": payload.reason,
+            },
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception:
+        pass
+
     if approvers["l1_manager_id"]:
         await notifications_col.insert_one({
             "id": str(uuid.uuid4()),
             "user_id": approvers["l1_manager_id"],
             "title": "Attendance regularization request",
-            "message": f"{current_user.get('name')} requested regularization for {payload.date}.",
+            "message": f"{current_user.get('name')} requested regularization ({payload.request_type}) for {payload.date}.",
             "type": "regularization",
             "entity_id": req["id"],
             "read": False,
@@ -2459,11 +2521,12 @@ async def regularizations_inbox(
         "leave.approve.l1", "attendance.update.team", "attendance.update.all"
     )),
 ):
+    role_lower = str(current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    perms = set(current_user.get("permissions") or [])
+    is_admin_or_hr = role_lower in ("admin", "admin_owner", "superadmin", "hr_head", "hr") or "attendance.update.all" in perms or "*" in perms
+    q = {"status": status} if is_admin_or_hr else {"manager_id": current_user["id"], "status": status}
     items = []
-    async for r in attendance_regularizations_col.find(
-        {"manager_id": current_user["id"], "status": status},
-        {"_id": 0},
-    ).sort("created_at", -1).limit(100):
+    async for r in attendance_regularizations_col.find(q, {"_id": 0}).sort("created_at", -1).limit(100):
         if isinstance(r.get("created_at"), datetime):
             r["created_at"] = r["created_at"].isoformat()
         items.append(r)
@@ -2496,8 +2559,11 @@ async def decide_regularization(
     reg = await attendance_regularizations_col.find_one({"id": reg_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Regularization not found")
-    if reg["manager_id"] != current_user["id"] and current_user.get("rbac_role") not in ("admin_owner", "hr_head"):
-        raise HTTPException(status_code=403, detail="Only the assigned manager can decide")
+    role_lower = str(current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    perms = set(current_user.get("permissions") or [])
+    is_admin_or_hr = role_lower in ("admin", "admin_owner", "superadmin", "hr_head", "hr") or "attendance.update.all" in perms or "*" in perms
+    if reg.get("manager_id") != current_user["id"] and not is_admin_or_hr:
+        raise HTTPException(status_code=403, detail="Only the assigned manager or HR/Admin can decide")
     if reg["status"] != "pending":
         raise HTTPException(status_code=400, detail=f"Already {reg['status']}")
 
@@ -2515,20 +2581,72 @@ async def decide_regularization(
     if payload.decision == "approved":
         d = parse_date(reg["date"])
         date_str = reg["date"]
-        if reg["request_type"] in ("missed_punch", "wrong_time"):
+        if reg["request_type"] in ("missed_punch", "wrong_time", "auto_punch_out_correction", "system_error_punch_in", "system_error"):
             settings = await get_settings()
-            office_start_h, office_start_m = map(int, settings["office_start_time"].split(":"))
-            office_end_h, office_end_m = map(int, settings["office_end_time"].split(":"))
-            pin = reg.get("correct_punch_in") or f"{office_start_h:02d}:{office_start_m:02d}"
-            pout = reg.get("correct_punch_out") or f"{office_end_h:02d}:{office_end_m:02d}"
-            punch_in = datetime(d.year, d.month, d.day, *map(int, pin.split(":")))
-            punch_out = datetime(d.year, d.month, d.day, *map(int, pout.split(":")))
+            existing_log = await attendance_logs_col.find_one(
+                {"user_id": reg["user_id"], "date": date_str}, {"_id": 0}
+            ) or {}
+            active_shift = await get_employee_active_shift(reg["user_id"], d)
+            shift_start_str = active_shift.get("start_time") or settings.get("office_start_time", "10:00")
+            shift_end_str = active_shift.get("end_time") or settings.get("office_end_time", "19:00")
+
+            # Preserve original system timestamps before updating
+            orig_in = existing_log.get("original_punch_in_at") or existing_log.get("punch_in_at")
+            orig_out = existing_log.get("original_punch_out_at") or existing_log.get("punch_out_at")
+            orig_auto_out = bool(existing_log.get("original_auto_punched_out") or existing_log.get("auto_punched_out"))
+
+            if reg.get("correct_punch_in"):
+                pin_h, pin_m = map(int, reg["correct_punch_in"].split(":")[:2])
+                punch_in = datetime(d.year, d.month, d.day, pin_h, pin_m, tzinfo=IST_TIMEZONE)
+                pin_reg_flag = True
+                pin_source = f"regularized_{reg['request_type']}"
+                real_in_iso = punch_in.isoformat()
+            elif existing_log.get("punch_in_at"):
+                punch_in = datetime.fromisoformat(existing_log["punch_in_at"])
+                if punch_in.tzinfo is None:
+                    punch_in = punch_in.replace(tzinfo=IST_TIMEZONE)
+                pin_reg_flag = bool(existing_log.get("punch_in_regularized"))
+                pin_source = existing_log.get("punch_in_source") or "manual_web"
+                real_in_iso = existing_log.get("real_punch_in_at")
+            else:
+                sh_h, sh_m = map(int, str(shift_start_str).split(":")[:2])
+                punch_in = datetime(d.year, d.month, d.day, sh_h, sh_m, tzinfo=IST_TIMEZONE)
+                pin_reg_flag = True
+                pin_source = f"regularized_{reg['request_type']}"
+                real_in_iso = punch_in.isoformat()
+
+            if reg.get("correct_punch_out"):
+                pout_h, pout_m = map(int, reg["correct_punch_out"].split(":")[:2])
+                punch_out = datetime(d.year, d.month, d.day, pout_h, pout_m, tzinfo=IST_TIMEZONE)
+                pout_reg_flag = True
+                pout_source = f"regularized_{reg['request_type']}"
+                real_out_iso = punch_out.isoformat()
+            elif existing_log.get("punch_out_at") and not existing_log.get("auto_punched_out"):
+                punch_out = datetime.fromisoformat(existing_log["punch_out_at"])
+                if punch_out.tzinfo is None:
+                    punch_out = punch_out.replace(tzinfo=IST_TIMEZONE)
+                pout_reg_flag = bool(existing_log.get("punch_out_regularized"))
+                pout_source = existing_log.get("punch_out_source") or "manual_web"
+                real_out_iso = existing_log.get("real_punch_out_at")
+            else:
+                se_h, se_m = map(int, str(shift_end_str).split(":")[:2])
+                punch_out = datetime(d.year, d.month, d.day, se_h, se_m, tzinfo=IST_TIMEZONE)
+                pout_reg_flag = True
+                pout_source = f"regularized_{reg['request_type']}"
+                real_out_iso = punch_out.isoformat()
+
             gross_min = max(0, int((punch_out - punch_in).total_seconds() // 60))
             exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
             configured_meal = int(settings.get("meal_break_minutes", 60) or 60)
-            net_info = compute_net_working_minutes(gross_min, configured_meal, exclude_meal)
+            existing_sum = existing_log.get("activity_summary") or {}
+            net_info = compute_net_working_minutes(
+                gross_min,
+                configured_meal,
+                exclude_meal,
+                actual_break_minutes=existing_sum.get("total_break_minutes", existing_log.get("actual_break_minutes", 0)),
+                personal_work_minutes=existing_sum.get("personal_work_minutes", existing_log.get("personal_work_minutes", 0)),
+            )
             total_min = net_info["net_minutes"]
-            active_shift = await get_employee_active_shift(reg["user_id"], d)
             daily_target = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
             ot_info = compute_daily_overtime(
                 total_min,
@@ -2544,6 +2662,26 @@ async def decide_regularization(
                 settings=settings,
             )
 
+            now_local = now_ist()
+            calc_rule = (
+                f"Real Time Approved ({reg['request_type'].replace('_', ' ')}) by {current_user.get('name')}"
+            )
+            reg_history_entry = {
+                "regularization_id": reg_id,
+                "request_type": reg["request_type"],
+                "reason": reg.get("reason"),
+                "decision_note": payload.note,
+                "previous_punch_in_at": existing_log.get("punch_in_at"),
+                "previous_punch_out_at": existing_log.get("punch_out_at"),
+                "was_auto_punched_out": bool(existing_log.get("auto_punched_out")),
+                "approved_punch_in_at": punch_in.isoformat(),
+                "approved_punch_out_at": punch_out.isoformat(),
+                "calculated_minutes": total_min,
+                "approved_by_id": current_user["id"],
+                "approved_by_name": current_user.get("name"),
+                "approved_at": now_local.isoformat(),
+            }
+
             await attendance_logs_col.update_one(
                 {"user_id": reg["user_id"], "date": date_str},
                 {
@@ -2555,8 +2693,24 @@ async def decide_regularization(
                         "year_month": date_str[:7],
                         "punch_in_at": punch_in.isoformat(),
                         "punch_out_at": punch_out.isoformat(),
+                        "original_punch_in_at": orig_in,
+                        "original_punch_out_at": orig_out,
+                        "original_auto_punched_out": orig_auto_out,
+                        "auto_punched_out": False,
+                        "punch_in_source": pin_source,
+                        "punch_out_source": pout_source,
+                        "punch_in_regularized": pin_reg_flag,
+                        "punch_out_regularized": pout_reg_flag,
+                        "real_punch_in_at": real_in_iso,
+                        "real_punch_out_at": real_out_iso,
+                        "calculated_until_at": punch_out.isoformat(),
+                        "calculated_time_rule": calc_rule,
                         "gross_minutes": gross_min,
                         "meal_break_minutes": net_info["meal_break_minutes"],
+                        "actual_break_minutes": net_info["actual_break_minutes"],
+                        "excess_break_minutes": net_info["excess_break_minutes"],
+                        "personal_work_minutes": net_info["personal_work_minutes"],
+                        "extra_required_minutes": net_info["extra_required_minutes"],
                         "total_minutes": total_min,
                         "daily_target_minutes": ot_info["daily_target_minutes"],
                         "short_hours": ot_info["short_hours"],
@@ -2576,9 +2730,16 @@ async def decide_regularization(
                         "is_late": False,
                         "late_by_minutes": 0,
                         "status": "regularized",
+                        "regularization_type": reg["request_type"],
+                        "regularization_reason": reg.get("reason"),
                         "regularized_by": current_user["id"],
+                        "regularized_by_name": current_user.get("name"),
+                        "regularized_at": now_local.isoformat(),
                         "regularization_id": reg_id,
                         "updated_at": datetime.now(timezone.utc),
+                    },
+                    "$push": {
+                        "regularization_history": reg_history_entry,
                     },
                     "$setOnInsert": {
                         "id": str(uuid.uuid4()),
@@ -2588,11 +2749,54 @@ async def decide_regularization(
                 upsert=True,
             )
 
+            try:
+                await attendance_activity_logs_col.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "user_id": reg["user_id"],
+                    "user_name": reg.get("user_name"),
+                    "department": reg.get("department"),
+                    "date": date_str,
+                    "timestamp": now_local.isoformat(),
+                    "readable_time": now_local.strftime("%I:%M %p"),
+                    "readable_date_time": now_local.strftime("%d %b %Y, %I:%M %p"),
+                    "previous_activity": "auto_punched_out" if existing_log.get("auto_punched_out") else (existing_log.get("current_activity") or "unknown"),
+                    "new_activity": "regularized",
+                    "new_activity_label": f"Regularized ({reg['request_type'].replace('_', ' ').title()})",
+                    "action": "attendance_regularized",
+                    "notes": f"Approved by {current_user.get('name')}: {calc_rule}. Reason: {reg.get('reason')}",
+                    "previous_punch_in_at": existing_log.get("punch_in_at"),
+                    "previous_punch_out_at": existing_log.get("punch_out_at"),
+                    "approved_punch_in_at": punch_in.isoformat(),
+                    "approved_punch_out_at": punch_out.isoformat(),
+                    "source": "regularization_approval",
+                    "created_at": datetime.now(timezone.utc),
+                })
+            except Exception:
+                pass
+
         if reg["request_type"] == "lwp_dispute":
             await lwp_records_col.update_one(
                 {"user_id": reg["user_id"], "date": date_str},
                 {"$set": {"regularization_status": "approved", "regularization_id": reg_id}},
             )
+
+    try:
+        await audit_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": current_user["id"],
+            "action": f"attendance_regularization_{payload.decision}",
+            "entity_type": "attendance_regularization",
+            "entity_id": reg_id,
+            "details": {
+                "target_user_id": reg["user_id"],
+                "date": reg["date"],
+                "request_type": reg["request_type"],
+                "note": payload.note,
+            },
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception:
+        pass
 
     await notifications_col.insert_one({
         "id": str(uuid.uuid4()),
@@ -3772,6 +3976,20 @@ async def export_attendance_excel(
             "work_hours_str": f"{tot_mins // 60}h {tot_mins % 60}m" if tot_mins is not None else ("In Progress" if log.get("punch_in_at") and not log.get("punch_out_at") else "0h 0m"),
             "overtime_minutes": ot_mins,
             "late_by_minutes": log.get("late_by_minutes", 0),
+            "auto_punched_out": bool(log.get("auto_punched_out", False)),
+            "auto_punch_out_reason": log.get("auto_punch_out_reason"),
+            "punch_out_source": log.get("punch_out_source"),
+            "calculated_until_at": log.get("calculated_until_at"),
+            "calculated_time_rule": log.get("calculated_time_rule"),
+            "original_punch_in_at": log.get("original_punch_in_at"),
+            "original_punch_out_at": log.get("original_punch_out_at"),
+            "original_auto_punched_out": bool(log.get("original_auto_punched_out", False)),
+            "punch_in_regularized": bool(log.get("punch_in_regularized", False)),
+            "punch_out_regularized": bool(log.get("punch_out_regularized", False)),
+            "real_punch_in_at": log.get("real_punch_in_at"),
+            "real_punch_out_at": log.get("real_punch_out_at"),
+            "regularization_reason": log.get("regularization_reason"),
+            "regularized_by_name": log.get("regularized_by_name"),
         })
 
     dept_summaries = sorted(dept_agg.values(), key=lambda x: x["department"].lower())

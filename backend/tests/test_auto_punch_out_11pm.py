@@ -11,12 +11,17 @@ BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+from io import BytesIO
+from httpx import ASGITransport, AsyncClient
+from openpyxl import load_workbook
 from core.attendance_logic import (
     auto_punch_out_unclosed_shifts,
     compute_office_distance_info,
     now_ist,
 )
-from core.database import attendance_logs_col, db, notifications_col, users_col
+from core.auth import build_token_payload, create_access_token
+from core.database import attendance_logs_col, audit_logs_col, db, notifications_col, users_col
+from server import app
 
 
 def test_office_wifi_ip_and_coarse_gps_detection():
@@ -53,24 +58,42 @@ def test_office_wifi_ip_and_coarse_gps_detection():
 def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
     loop = asyncio.new_event_loop()
     uid = f"test-autopunch-{uuid.uuid4().hex[:8]}"
+    mgr_id = f"test-autopunch-mgr-{uuid.uuid4().hex[:8]}"
     now_local = now_ist()
     today_s = now_local.strftime("%Y-%m-%d")
     yest_s = (now_local.date() - timedelta(days=1)).strftime("%Y-%m-%d")
 
     async def setup_and_run():
-        await users_col.insert_one({
-            "id": uid,
-            "name": "Auto Punch Employee",
-            "email": f"{uid}@test.leamss.local",
-            "employee_id": uid.upper(),
-            "role": "staff",
-            "rbac_role": "staff",
-            "department": "it",
-            "user_type": "internal",
-            "status": "active",
-            "totp_verified_session": True,
-            "created_at": datetime.now(timezone.utc),
-        })
+        await users_col.insert_many([
+            {
+                "id": mgr_id,
+                "name": "Auto Punch Manager",
+                "email": f"{mgr_id}@test.leamss.local",
+                "employee_id": mgr_id.upper(),
+                "role": "hr_head",
+                "rbac_role": "hr_head",
+                "department": "it",
+                "permissions": ["leave.approve.l1", "attendance.update.all", "attendance.view.all"],
+                "user_type": "internal",
+                "status": "active",
+                "created_at": datetime.now(timezone.utc),
+            },
+            {
+                "id": uid,
+                "name": "Auto Punch Employee",
+                "email": f"{uid}@test.leamss.local",
+                "employee_id": uid.upper(),
+                "role": "staff",
+                "rbac_role": "staff",
+                "department": "it",
+                "reports_to": mgr_id,
+                "permissions": ["attendance.clock.own", "attendance.view.own"],
+                "user_type": "internal",
+                "status": "active",
+                "totp_verified_session": True,
+                "created_at": datetime.now(timezone.utc),
+            },
+        ])
         # Insert unclosed shift from YESTERDAY AND active shift for TODAY
         await attendance_logs_col.insert_many([
             {
@@ -79,11 +102,13 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
                 "user_name": "Auto Punch Employee",
                 "date": yest_s,
                 "year_month": yest_s[:7],
-                "punch_in_at": f"{yest_s}T09:30:00+05:30",
+                "shift_start": "10:00",
+                "shift_end": "19:00",
+                "punch_in_at": f"{yest_s}T10:00:00+05:30",
                 "punch_out_at": None,
                 "status": "in_progress",
                 "current_activity": "working",
-                "current_activity_started_at": f"{yest_s}T09:30:00+05:30",
+                "current_activity_started_at": f"{yest_s}T10:00:00+05:30",
                 "activity_timeline": [],
                 "mfa_verified": True,
                 "created_at": datetime.now(timezone.utc),
@@ -94,11 +119,13 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
                 "user_name": "Auto Punch Employee",
                 "date": today_s,
                 "year_month": today_s[:7],
-                "punch_in_at": f"{today_s}T09:30:00+05:30",
+                "shift_start": "10:00",
+                "shift_end": "19:00",
+                "punch_in_at": f"{today_s}T10:00:00+05:30",
                 "punch_out_at": None,
                 "status": "in_progress",
                 "current_activity": "working",
-                "current_activity_started_at": f"{today_s}T09:30:00+05:30",
+                "current_activity_started_at": f"{today_s}T10:00:00+05:30",
                 "activity_timeline": [],
                 "mfa_verified": True,
                 "created_at": datetime.now(timezone.utc),
@@ -114,6 +141,7 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
             yest_log = await attendance_logs_col.find_one({"user_id": uid, "date": yest_s}, {"_id": 0})
             assert yest_log["auto_punched_out"] is True
             assert yest_log["punch_out_at"].startswith(f"{yest_s}T23:00:00")
+            assert yest_log["calculated_time_rule"].startswith("Capped at Shift End (")
 
             today_log_still_open = await attendance_logs_col.find_one({"user_id": uid, "date": today_s}, {"_id": 0})
             assert today_log_still_open["punch_out_at"] is None
@@ -131,15 +159,25 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
         log = await attendance_logs_col.find_one({"user_id": uid, "date": today_s}, {"_id": 0})
         assert log is not None
         assert log["auto_punched_out"] is True
+        assert log["original_auto_punched_out"] is True
         assert log["punch_out_source"] == "auto_11pm"
         assert log["punch_out_at"].startswith(f"{today_s}T23:00:00")
+        assert log["original_punch_out_at"].startswith(f"{today_s}T23:00:00")
+        assert log["calculated_time_rule"].startswith("Capped at Shift End (")
+        assert log["calculated_until_at"] <= log["punch_out_at"]
         assert log["current_activity"] == "punched_out"
         assert log["mfa_verified"] is False
-        # Without prior approved overtime, payable overtime must remain 0
         assert log["payable_overtime_minutes"] == 0
-        # Gross 09:30 -> 23:00 = 13h30m (810 mins), net after 60m meal break = 750 mins
-        assert log["gross_minutes"] == 810
-        assert log["total_minutes"] == 750
+        # Work calculation capped at Shift End (well under 13h raw span)
+        assert log["gross_minutes"] <= 600
+        assert log["total_minutes"] <= 540
+
+        # Audit log recorded for 11:00 PM auto punch-out
+        auto_audit = await audit_logs_col.find_one(
+            {"entity_type": "attendance", "action": {"$regex": "^auto_punch_out"}, "user_id": uid},
+            {"_id": 0},
+        )
+        assert auto_audit is not None
 
         # Idempotent: re-running does not double punch out
         res2 = await auto_punch_out_unclosed_shifts(user_id=uid, target_date=today_s, force=True)
@@ -148,11 +186,108 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
         notif = await notifications_col.find_one({"user_id": uid, "type": "auto_punch_out"}, {"_id": 0})
         assert notif is not None and "11:00 PM" in notif["message"]
 
+        # 3. Employee regularizes real punch-out time (19:30), preserving original 11:00 PM & morning punch-in (10:00)
+        emp_doc = await users_col.find_one({"id": uid}, {"_id": 0})
+        mgr_doc = await users_col.find_one({"id": mgr_id}, {"_id": 0})
+        emp_token = create_access_token(build_token_payload(emp_doc))
+        mgr_token = create_access_token(build_token_payload(mgr_doc))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r_reg = await ac.post(
+                "/api/attendance/regularize",
+                json={
+                    "date": today_s,
+                    "reason": "Forgot to punch out due to client call; actually left at 19:30",
+                    "request_type": "auto_punch_out_correction",
+                    "correct_punch_out": "19:30",
+                },
+                headers={"Authorization": f"Bearer {emp_token}"},
+            )
+            assert r_reg.status_code == 200, r_reg.text
+            reg_id = r_reg.json()["request_id"]
+
+            r_dec = await ac.post(
+                f"/api/attendance/regularizations/{reg_id}/decide",
+                json={"decision": "approved", "note": "Verified CCTV/door log"},
+                headers={"Authorization": f"Bearer {mgr_token}"},
+            )
+            assert r_dec.status_code == 200, r_dec.text
+
+            # Verify team-history exposes full audit fields
+            r_hist = await ac.get(
+                f"/api/attendance/team-history?target_date={today_s}",
+                headers={"Authorization": f"Bearer {mgr_token}"},
+            )
+            assert r_hist.status_code == 200, r_hist.text
+            recs = [r for r in r_hist.json()["records"] if r["user_id"] == uid]
+            assert len(recs) == 1
+            rec = recs[0]
+            assert rec["punch_in_at"].startswith(f"{today_s}T10:00:00")
+            assert rec["punch_out_at"].startswith(f"{today_s}T19:30:00")
+            assert rec["punch_out_regularized"] is True
+            assert rec["original_auto_punched_out"] is True
+            assert rec["original_punch_out_at"].startswith(f"{today_s}T23:00:00")
+            assert rec["auto_punched_out"] is False
+            assert rec["calculated_time_rule"].startswith("Real Time Approved")
+            assert len(rec["regularization_history"]) >= 1
+
+            # 4. Employee also regularizes Punch-In due to technical error (09:45) without losing 19:30 Punch-Out
+            r_reg2 = await ac.post(
+                "/api/attendance/regularize",
+                json={
+                    "date": today_s,
+                    "reason": "Technical browser/GPS error prevented morning punch in at 09:45",
+                    "request_type": "system_error_punch_in",
+                    "correct_punch_in": "09:45",
+                },
+                headers={"Authorization": f"Bearer {emp_token}"},
+            )
+            assert r_reg2.status_code == 200, r_reg2.text
+            reg_id2 = r_reg2.json()["request_id"]
+
+            r_dec2 = await ac.post(
+                f"/api/attendance/regularizations/{reg_id2}/decide",
+                json={"decision": "approved", "note": "Approved tech error Punch In"},
+                headers={"Authorization": f"Bearer {mgr_token}"},
+            )
+            assert r_dec2.status_code == 200, r_dec2.text
+
+            y, m = today_s.split("-")[:2]
+            r_month = await ac.get(
+                f"/api/attendance/my-month?year={int(y)}&month={int(m)}",
+                headers={"Authorization": f"Bearer {emp_token}"},
+            )
+            assert r_month.status_code == 200, r_month.text
+            day_row = [d for d in r_month.json()["days"] if d["date"] == today_s][0]
+            assert day_row["punch_in_regularized"] is True
+            assert day_row["punch_out_regularized"] is True
+            assert day_row["original_auto_punched_out"] is True
+
+            r_xlsx = await ac.get(
+                f"/api/attendance/export-excel?period=custom&start_date={today_s}&end_date={today_s}&department=it",
+                headers={"Authorization": f"Bearer {mgr_token}"},
+            )
+            assert r_xlsx.status_code == 200, r_xlsx.text
+            wb = load_workbook(BytesIO(r_xlsx.content))
+            ws = wb["Daily Punch & Location Logs"]
+            headers = [ws.cell(4, c).value for c in range(1, ws.max_column + 1)]
+            assert "Auto Punch-Out / Calc Rule" in headers
+            assert "Regularization Audit" in headers
+
+        updated = await attendance_logs_col.find_one({"user_id": uid, "date": today_s}, {"_id": 0})
+        assert updated["punch_in_at"].startswith(f"{today_s}T09:45:00")
+        assert updated["original_punch_in_at"].startswith(f"{today_s}T10:00:00")
+        assert updated["punch_in_regularized"] is True
+        assert updated["punch_out_at"].startswith(f"{today_s}T19:30:00")
+        assert updated["punch_out_regularized"] is True
+        assert len(updated.get("regularization_history") or []) == 2
+
     async def cleanup():
-        await users_col.delete_many({"id": uid})
+        await users_col.delete_many({"id": {"$in": [uid, mgr_id]}})
         await attendance_logs_col.delete_many({"user_id": uid})
-        await notifications_col.delete_many({"user_id": uid})
+        await db["attendance_regularizations"].delete_many({"user_id": uid})
+        await notifications_col.delete_many({"user_id": {"$in": [uid, mgr_id]}})
         await db["attendance_activity_logs"].delete_many({"user_id": uid})
+        await audit_logs_col.delete_many({"user_id": uid})
 
     try:
         loop.run_until_complete(setup_and_run())

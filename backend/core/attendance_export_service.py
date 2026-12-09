@@ -216,7 +216,37 @@ DAILY_LOG_HEADERS = [
     "Late (Mins)",
     "Punch In IP",
     "Punch Out IP",
+    "Auto Punch-Out / Calc Rule",
+    "Regularization Audit",
 ]
+
+
+def _fmt_calc_audit_cell(rec: dict) -> str:
+    if rec.get("auto_punched_out"):
+        rule = rec.get("calculated_time_rule") or "capped_at_shift_end"
+        calc_at = (rec.get("calculated_until_at") or "")[11:16]
+        return f"Auto 11:00 PM ({rule}{f' @ {calc_at}' if calc_at else ''})"
+    if rec.get("original_auto_punched_out") and rec.get("punch_out_regularized"):
+        orig_out = (rec.get("original_punch_out_at") or "")[11:16] or "23:00"
+        return f"Real Out Regularized (Orig Auto {orig_out})"
+    if rec.get("punch_out_regularized") or rec.get("punch_in_regularized"):
+        return rec.get("calculated_time_rule") or "regularized"
+    return "Standard"
+
+
+def _fmt_reg_audit_cell(rec: dict) -> str:
+    parts = []
+    if rec.get("punch_in_regularized"):
+        orig_in = (rec.get("original_punch_in_at") or "")[11:16] or "missing"
+        parts.append(f"In Regularized (Orig: {orig_in})")
+    if rec.get("punch_out_regularized"):
+        orig_out = (rec.get("original_punch_out_at") or "")[11:16] or "missing"
+        parts.append(f"Out Regularized (Orig: {orig_out})")
+    if rec.get("regularized_by_name"):
+        parts.append(f"By: {rec.get('regularized_by_name')}")
+    if rec.get("regularization_reason"):
+        parts.append(f"Reason: {rec.get('regularization_reason')}")
+    return " | ".join(parts) if parts else "—"
 
 
 def _log_to_excel_row(rec: dict) -> List[Any]:
@@ -249,6 +279,8 @@ def _log_to_excel_row(rec: dict) -> List[Any]:
         int(rec.get("late_by_minutes") or 0),
         rec.get("punch_in_ip") or "—",
         rec.get("punch_out_ip") or "—",
+        _fmt_calc_audit_cell(rec),
+        _fmt_reg_audit_cell(rec),
     ]
 
 

@@ -2383,11 +2383,31 @@ async def auto_punch_out_unclosed_shifts(
         except Exception:
             continue
 
+        user_doc = await users_col.find_one({"id": u_id}, {"_id": 0, "password": 0}) or {"id": u_id}
+        active_shift = await get_employee_active_shift(u_id, shift_date)
+        min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+
         cutoff_dt = datetime.combine(shift_date, time(cutoff_h, cutoff_m, 0), tzinfo=IST_TIMEZONE)
         effective_out_dt = cutoff_dt if cutoff_dt >= punch_in_at else punch_in_at
-        gross_minutes = max(0, int((effective_out_dt - punch_in_at).total_seconds() // 60))
 
-        # Close open activity timeline interval at cutoff IST before calculating net working minutes
+        shift_end_str = active_shift.get("end_time") or settings.get("office_end_time") or "19:00"
+        try:
+            sh_h, sh_m = map(int, str(shift_end_str).split(":")[:2])
+            shift_end_dt = datetime.combine(shift_date, time(sh_h, sh_m, 0), tzinfo=IST_TIMEZONE)
+        except Exception:
+            shift_end_dt = datetime.combine(shift_date, time(19, 0, 0), tzinfo=IST_TIMEZONE)
+            shift_end_str = "19:00"
+
+        if shift_end_dt >= punch_in_at and shift_end_dt <= effective_out_dt:
+            calc_end_dt = shift_end_dt
+            calc_rule = f"Capped at Shift End ({shift_end_str}) — Auto {cutoff_label} IST pending regularization"
+        else:
+            calc_end_dt = effective_out_dt
+            calc_rule = f"Auto {cutoff_label} IST cutoff (punch-in after Shift End)"
+
+        gross_minutes = max(0, int((calc_end_dt - punch_in_at).total_seconds() // 60))
+
+        # Close open activity timeline interval at calc_end_dt before calculating net working minutes
         curr_act = lg.get("current_activity", "working")
         curr_started = lg.get("current_activity_started_at") or lg.get("punch_in_at")
         timeline = list(lg.get("activity_timeline") or [])
@@ -2397,21 +2417,21 @@ async def auto_punch_out_unclosed_shifts(
                 started_dt = datetime.fromisoformat(curr_started)
                 if started_dt.tzinfo is None:
                     started_dt = started_dt.replace(tzinfo=IST_TIMEZONE)
-                last_duration_mins = max(0, int((effective_out_dt - started_dt).total_seconds() // 60))
+                last_duration_mins = max(0, int((calc_end_dt - started_dt).total_seconds() // 60))
                 act_label = get_activity_meta(curr_act).get("label", curr_act) if get_activity_meta else curr_act
                 timeline.append({
                     "activity": curr_act,
                     "label": act_label,
                     "started_at": curr_started,
-                    "ended_at": effective_out_dt.isoformat(),
+                    "ended_at": calc_end_dt.isoformat(),
                     "duration_minutes": last_duration_mins,
-                    "notes": f"Auto punched out at {cutoff_label} IST cutoff",
+                    "notes": f"Auto punched out at {cutoff_label} IST ({calc_rule})",
                     "ip_address": lg.get("punch_in_ip"),
                 })
             except Exception:
                 pass
 
-        summary = compute_activity_summary(timeline, "punched_out", None, effective_out_dt) if compute_activity_summary else {}
+        summary = compute_activity_summary(timeline, "punched_out", None, calc_end_dt) if compute_activity_summary else {}
         net_info = compute_net_working_minutes(
             gross_minutes,
             meal_break_minutes=configured_meal,
@@ -2421,10 +2441,6 @@ async def auto_punch_out_unclosed_shifts(
         )
         total_minutes = net_info["net_minutes"]
         meal_break_minutes = net_info["meal_break_minutes"]
-
-        user_doc = await users_col.find_one({"id": u_id}, {"_id": 0, "password": 0}) or {"id": u_id}
-        active_shift = await get_employee_active_shift(u_id, shift_date)
-        min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
 
         ot_info = compute_daily_overtime(
             total_minutes,
@@ -2456,10 +2472,14 @@ async def auto_punch_out_unclosed_shifts(
 
         upd = {
             "punch_out_at": effective_out_dt.isoformat(),
+            "original_punch_out_at": effective_out_dt.isoformat(),
+            "original_auto_punched_out": True,
             "auto_punched_out": True,
-            "auto_punch_out_reason": f"Auto punched out at {cutoff_label} IST",
+            "auto_punch_out_reason": f"Auto punched out at {cutoff_label} IST · Hours calculated up to Shift End ({shift_end_str})",
             "punch_out_source": source_key,
-            "notes_out": f"Automatically punched out at {cutoff_label} IST",
+            "calculated_until_at": calc_end_dt.isoformat(),
+            "calculated_time_rule": calc_rule,
+            "notes_out": f"Automatically punched out at {cutoff_label} IST ({calc_rule})",
             "gross_minutes": gross_minutes,
             "meal_break_minutes": meal_break_minutes,
             "actual_break_minutes": net_info["actual_break_minutes"],
@@ -2532,7 +2552,10 @@ async def auto_punch_out_unclosed_shifts(
                 "new_activity": "punched_out",
                 "new_activity_label": f"Auto Punched Out ({cutoff_label})",
                 "action": "auto_punch_out",
-                "notes": f"Automatically punched out at {cutoff_label} IST",
+                "notes": f"Automatically punched out at {cutoff_label} IST ({calc_rule})",
+                "system_punch_out_at": effective_out_dt.isoformat(),
+                "calculated_until_at": calc_end_dt.isoformat(),
+                "calculated_time_rule": calc_rule,
                 "source": f"auto_scheduler_{source_key}",
                 "created_at": datetime.now(timezone.utc),
             })
@@ -2543,7 +2566,10 @@ async def auto_punch_out_unclosed_shifts(
                 "id": str(uuid.uuid4()),
                 "user_id": u_id,
                 "title": f"Auto Punch-Out Completed ({cutoff_label})",
-                "message": f"You did not punch out manually on {lg_date_str}, so the system automatically punched you out at {cutoff_label} IST.",
+                "message": (
+                    f"You did not punch out manually on {lg_date_str}, so the system automatically punched you out at {cutoff_label} IST "
+                    f"(hours counted up to Shift End {shift_end_str}). Submit Attendance Regularization if you want to report your real punch-out time."
+                ),
                 "type": "auto_punch_out",
                 "read": False,
                 "created_at": datetime.now(timezone.utc),
@@ -2557,7 +2583,13 @@ async def auto_punch_out_unclosed_shifts(
                 "action": f"auto_punch_out_{source_key}",
                 "entity_type": "attendance",
                 "entity_id": lg["id"],
-                "details": {"date": lg_date_str, "punch_out_at": effective_out_dt.isoformat(), "total_minutes": total_minutes},
+                "details": {
+                    "date": lg_date_str,
+                    "punch_out_at": effective_out_dt.isoformat(),
+                    "calculated_until_at": calc_end_dt.isoformat(),
+                    "calculated_time_rule": calc_rule,
+                    "total_minutes": total_minutes,
+                },
                 "created_at": datetime.now(timezone.utc),
             })
         except Exception:

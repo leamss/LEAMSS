@@ -559,10 +559,16 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   const renderShiftBanner = () => (
     <>
       {data.last_missed_checkout_date && (
-        <div className="mt-2.5 p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-800 flex items-center justify-between gap-2">
+        <div className="mt-2.5 p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-950 flex items-center justify-between gap-2 flex-wrap">
           <span>
-            <strong>Missed Check-Out Flagged ({data.last_missed_checkout_date}):</strong> You forgot to punch out on that day. Hours were not credited—please submit an attendance regularization.
+            <strong>Auto Punch-Out Recorded ({data.last_missed_checkout_date} · 11:00 PM):</strong> You did not manually punch out, so the system auto punched you out at 11:00 PM and capped work hours at your Shift End time. If you left at a different real time or faced a technical error, submit your real time for HR/manager audit.
           </span>
+          <a
+            href={`/portal/attendance?regularize=${encodeURIComponent(data.last_missed_checkout_date)}&type=auto_punch_out_correction`}
+            className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap"
+          >
+            Submit Real Out Time
+          </a>
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-3 border-t border-slate-200/80 text-xs">
@@ -1201,8 +1207,18 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                     {wasLate && <Badge className="bg-amber-100 text-amber-800 text-xs">Late {log.late_by_minutes}m</Badge>}
                     {log.short_hours && <Badge className="bg-rose-100 text-rose-800 text-xs">Short Hours (&lt;{totalSpan}h)</Badge>}
                     {log.auto_punched_out && (
-                      <Badge className="bg-amber-100 text-amber-800 border border-amber-300 text-xs">
-                        {log.auto_punch_out_reason || 'Auto Punch-Out (11:00 PM)'}
+                      <Badge className="bg-amber-100 text-amber-900 border border-amber-300 text-xs" title={log.auto_punch_out_reason || 'Auto punched out at 11:00 PM; work hours capped at Shift End'}>
+                        Auto Punch-Out (11:00 PM · Calc: Shift End{log.calculated_until_at ? ` ${fmtTime(log.calculated_until_at)}` : ''})
+                      </Badge>
+                    )}
+                    {log.punch_out_regularized && (
+                      <Badge className="bg-sky-100 text-sky-900 border border-sky-300 text-xs">
+                        Real Out Regularized{log.original_auto_punched_out ? ' (Auto was 11:00 PM)' : ''}
+                      </Badge>
+                    )}
+                    {log.punch_in_regularized && (
+                      <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-xs">
+                        Punch-In Regularized
                       </Badge>
                     )}
                     {isOt && otMins > 0 && (

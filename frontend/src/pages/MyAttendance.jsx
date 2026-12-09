@@ -1,6 +1,6 @@
 // Attendance Portal with Punch Tracking, Shift Preference, and Activity Oversight
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -40,6 +40,7 @@ const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default function MyAttendance() {
   const navigate = useNavigate();
+  const location = useLocation();
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -117,6 +118,19 @@ export default function MyAttendance() {
   }, [year, month]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search || '');
+    const regDate = params.get('regularize');
+    const regType = params.get('type');
+    if (regDate) {
+      setShowRegularize({
+        open: true,
+        date: /^\d{4}-\d{2}-\d{2}$/.test(regDate) ? regDate : undefined,
+        requestType: regType || 'auto_punch_out_correction',
+      });
+    }
+  }, [location.search]);
 
   // Synchronize with external shift updates (e.g. from PunchWidget)
   useEffect(() => {
@@ -981,7 +995,45 @@ export default function MyAttendance() {
               </div>
             )}
 
-            <div className="flex justify-end pt-1">
+            {(selectedDayDetail.auto_punched_out || selectedDayDetail.punch_out_regularized || selectedDayDetail.punch_in_regularized) && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs space-y-1">
+                {selectedDayDetail.auto_punched_out && (
+                  <>
+                    <div className="font-bold text-amber-950">Auto Punch-Out Recorded (11:00 PM)</div>
+                    <p className="text-amber-900 text-[11px]">
+                      {selectedDayDetail.auto_punch_out_reason || 'No manual punch-out or correction was submitted; work hours are capped at Shift End.'}
+                    </p>
+                  </>
+                )}
+                {selectedDayDetail.punch_out_regularized && (
+                  <div className="text-sky-900 font-semibold">
+                    Real Punch-Out Approved {selectedDayDetail.original_auto_punched_out ? '(Auto was 11:00 PM)' : ''}
+                    {selectedDayDetail.regularized_by_name ? ` · By ${selectedDayDetail.regularized_by_name}` : ''}
+                  </div>
+                )}
+                {selectedDayDetail.punch_in_regularized && (
+                  <div className="text-purple-900 font-semibold">
+                    Punch-In Regularized (Technical / System Error)
+                    {selectedDayDetail.regularized_by_name ? ` · By ${selectedDayDetail.regularized_by_name}` : ''}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-between items-center gap-2 pt-1">
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-amber-300 text-amber-900 hover:bg-amber-50"
+                onClick={() => {
+                  const dt = selectedDayDetail.date;
+                  const regT = selectedDayDetail.auto_punched_out ? 'auto_punch_out_correction' : 'wrong_time';
+                  setSelectedDayDetail(null);
+                  setShowRegularize({ open: true, date: dt, requestType: regT });
+                }}
+              >
+                <FileText className="h-3.5 w-3.5 mr-1" /> Fix / Regularize
+              </Button>
               <Button size="sm" variant="outline" onClick={() => setSelectedDayDetail(null)}>Close</Button>
             </div>
           </Card>
@@ -992,6 +1044,7 @@ export default function MyAttendance() {
       {showRegularize?.open && (
         <RegularizeModal
           initialDate={showRegularize.date}
+          initialType={showRegularize.requestType}
           onClose={() => setShowRegularize(null)}
           onSuccess={() => { setShowRegularize(null); load(); }}
         />
@@ -1013,28 +1066,41 @@ const StatCard = ({ label, value, color, icon: Icon, sublabel }) => (
   </Card>
 );
 
-const RegularizeModal = ({ initialDate, onClose, onSuccess }) => {
+const RegularizeModal = ({ initialDate, initialType, onClose, onSuccess }) => {
   const [date, setDate] = useState(initialDate || new Date().toISOString().slice(0, 10));
   const [reason, setReason] = useState('');
-  const [requestType, setRequestType] = useState('missed_punch');
-  const [punchIn, setPunchIn] = useState('10:00');
-  const [punchOut, setPunchOut] = useState('19:00');
+  const [requestType, setRequestType] = useState(initialType || 'missed_punch');
+  const [punchIn, setPunchIn] = useState('');
+  const [punchOut, setPunchOut] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const showPunchInInput = ['missed_punch', 'wrong_time', 'system_error_punch_in', 'system_error'].includes(requestType);
+  const showPunchOutInput = ['missed_punch', 'wrong_time', 'auto_punch_out_correction', 'system_error'].includes(requestType);
 
   const submit = async () => {
     if (reason.length < 10) {
       toast.error('Reason must be at least 10 characters');
       return;
     }
+    if (requestType === 'auto_punch_out_correction' && !punchOut) {
+      toast.error('Please enter your real Punch Out time');
+      return;
+    }
+    if (requestType === 'system_error_punch_in' && !punchIn) {
+      toast.error('Please enter your real Punch In time');
+      return;
+    }
     setSubmitting(true);
     try {
       const token = localStorage.getItem('token');
       await axios.post(`${API}/attendance/regularize`, {
-        date, reason, request_type: requestType,
-        correct_punch_in: requestType === 'missed_punch' || requestType === 'wrong_time' ? punchIn : null,
-        correct_punch_out: requestType === 'missed_punch' || requestType === 'wrong_time' ? punchOut : null,
+        date,
+        reason,
+        request_type: requestType,
+        correct_punch_in: showPunchInInput && punchIn ? punchIn : null,
+        correct_punch_out: showPunchOutInput && punchOut ? punchOut : null,
       }, { headers: { Authorization: `Bearer ${token}` } });
-      toast.success('✅ Regularization submitted to your manager');
+      toast.success('✅ Regularization submitted for manager / HR audit approval');
       onSuccess();
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to submit');
@@ -1055,21 +1121,37 @@ const RegularizeModal = ({ initialDate, onClose, onSuccess }) => {
           <div>
             <label className="text-xs font-semibold text-slate-700 uppercase">Type</label>
             <select value={requestType} onChange={(e) => setRequestType(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm" data-testid="reg-type">
+              <option value="auto_punch_out_correction">Auto Punch-Out (11:00 PM) — Enter Real Out Time</option>
+              <option value="system_error_punch_in">Technical / System Error on Punch In</option>
+              <option value="system_error">Technical / System Error (In & Out)</option>
               <option value="missed_punch">Missed punch / Forgot to punch</option>
               <option value="wrong_time">Wrong punch time</option>
               <option value="lwp_dispute">LWP dispute (was on duty)</option>
             </select>
           </div>
-          {(requestType === 'missed_punch' || requestType === 'wrong_time') && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-semibold text-slate-700 uppercase">Punch In</label>
-                <input type="time" value={punchIn} onChange={(e) => setPunchIn(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm" data-testid="reg-punch-in" />
+          {(showPunchInInput || showPunchOutInput) && (
+            <div className="space-y-2">
+              <div className={`grid ${showPunchInInput && showPunchOutInput ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
+                {showPunchInInput && (
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 uppercase">
+                      {requestType === 'system_error_punch_in' ? 'Real Punch In *' : 'Punch In (leave blank if unchanged)'}
+                    </label>
+                    <input type="time" value={punchIn} onChange={(e) => setPunchIn(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm" data-testid="reg-punch-in" />
+                  </div>
+                )}
+                {showPunchOutInput && (
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 uppercase">
+                      {requestType === 'auto_punch_out_correction' ? 'Real Punch Out *' : 'Punch Out (leave blank if unchanged)'}
+                    </label>
+                    <input type="time" value={punchOut} onChange={(e) => setPunchOut(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm" data-testid="reg-punch-out" />
+                  </div>
+                )}
               </div>
-              <div>
-                <label className="text-xs font-semibold text-slate-700 uppercase">Punch Out</label>
-                <input type="time" value={punchOut} onChange={(e) => setPunchOut(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm" data-testid="reg-punch-out" />
-              </div>
+              <p className="text-[11px] text-slate-500">
+                Original system timestamps and auto punch-out logs are preserved permanently in the Admin/HR audit log.
+              </p>
             </div>
           )}
           <div>
