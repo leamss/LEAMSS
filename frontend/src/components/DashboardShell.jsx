@@ -325,17 +325,19 @@ const DashboardShell = ({
               </div>
               <div className="flex items-center gap-2">
                 {headerActions}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => navigate('/sales/my-crm')}
-                  className="h-8 text-xs font-semibold text-teal-800 bg-teal-50 border-teal-300 hover:bg-teal-100 flex items-center gap-1.5"
-                  title="Sales CRM & Lead Pipeline"
-                  data-testid="header-my-crm-btn"
-                >
-                  <Target className="h-3.5 w-3.5 text-teal-600" />
-                  <span className="hidden sm:inline">My CRM</span>
-                </Button>
+                {!(user?.role === 'client' || user?.user_type === 'client' || (roleLabel || '').toLowerCase() === 'client') && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate('/sales/my-crm')}
+                    className="h-8 text-xs font-semibold text-teal-800 bg-teal-50 border-teal-300 hover:bg-teal-100 flex items-center gap-1.5"
+                    title="Sales CRM & Lead Pipeline"
+                    data-testid="header-my-crm-btn"
+                  >
+                    <Target className="h-3.5 w-3.5 text-teal-600" />
+                    <span className="hidden sm:inline">My CRM</span>
+                  </Button>
+                )}
                 {user?.user_type === 'internal' && (
                   <Button
                     variant="outline"
