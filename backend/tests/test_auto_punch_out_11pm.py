@@ -272,6 +272,9 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
             headers = [ws.cell(4, c).value for c in range(1, ws.max_column + 1)]
             assert "Auto Punch-Out / Calc Rule" in headers
             assert "Regularization Audit" in headers
+            all_vals = [row[0] for row in ws.iter_rows(values_only=True) if row[0]]
+            assert any(str(v).startswith("EMPLOYEE: Auto Punch Employee") for v in all_vals)
+            assert "Employee Subtotal" in all_vals
 
         updated = await attendance_logs_col.find_one({"user_id": uid, "date": today_s}, {"_id": 0})
         assert updated["punch_in_at"].startswith(f"{today_s}T09:45:00")
@@ -294,3 +297,38 @@ def test_auto_punch_out_at_11pm_ist_and_past_day_catchup():
     finally:
         loop.run_until_complete(cleanup())
         loop.close()
+
+
+def test_excel_segregated_employee_wise():
+    from openpyxl import load_workbook
+    from io import BytesIO
+    from core.attendance_export_service import build_attendance_excel_bytes
+
+    # Pass unsorted / date-interleaved records for 2 employees across 2 dates
+    daily = [
+        {"date": "2026-12-01", "employee_id": "E002", "employee_name": "Zoya Khan", "department": "sales", "designation": "Exec", "manager_name": "Mgr", "punch_in_at": "2026-12-01T10:00:00+05:30", "punch_out_at": "2026-12-01T19:00:00+05:30", "total_minutes": 480},
+        {"date": "2026-12-01", "employee_id": "E001", "employee_name": "Aarav Sharma", "department": "sales", "designation": "Exec", "manager_name": "Mgr", "punch_in_at": "2026-12-01T10:00:00+05:30", "punch_out_at": "2026-12-01T19:00:00+05:30", "total_minutes": 480},
+        {"date": "2026-12-02", "employee_id": "E002", "employee_name": "Zoya Khan", "department": "sales", "designation": "Exec", "manager_name": "Mgr", "punch_in_at": "2026-12-02T10:05:00+05:30", "punch_out_at": "2026-12-02T19:05:00+05:30", "total_minutes": 480},
+        {"date": "2026-12-02", "employee_id": "E001", "employee_name": "Aarav Sharma", "department": "sales", "designation": "Exec", "manager_name": "Mgr", "punch_in_at": "2026-12-02T10:00:00+05:30", "punch_out_at": "2026-12-02T19:00:00+05:30", "total_minutes": 480},
+    ]
+    xlsx = build_attendance_excel_bytes(
+        period_info={"label": "Dec 2026", "start_date": "2026-12-01", "end_date": "2026-12-31"},
+        department_filter="sales",
+        dept_summaries=[],
+        employee_summaries=[],
+        daily_records=daily,
+    )
+    wb = load_workbook(BytesIO(xlsx))
+    ws = wb["Daily Punch & Location Logs"]
+    col1 = [row[0] for row in ws.iter_rows(values_only=True) if row[0]]
+    aarav_hdr = next(i for i, v in enumerate(col1) if str(v).startswith("EMPLOYEE: Aarav Sharma"))
+    zoya_hdr = next(i for i, v in enumerate(col1) if str(v).startswith("EMPLOYEE: Zoya Khan"))
+    assert aarav_hdr < zoya_hdr
+    # Aarav's 2 dates + subtotal appear strictly BEFORE Zoya's banner
+    assert col1[aarav_hdr + 1] == "2026-12-01"
+    assert col1[aarav_hdr + 2] == "2026-12-02"
+    assert col1[aarav_hdr + 3] == "Employee Subtotal"
+    assert aarav_hdr + 4 == zoya_hdr
+    assert col1[zoya_hdr + 1] == "2026-12-01"
+    assert col1[zoya_hdr + 2] == "2026-12-02"
+    assert col1[zoya_hdr + 3] == "Employee Subtotal"

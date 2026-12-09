@@ -190,6 +190,147 @@ def _style_sheet_table(
     ws.freeze_panes = f"A{hdr_row + 1}"
 
 
+def _write_employee_segregated_sheet(
+    ws,
+    title: str,
+    subtitle: str,
+    headers: List[str],
+    records: List[Dict[str, Any]],
+    header_fill_hex: str = "334155",
+):
+    """Write Daily Punch & Location Logs segregated into clean employee-by-employee blocks with subtotals."""
+    thin_side = Side(border_style="thin", color="CBD5E1")
+    med_teal = Side(border_style="medium", color="0F766E")
+    border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    banner_border = Border(left=thin_side, right=thin_side, top=med_teal, bottom=thin_side)
+    subtot_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=med_teal)
+
+    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
+    sub_font = Font(name="Calibri", size=10, italic=True, color="475569")
+    hdr_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    hdr_fill = PatternFill("solid", fgColor=header_fill_hex)
+    alt_fill = PatternFill("solid", fgColor="F8FAFC")
+    banner_fill = PatternFill("solid", fgColor="E0F2FE")
+    banner_font = Font(name="Calibri", size=11, bold=True, color="0C4A6E")
+    subtot_fill = PatternFill("solid", fgColor="DCFCE7")
+    subtot_font = Font(name="Calibri", size=10, bold=True, color="14532D")
+    body_font = Font(name="Calibri", size=10, color="1E293B")
+
+    ws["A1"] = title
+    ws["A1"].font = title_font
+    ws["A2"] = f"{subtitle}  |  Segregated Employee-Wise (chronological dates + subtotal per employee)"
+    ws["A2"].font = sub_font
+
+    hdr_row = 4
+    num_cols = len(headers)
+    for col_idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=hdr_row, column=col_idx, value=h)
+        cell.font = hdr_font
+        cell.fill = hdr_fill
+        cell.border = border
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[hdr_row].height = 24
+
+    # Group strictly employee-wise: (Department, Employee Name, Employee ID)
+    grouped: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for rec in records:
+        dept = str(rec.get("department") or "General").strip()
+        ename = str(rec.get("employee_name") or "Employee").strip()
+        eid = str(rec.get("employee_id") or "—").strip()
+        key = (dept.lower(), ename.lower(), eid.lower())
+        grouped.setdefault(key, []).append(rec)
+
+    cur_row = hdr_row + 1
+    col_widths = [len(str(h)) for h in headers]
+
+    for _g_key in sorted(grouped.keys()):
+        emp_recs = sorted(
+            grouped[_g_key],
+            key=lambda r: (str(r.get("date") or ""), str(r.get("punch_in_at") or "")),
+        )
+        first = emp_recs[0]
+        emp_name = first.get("employee_name") or "Employee"
+        emp_id = first.get("employee_id") or "—"
+        emp_dept = first.get("department") or "General"
+        emp_desig = first.get("designation") or "—"
+        emp_mgr = first.get("manager_name") or "—"
+
+        tot_mins = sum(int(r.get("total_minutes") or 0) for r in emp_recs)
+        ot_mins = sum(int(r.get("overtime_minutes") or 0) for r in emp_recs)
+        late_days = sum(1 for r in emp_recs if r.get("late_by_minutes") and int(r.get("late_by_minutes") or 0) > 0)
+        late_mins_sum = sum(int(r.get("late_by_minutes") or 0) for r in emp_recs)
+        completed_days = sum(1 for r in emp_recs if r.get("punch_out_at"))
+        auto_out_days = sum(1 for r in emp_recs if r.get("auto_punched_out") or r.get("original_auto_punched_out"))
+        reg_days = sum(1 for r in emp_recs if r.get("punch_in_regularized") or r.get("punch_out_regularized"))
+        total_pings = sum(len(r.get("mid_shift_locations") or []) for r in emp_recs)
+
+        # 1. Employee Section Banner Row (keep Col 3 = None so exact Employee Name filters only match daily rows)
+        banner_text = (
+            f"EMPLOYEE: {emp_name} ({emp_id})  |  Dept: {emp_dept}  |  Role: {emp_desig}  |  "
+            f"Manager: {emp_mgr}  |  Days Logged: {len(emp_recs)}  |  Worked: {_fmt_hours(tot_mins)} "
+            f"({round(tot_mins / 60.0, 2)} hrs)  |  Late Days: {late_days}"
+            f"{f'  |  Auto-Out: {auto_out_days}' if auto_out_days else ''}"
+            f"{f'  |  Regularized: {reg_days}' if reg_days else ''}"
+        )
+        for c_idx in range(1, num_cols + 1):
+            c = ws.cell(row=cur_row, column=c_idx, value=banner_text if c_idx == 1 else None)
+            c.fill = banner_fill
+            c.font = banner_font
+            c.border = banner_border
+            c.alignment = Alignment(vertical="center")
+        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=num_cols)
+        ws.row_dimensions[cur_row].height = 22
+        cur_row += 1
+
+        # 2. Employee Daily Rows (chronological)
+        for r_offset, rec in enumerate(emp_recs, start=1):
+            row_vals = _log_to_excel_row(rec)
+            is_alt = (r_offset % 2 == 0)
+            for c_idx, val in enumerate(row_vals, start=1):
+                c = ws.cell(row=cur_row, column=c_idx, value=val)
+                c.font = body_font
+                c.border = border
+                if is_alt:
+                    c.fill = alt_fill
+                c.alignment = Alignment(vertical="top", wrap_text=True)
+                if val is not None:
+                    first_line = str(val).split("\n")[0]
+                    col_widths[c_idx - 1] = max(col_widths[c_idx - 1], min(len(first_line), 44))
+            cur_row += 1
+
+        # 3. Employee Subtotal Row (keep Col 3 = None so exact Employee Name filters only match daily rows)
+        subtot_vals = [None] * num_cols
+        subtot_vals[0] = "Employee Subtotal"
+        subtot_vals[1] = emp_id
+        subtot_vals[3] = f"{emp_name} ({emp_dept})"
+        subtot_vals[7] = f"{len(emp_recs)}d ({completed_days} complete, {late_days} late)"
+        subtot_vals[13] = total_pings
+        subtot_vals[19] = _fmt_hours(tot_mins)
+        subtot_vals[20] = round(tot_mins / 60.0, 2)
+        subtot_vals[21] = _fmt_hours(ot_mins) if ot_mins > 0 else "0h 0m"
+        subtot_vals[22] = late_mins_sum
+        if num_cols >= 26:
+            subtot_vals[25] = f"Auto-Out: {auto_out_days}d | Regularized: {reg_days}d"
+
+        for c_idx, val in enumerate(subtot_vals, start=1):
+            c = ws.cell(row=cur_row, column=c_idx, value=val)
+            c.fill = subtot_fill
+            c.font = subtot_font
+            c.border = subtot_border
+            c.alignment = Alignment(vertical="center")
+        ws.row_dimensions[cur_row].height = 20
+        cur_row += 1
+
+        # 4. Blank Spacer Row between employees
+        ws.row_dimensions[cur_row].height = 10
+        cur_row += 1
+
+    for c_idx, w in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(c_idx)].width = max(12, min(46, w + 4))
+
+    ws.freeze_panes = f"A{hdr_row + 1}"
+
+
 DAILY_LOG_HEADERS = [
     "Date",
     "Employee ID",
@@ -393,20 +534,19 @@ def build_attendance_excel_bytes(
         header_fill_hex="1D4ED8",
     )
 
-    # Sheet 3: Daily Punch & Location Logs
+    # Sheet 3: Daily Punch & Location Logs (Segregated Employee-Wise)
     ws_logs = wb.create_sheet("Daily Punch & Location Logs")
     used_names.add("daily punch & location logs")
-    daily_rows = [_log_to_excel_row(rec) for rec in daily_records]
-    _style_sheet_table(
+    _write_employee_segregated_sheet(
         ws_logs,
-        "LEAMSS Attendance — Daily Punch-In, Mid-Shift & Punch-Out Location Logs",
+        "LEAMSS Attendance — Employee-Wise Daily Punch-In, Live & Punch-Out Logs",
         subtitle,
         DAILY_LOG_HEADERS,
-        daily_rows,
+        daily_records,
         header_fill_hex="334155",
     )
 
-    # Sheet 4+: Individual Department sheets when "all" is selected (up to 15 depts)
+    # Sheet 4+: Individual Department sheets when "all" is selected (up to 15 depts), also segregated employee-wise
     if department_filter == "all" and len(dept_summaries) > 1:
         records_by_dept: Dict[str, List[Dict[str, Any]]] = {}
         for rec in daily_records:
@@ -419,12 +559,12 @@ def build_attendance_excel_bytes(
                 continue
             sheet_title = _sanitize_sheet_name(f"Dept - {d_label}", used_names)
             ws_d = wb.create_sheet(sheet_title)
-            _style_sheet_table(
+            _write_employee_segregated_sheet(
                 ws_d,
-                f"LEAMSS Attendance — {d_label} Department",
+                f"LEAMSS Attendance — {d_label} Department (Employee-Wise)",
                 f"Period: {period_info['label']} ({period_info['start_date']} to {period_info['end_date']})",
                 DAILY_LOG_HEADERS,
-                [_log_to_excel_row(r) for r in d_recs],
+                d_recs,
                 header_fill_hex="0369A1",
             )
 
