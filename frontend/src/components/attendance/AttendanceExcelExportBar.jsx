@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { FileSpreadsheet, Download, Loader2 } from 'lucide-react';
+import { FileSpreadsheet, Download, Loader2, Calendar, Building2, CheckCircle2 } from 'lucide-react';
 
 const BACKEND_URL =
   process.env.REACT_APP_BACKEND_URL ||
@@ -24,6 +24,14 @@ const MONTHS = [
   { value: 10, label: 'October' },
   { value: 11, label: 'November' },
   { value: 12, label: 'December' },
+];
+
+const PERIOD_OPTIONS = [
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'quarterly', label: 'Quarterly' },
+  { value: 'yearly', label: 'Yearly' },
+  { value: 'custom', label: 'Custom Dates' },
 ];
 
 export default function AttendanceExcelExportBar({
@@ -75,6 +83,24 @@ export default function AttendanceExcelExportBar({
       mounted = false;
     };
   }, [departmentsList]);
+
+  const deptDisplayLabel = useMemo(() => {
+    if (!department || department === 'all') return 'All Departments';
+    const found = depts.find((d) => (typeof d === 'string' ? d === department : d.key === department));
+    if (!found) return String(department).toUpperCase();
+    return typeof found === 'string' ? found : (found.name || found.key);
+  }, [department, depts]);
+
+  const periodPreviewLabel = useMemo(() => {
+    if (periodType === 'weekly') return `Week containing ${weekStart}`;
+    if (periodType === 'monthly') {
+      const mObj = MONTHS.find((m) => m.value === month);
+      return `${mObj?.label || month} ${year}`;
+    }
+    if (periodType === 'quarterly') return `${quarter} ${year}`;
+    if (periodType === 'yearly') return `Full Year ${year}`;
+    return `${startDate || 'Start'} to ${endDate || 'End'}`;
+  }, [periodType, weekStart, month, year, quarter, startDate, endDate]);
 
   const handleDownload = async () => {
     if (periodType === 'custom' && (!startDate || !endDate)) {
@@ -132,168 +158,231 @@ export default function AttendanceExcelExportBar({
 
   return (
     <div
-      className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 p-3 bg-slate-50/90 border border-slate-200 rounded-xl text-xs"
+      className="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/50 via-white to-slate-50/80 p-4 shadow-2xs space-y-3.5 text-xs"
       data-testid="attendance-excel-export-bar"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-slate-800 mr-1">
-          <div className="w-6 h-6 rounded-md bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0">
-            <FileSpreadsheet className="h-3.5 w-3.5" />
+      {/* Top Header + Primary Download Action */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs flex-shrink-0">
+            <FileSpreadsheet className="h-4.5 w-4.5" />
           </div>
-          <span>Export Attendance Excel</span>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h4 className="text-sm font-bold text-slate-900">Export Attendance Excel Report (.xlsx)</h4>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                Employee-Wise Segregated
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Includes Department Summary, Employee Summary, chronological Employee-Wise Daily Logs, GPS Locations &amp; Auto Punch-Out Audit.
+            </p>
+          </div>
         </div>
 
-        {/* Period Type */}
-        <select
-          value={periodType}
-          onChange={(e) => setPeriodType(e.target.value)}
-          className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-slate-800 font-medium shadow-2xs focus:outline-emerald-500"
-          data-testid="excel-period-select"
+        <Button
+          type="button"
+          size="sm"
+          onClick={handleDownload}
+          disabled={downloading}
+          className="h-9 px-4 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow-xs flex-shrink-0 w-full sm:w-auto"
+          data-testid="download-attendance-excel-btn"
         >
-          <option value="weekly">Weekly</option>
-          <option value="monthly">Monthly</option>
-          <option value="quarterly">Quarterly</option>
-          <option value="yearly">Yearly</option>
-          <option value="custom">Custom Dates</option>
-        </select>
+          {downloading ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Generating Workbook...
+            </>
+          ) : (
+            <>
+              <Download className="h-3.5 w-3.5 mr-1.5" /> Download Excel (.xlsx)
+            </>
+          )}
+        </Button>
+      </div>
 
-        {/* Department Selector */}
-        <select
-          value={department}
-          onChange={(e) => setDepartment(e.target.value)}
-          disabled={Boolean(lockedDepartment)}
-          className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-slate-800 font-medium shadow-2xs disabled:bg-slate-100 focus:outline-emerald-500"
-          data-testid="excel-department-select"
-        >
-          <option value="all">All Departments</option>
-          {depts.map((d) => {
-            const val = typeof d === 'string' ? d : d.key;
-            const lbl = typeof d === 'string' ? d : d.name || d.key;
-            return (
-              <option key={val} value={val}>
-                {lbl}
-              </option>
-            );
-          })}
-        </select>
+      {/* Quick Period Tabs + Labeled Controls Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-slate-200/70">
+        {/* Period Type Pills (4 cols) */}
+        <div className="md:col-span-5 space-y-1">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+            <Calendar className="h-3 w-3 text-emerald-600" /> Report Period
+          </label>
+          <div className="flex flex-wrap gap-1 bg-slate-100/90 p-1 rounded-xl border border-slate-200/80">
+            {PERIOD_OPTIONS.map((opt) => {
+              const active = periodType === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setPeriodType(opt.value)}
+                  className={`flex-1 min-w-[68px] h-7 px-2 rounded-lg text-[11px] font-semibold transition-all ${
+                    active
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          {/* Hidden/accessible select kept synced for automation compatibility */}
+          <select
+            value={periodType}
+            onChange={(e) => setPeriodType(e.target.value)}
+            className="sr-only"
+            aria-label="Report Period"
+            data-testid="excel-period-select"
+          >
+            {PERIOD_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+        </div>
 
-        {/* Dynamic Period Parameters */}
-        {periodType === 'weekly' && (
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-500 font-medium">Week of</span>
+        {/* Department Scope (3 cols) */}
+        <div className="md:col-span-3 space-y-1">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+            <Building2 className="h-3 w-3 text-emerald-600" /> Department Scope
+          </label>
+          <select
+            value={department}
+            onChange={(e) => setDepartment(e.target.value)}
+            disabled={Boolean(lockedDepartment)}
+            className="w-full h-9 px-2.5 bg-white border border-slate-200 rounded-xl text-slate-800 font-medium shadow-2xs disabled:bg-slate-100 focus:outline-emerald-500"
+            data-testid="excel-department-select"
+          >
+            <option value="all">All Departments (Multi-Sheet)</option>
+            {depts.map((d) => {
+              const val = typeof d === 'string' ? d : d.key;
+              const lbl = typeof d === 'string' ? d : d.name || d.key;
+              return (
+                <option key={val} value={val}>
+                  {lbl}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+
+        {/* Dynamic Timeframe Picker (4 cols) */}
+        <div className="md:col-span-4 space-y-1">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
+            <span>
+              {periodType === 'weekly' && 'Week Containing Date'}
+              {periodType === 'monthly' && 'Select Month & Year'}
+              {periodType === 'quarterly' && 'Select Quarter & Year'}
+              {periodType === 'yearly' && 'Select Year'}
+              {periodType === 'custom' && 'Custom Date Range'}
+            </span>
+          </label>
+
+          {periodType === 'weekly' && (
             <input
               type="date"
               value={weekStart}
               onChange={(e) => setWeekStart(e.target.value)}
-              className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 shadow-2xs"
+              className="w-full h-9 px-2.5 bg-white border border-slate-200 rounded-xl text-slate-800 shadow-2xs focus:outline-emerald-500"
               data-testid="excel-week-date"
             />
-          </div>
-        )}
+          )}
 
-        {periodType === 'monthly' && (
-          <>
-            <select
-              value={month}
-              onChange={(e) => setMonth(Number(e.target.value))}
-              className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 shadow-2xs"
-              data-testid="excel-month-select"
-            >
-              {MONTHS.map((m) => (
-                <option key={m.value} value={m.value}>{m.label}</option>
-              ))}
-            </select>
+          {periodType === 'monthly' && (
+            <div className="grid grid-cols-5 gap-2">
+              <select
+                value={month}
+                onChange={(e) => setMonth(Number(e.target.value))}
+                className="col-span-3 h-9 px-2.5 bg-white border border-slate-200 rounded-xl text-slate-800 font-medium shadow-2xs focus:outline-emerald-500"
+                data-testid="excel-month-select"
+              >
+                {MONTHS.map((m) => (
+                  <option key={m.value} value={m.value}>{m.label}</option>
+                ))}
+              </select>
+              <select
+                value={year}
+                onChange={(e) => setYear(Number(e.target.value))}
+                className="col-span-2 h-9 px-2 bg-white border border-slate-200 rounded-xl text-slate-800 font-medium shadow-2xs focus:outline-emerald-500"
+                data-testid="excel-year-select"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {periodType === 'quarterly' && (
+            <div className="grid grid-cols-5 gap-2">
+              <select
+                value={quarter}
+                onChange={(e) => setQuarter(e.target.value)}
+                className="col-span-3 h-9 px-2.5 bg-white border border-slate-200 rounded-xl text-slate-800 font-semibold shadow-2xs focus:outline-emerald-500"
+                data-testid="excel-quarter-select"
+              >
+                <option value="Q1">Q1 (Jan–Mar)</option>
+                <option value="Q2">Q2 (Apr–Jun)</option>
+                <option value="Q3">Q3 (Jul–Sep)</option>
+                <option value="Q4">Q4 (Oct–Dec)</option>
+              </select>
+              <select
+                value={year}
+                onChange={(e) => setYear(Number(e.target.value))}
+                className="col-span-2 h-9 px-2 bg-white border border-slate-200 rounded-xl text-slate-800 font-medium shadow-2xs focus:outline-emerald-500"
+                data-testid="excel-year-select"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {periodType === 'yearly' && (
             <select
               value={year}
               onChange={(e) => setYear(Number(e.target.value))}
-              className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 shadow-2xs"
+              className="w-full h-9 px-2.5 bg-white border border-slate-200 rounded-xl text-slate-800 font-medium shadow-2xs focus:outline-emerald-500"
               data-testid="excel-year-select"
             >
               {yearOptions.map((y) => (
                 <option key={y} value={y}>{y}</option>
               ))}
             </select>
-          </>
-        )}
+          )}
 
-        {periodType === 'quarterly' && (
-          <>
-            <select
-              value={quarter}
-              onChange={(e) => setQuarter(e.target.value)}
-              className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 font-semibold shadow-2xs"
-              data-testid="excel-quarter-select"
-            >
-              <option value="Q1">Q1 (Jan–Mar)</option>
-              <option value="Q2">Q2 (Apr–Jun)</option>
-              <option value="Q3">Q3 (Jul–Sep)</option>
-              <option value="Q4">Q4 (Oct–Dec)</option>
-            </select>
-            <select
-              value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
-              className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 shadow-2xs"
-              data-testid="excel-year-select"
-            >
-              {yearOptions.map((y) => (
-                <option key={y} value={y}>{y}</option>
-              ))}
-            </select>
-          </>
-        )}
-
-        {periodType === 'yearly' && (
-          <select
-            value={year}
-            onChange={(e) => setYear(Number(e.target.value))}
-            className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 shadow-2xs"
-            data-testid="excel-year-select"
-          >
-            {yearOptions.map((y) => (
-              <option key={y} value={y}>{y}</option>
-            ))}
-          </select>
-        )}
-
-        {periodType === 'custom' && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 shadow-2xs"
-              data-testid="excel-custom-start"
-            />
-            <span className="text-slate-500">to</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="h-8 px-2 bg-white border border-slate-200 rounded-lg text-slate-800 shadow-2xs"
-              data-testid="excel-custom-end"
-            />
-          </div>
-        )}
+          {periodType === 'custom' && (
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="h-9 px-2 bg-white border border-slate-200 rounded-xl text-slate-800 shadow-2xs focus:outline-emerald-500"
+                data-testid="excel-custom-start"
+              />
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="h-9 px-2 bg-white border border-slate-200 rounded-xl text-slate-800 shadow-2xs focus:outline-emerald-500"
+                data-testid="excel-custom-end"
+              />
+            </div>
+          )}
+        </div>
       </div>
 
-      <Button
-        type="button"
-        size="sm"
-        onClick={handleDownload}
-        disabled={downloading}
-        className="h-8 px-3.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-2xs flex-shrink-0 w-fit"
-        data-testid="download-attendance-excel-btn"
-      >
-        {downloading ? (
-          <>
-            <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Generating...
-          </>
-        ) : (
-          <>
-            <Download className="h-3.5 w-3.5 mr-1.5" /> Download Excel (.xlsx)
-          </>
-        )}
-      </Button>
+      {/* Live Ready Preview Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/90 border border-slate-200/80 text-[11px] text-slate-600">
+        <span className="flex items-center gap-1.5">
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 flex-shrink-0" />
+          Ready to export: <strong className="text-slate-900">{deptDisplayLabel}</strong> ·{' '}
+          <strong className="text-emerald-800">{periodPreviewLabel}</strong>
+        </span>
+        <span className="text-[10px] text-slate-400">
+          Each employee block includes chronological dates, work hours, GPS locations, auto punch-out &amp; regularization subtotal
+        </span>
+      </div>
     </div>
   );
 }

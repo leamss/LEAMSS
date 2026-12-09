@@ -135,6 +135,21 @@ def _sanitize_sheet_name(raw_name: str, used_names: set) -> str:
     return candidate
 
 
+def _fmt_12h_time(hhmm: Optional[str]) -> str:
+    if not hhmm:
+        return "—"
+    s = str(hhmm).strip()
+    if len(s) >= 5 and ":" in s[:5]:
+        try:
+            hh, mm = map(int, s[:5].split(":"))
+            ampm = "AM" if hh < 12 else "PM"
+            h12 = hh % 12 or 12
+            return f"{h12:02d}:{mm:02d} {ampm}"
+        except Exception:
+            pass
+    return s
+
+
 def _style_sheet_table(
     ws,
     title: str,
@@ -142,20 +157,44 @@ def _style_sheet_table(
     headers: List[str],
     rows: List[List[Any]],
     header_fill_hex: str = "0F766E",
+    total_row: Optional[List[Any]] = None,
+    center_cols: Optional[set] = None,
 ):
     thin_side = Side(border_style="thin", color="CBD5E1")
+    med_side = Side(border_style="medium", color=header_fill_hex)
     border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
-    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
-    sub_font = Font(name="Calibri", size=10, italic=True, color="475569")
+    tot_border = Border(left=thin_side, right=thin_side, top=med_side, bottom=med_side)
+    title_fill = PatternFill("solid", fgColor=header_fill_hex)
+    title_font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
+    sub_fill = PatternFill("solid", fgColor="F1F5F9")
+    sub_font = Font(name="Calibri", size=10, italic=True, color="334155")
     hdr_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    hdr_fill = PatternFill("solid", fgColor=header_fill_hex)
+    hdr_fill = PatternFill("solid", fgColor="1E293B")
     alt_fill = PatternFill("solid", fgColor="F8FAFC")
+    tot_fill = PatternFill("solid", fgColor="DCFCE7")
+    tot_font = Font(name="Calibri", size=10, bold=True, color="14532D")
     body_font = Font(name="Calibri", size=10, color="1E293B")
 
-    ws["A1"] = title
-    ws["A1"].font = title_font
-    ws["A2"] = subtitle
-    ws["A2"].font = sub_font
+    num_cols = len(headers)
+    ws.views.sheetView[0].showGridLines = True
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    for c_i in range(1, num_cols + 1):
+        c1 = ws.cell(row=1, column=c_i, value=title if c_i == 1 else None)
+        c1.fill = title_fill
+        c1.font = title_font
+        c1.alignment = Alignment(vertical="center")
+        c2 = ws.cell(row=2, column=c_i, value=subtitle if c_i == 1 else None)
+        c2.fill = sub_fill
+        c2.font = sub_font
+        c2.alignment = Alignment(vertical="center")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=num_cols)
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=num_cols)
+    ws.row_dimensions[1].height = 28
+    ws.row_dimensions[2].height = 20
+    ws.row_dimensions[3].height = 8
 
     hdr_row = 4
     for col_idx, h in enumerate(headers, start=1):
@@ -164,8 +203,9 @@ def _style_sheet_table(
         cell.fill = hdr_fill
         cell.border = border
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    ws.row_dimensions[hdr_row].height = 24
+    ws.row_dimensions[hdr_row].height = 26
 
+    centered = center_cols or set()
     for r_offset, row_vals in enumerate(rows, start=1):
         r_idx = hdr_row + r_offset
         is_alt = (r_offset % 2 == 0)
@@ -175,17 +215,34 @@ def _style_sheet_table(
             cell.border = border
             if is_alt:
                 cell.fill = alt_fill
-            cell.alignment = Alignment(vertical="top", wrap_text=True)
+            horiz = "center" if c_idx in centered else "left"
+            cell.alignment = Alignment(horizontal=horiz, vertical="center", wrap_text=True)
+        ws.row_dimensions[r_idx].height = 21
 
-    # Auto-size columns reasonably
+    last_data_row = hdr_row + len(rows)
+    if rows:
+        ws.auto_filter.ref = f"A{hdr_row}:{get_column_letter(num_cols)}{last_data_row}"
+
+    if total_row:
+        tot_idx = last_data_row + 1
+        for c_idx, val in enumerate(total_row, start=1):
+            cell = ws.cell(row=tot_idx, column=c_idx, value=val)
+            cell.font = tot_font
+            cell.fill = tot_fill
+            cell.border = tot_border
+            horiz = "center" if c_idx in centered else "left"
+            cell.alignment = Alignment(horizontal=horiz, vertical="center")
+        ws.row_dimensions[tot_idx].height = 23
+
+    # Auto-size columns cleanly
     for c_idx, h in enumerate(headers, start=1):
         max_len = len(str(h))
-        for r_vals in rows[:200]:
+        for r_vals in (rows[:250] + ([total_row] if total_row else [])):
             if c_idx - 1 < len(r_vals) and r_vals[c_idx - 1] is not None:
                 val_str = str(r_vals[c_idx - 1])
                 first_line = val_str.split("\n")[0]
                 max_len = max(max_len, min(len(first_line), 44))
-        ws.column_dimensions[get_column_letter(c_idx)].width = max(12, min(46, max_len + 4))
+        ws.column_dimensions[get_column_letter(c_idx)].width = max(13, min(46, max_len + 4))
 
     ws.freeze_panes = f"A{hdr_row + 1}"
 
@@ -205,10 +262,12 @@ def _write_employee_segregated_sheet(
     banner_border = Border(left=thin_side, right=thin_side, top=med_teal, bottom=thin_side)
     subtot_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=med_teal)
 
-    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
-    sub_font = Font(name="Calibri", size=10, italic=True, color="475569")
+    title_fill = PatternFill("solid", fgColor=header_fill_hex)
+    title_font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
+    sub_fill = PatternFill("solid", fgColor="F1F5F9")
+    sub_font = Font(name="Calibri", size=10, italic=True, color="334155")
     hdr_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    hdr_fill = PatternFill("solid", fgColor=header_fill_hex)
+    hdr_fill = PatternFill("solid", fgColor="1E293B")
     alt_fill = PatternFill("solid", fgColor="F8FAFC")
     banner_fill = PatternFill("solid", fgColor="E0F2FE")
     banner_font = Font(name="Calibri", size=11, bold=True, color="0C4A6E")
@@ -216,20 +275,42 @@ def _write_employee_segregated_sheet(
     subtot_font = Font(name="Calibri", size=10, bold=True, color="14532D")
     body_font = Font(name="Calibri", size=10, color="1E293B")
 
-    ws["A1"] = title
-    ws["A1"].font = title_font
-    ws["A2"] = f"{subtitle}  |  Segregated Employee-Wise (chronological dates + subtotal per employee)"
-    ws["A2"].font = sub_font
+    amber_fill = PatternFill("solid", fgColor="FEF3C7")
+    amber_font = Font(name="Calibri", size=10, bold=True, color="92400E")
+    sky_fill = PatternFill("solid", fgColor="E0F2FE")
+    sky_font = Font(name="Calibri", size=10, bold=True, color="075985")
+    rose_fill = PatternFill("solid", fgColor="FFE4E6")
+    rose_font = Font(name="Calibri", size=10, bold=True, color="9F1239")
+
+    num_cols = len(headers)
+    ws.views.sheetView[0].showGridLines = True
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    for c_i in range(1, num_cols + 1):
+        c1 = ws.cell(row=1, column=c_i, value=title if c_i == 1 else None)
+        c1.fill = title_fill
+        c1.font = title_font
+        c1.alignment = Alignment(vertical="center")
+        c2 = ws.cell(row=2, column=c_i, value=f"{subtitle}  |  Segregated Employee-Wise (chronological dates + subtotal per employee)" if c_i == 1 else None)
+        c2.fill = sub_fill
+        c2.font = sub_font
+        c2.alignment = Alignment(vertical="center")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=num_cols)
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=num_cols)
+    ws.row_dimensions[1].height = 28
+    ws.row_dimensions[2].height = 20
+    ws.row_dimensions[3].height = 8
 
     hdr_row = 4
-    num_cols = len(headers)
     for col_idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=hdr_row, column=col_idx, value=h)
         cell.font = hdr_font
         cell.fill = hdr_fill
         cell.border = border
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    ws.row_dimensions[hdr_row].height = 24
+    ws.row_dimensions[hdr_row].height = 26
 
     # Group strictly employee-wise: (Department, Employee Name, Employee ID)
     grouped: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
@@ -240,6 +321,7 @@ def _write_employee_segregated_sheet(
         key = (dept.lower(), ename.lower(), eid.lower())
         grouped.setdefault(key, []).append(rec)
 
+    center_log_cols = {1, 2, 7, 8, 10, 14, 16, 20, 21, 22, 23, 24, 25}
     cur_row = hdr_row + 1
     col_widths = [len(str(h)) for h in headers]
 
@@ -279,23 +361,47 @@ def _write_employee_segregated_sheet(
             c.border = banner_border
             c.alignment = Alignment(vertical="center")
         ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=num_cols)
-        ws.row_dimensions[cur_row].height = 22
+        ws.row_dimensions[cur_row].height = 24
         cur_row += 1
 
-        # 2. Employee Daily Rows (chronological)
+        # 2. Employee Daily Rows (chronological + visual status highlights)
         for r_offset, rec in enumerate(emp_recs, start=1):
             row_vals = _log_to_excel_row(rec)
             is_alt = (r_offset % 2 == 0)
+            is_auto_out = bool(rec.get("auto_punched_out"))
+            is_reg = bool(rec.get("punch_in_regularized") or rec.get("punch_out_regularized"))
+            is_late = int(rec.get("late_by_minutes") or 0) > 0
+            is_short = bool(rec.get("short_hours"))
+
             for c_idx, val in enumerate(row_vals, start=1):
                 c = ws.cell(row=cur_row, column=c_idx, value=val)
                 c.font = body_font
                 c.border = border
                 if is_alt:
                     c.fill = alt_fill
-                c.alignment = Alignment(vertical="top", wrap_text=True)
+
+                # Status & Audit visual badges
+                if is_auto_out and c_idx in (16, 26):
+                    c.fill = amber_fill
+                    c.font = amber_font
+                elif is_reg and c_idx in (26, 27):
+                    c.fill = sky_fill
+                    c.font = sky_font
+                elif is_late and c_idx == 23:
+                    c.fill = amber_fill
+                    c.font = amber_font
+                elif is_short and c_idx in (8, 20):
+                    c.fill = rose_fill
+                    c.font = rose_font
+
+                horiz = "center" if c_idx in center_log_cols else "left"
+                c.alignment = Alignment(horizontal=horiz, vertical="center", wrap_text=True)
                 if val is not None:
                     first_line = str(val).split("\n")[0]
                     col_widths[c_idx - 1] = max(col_widths[c_idx - 1], min(len(first_line), 44))
+
+            pings_count = len(rec.get("mid_shift_locations") or [])
+            ws.row_dimensions[cur_row].height = max(22, min(68, 18 + (pings_count * 8 if pings_count > 1 else 0)))
             cur_row += 1
 
         # 3. Employee Subtotal Row (keep Col 3 = None so exact Employee Name filters only match daily rows)
@@ -317,8 +423,9 @@ def _write_employee_segregated_sheet(
             c.fill = subtot_fill
             c.font = subtot_font
             c.border = subtot_border
-            c.alignment = Alignment(vertical="center")
-        ws.row_dimensions[cur_row].height = 20
+            horiz = "center" if c_idx in center_log_cols else "left"
+            c.alignment = Alignment(horizontal=horiz, vertical="center")
+        ws.row_dimensions[cur_row].height = 22
         cur_row += 1
 
         # 4. Blank Spacer Row between employees
@@ -326,7 +433,7 @@ def _write_employee_segregated_sheet(
         cur_row += 1
 
     for c_idx, w in enumerate(col_widths, start=1):
-        ws.column_dimensions[get_column_letter(c_idx)].width = max(12, min(46, w + 4))
+        ws.column_dimensions[get_column_letter(c_idx)].width = max(13, min(46, w + 4))
 
     ws.freeze_panes = f"A{hdr_row + 1}"
 
@@ -394,6 +501,9 @@ def _log_to_excel_row(rec: dict) -> List[Any]:
     tot_mins = rec.get("total_minutes")
     ot_mins = int(rec.get("overtime_minutes") or 0)
     pings = rec.get("mid_shift_locations") or []
+    pin_time = _fmt_12h_time(rec.get("punch_in_time"))
+    pout_raw = rec.get("punch_out_time")
+    pout_time = _fmt_12h_time(pout_raw) if pout_raw else ("In Progress" if rec.get("punch_in_at") and not rec.get("punch_out_at") else "—")
     return [
         rec.get("date") or "",
         rec.get("employee_id") or "—",
@@ -404,13 +514,13 @@ def _log_to_excel_row(rec: dict) -> List[Any]:
         (rec.get("work_mode") or "office").upper(),
         (rec.get("status") or "present").replace("_", " ").title(),
         f"{rec.get('shift_name') or 'Standard'} ({rec.get('shift_start') or '10:00'}-{rec.get('shift_end') or '19:00'})",
-        rec.get("punch_in_time") or "—",
+        pin_time,
         rec.get("punch_in_location") or "—",
         rec.get("punch_in_distance_label") or ("At Office" if rec.get("punch_in_is_at_office") else "—"),
         rec.get("punch_in_maps_url") or "",
         len(pings),
         _fmt_mid_shift_trail(pings),
-        rec.get("punch_out_time") or ("In Progress" if rec.get("punch_in_at") and not rec.get("punch_out_at") else "—"),
+        pout_time,
         rec.get("punch_out_location") or "—",
         rec.get("punch_out_distance_label") or ("At Office" if rec.get("punch_out_is_at_office") else "—"),
         rec.get("punch_out_maps_url") or "",
@@ -440,6 +550,16 @@ def build_attendance_excel_bytes(
         f"Scope: {'All Departments' if department_filter == 'all' else department_filter.title()} | "
         f"Period: {period_info['label']} ({period_info['start_date']} to {period_info['end_date']})"
     )
+
+    # Precompute auto punch-out & regularization counts per employee from daily_records
+    emp_audit_counts: Dict[str, Dict[str, int]] = {}
+    for rec in daily_records:
+        eid_key = str(rec.get("employee_id") or rec.get("employee_name") or "").strip().lower()
+        bucket = emp_audit_counts.setdefault(eid_key, {"auto_out": 0, "regularized": 0})
+        if rec.get("auto_punched_out") or rec.get("original_auto_punched_out"):
+            bucket["auto_out"] += 1
+        if rec.get("punch_in_regularized") or rec.get("punch_out_regularized"):
+            bucket["regularized"] += 1
 
     # Sheet 1: Department Summary
     ws_dept = wb.active
@@ -476,6 +596,24 @@ def build_attendance_excel_bytes(
         ]
         for d in dept_summaries
     ]
+    dept_total_row = None
+    if dept_summaries:
+        tot_logs_all = sum(d["total_logs"] for d in dept_summaries)
+        tot_mins_all = sum(d["total_minutes"] for d in dept_summaries)
+        dept_total_row = [
+            "TOTAL (ALL DEPARTMENTS)",
+            sum(d["headcount"] for d in dept_summaries),
+            tot_logs_all,
+            sum(d["completed_days"] for d in dept_summaries),
+            sum(d["late_days"] for d in dept_summaries),
+            sum(d["wfh_days"] for d in dept_summaries),
+            sum(d["short_hours_days"] for d in dept_summaries),
+            sum(d["open_or_missed_days"] for d in dept_summaries),
+            round(tot_mins_all / 60.0, 2),
+            round((tot_mins_all / 60.0) / max(1, tot_logs_all), 2) if tot_logs_all else 0.0,
+            round(sum(d["overtime_minutes"] for d in dept_summaries) / 60.0, 2),
+            sum(d["mid_shift_pings"] for d in dept_summaries),
+        ]
     _style_sheet_table(
         ws_dept,
         "LEAMSS Attendance — Department Summary",
@@ -483,6 +621,8 @@ def build_attendance_excel_bytes(
         dept_headers,
         dept_rows,
         header_fill_hex="0F766E",
+        total_row=dept_total_row,
+        center_cols={2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
     )
 
     # Sheet 2: Employee Summary
@@ -499,14 +639,23 @@ def build_attendance_excel_bytes(
         "WFH Days",
         "Short Hours Days",
         "In Progress / Incomplete",
+        "Auto Punch-Out (11 PM)",
+        "Regularized Days",
         "Total Worked (Readable)",
         "Total Worked (Hrs)",
         "Avg Hours / Logged Day",
         "Total Overtime (Hrs)",
         "Mid-Shift Location Pings",
     ]
-    emp_rows = [
-        [
+    emp_rows = []
+    tot_auto_all = 0
+    tot_reg_all = 0
+    for e in employee_summaries:
+        eid_key = str(e.get("employee_id") or e.get("name") or "").strip().lower()
+        ac = emp_audit_counts.get(eid_key, {"auto_out": 0, "regularized": 0})
+        tot_auto_all += ac["auto_out"]
+        tot_reg_all += ac["regularized"]
+        emp_rows.append([
             e["employee_id"],
             e["name"],
             e["department"],
@@ -517,14 +666,37 @@ def build_attendance_excel_bytes(
             e["wfh_days"],
             e["short_hours_days"],
             e["incomplete_days"],
+            ac["auto_out"],
+            ac["regularized"],
             _fmt_hours(e["total_minutes"]),
             round(e["total_minutes"] / 60.0, 2),
             round((e["total_minutes"] / 60.0) / max(1, e["days_logged"]), 2) if e["days_logged"] else 0.0,
             round(e["overtime_minutes"] / 60.0, 2),
             e["mid_shift_pings"],
+        ])
+    emp_total_row = None
+    if employee_summaries:
+        emp_days_sum = sum(e["days_logged"] for e in employee_summaries)
+        emp_mins_sum = sum(e["total_minutes"] for e in employee_summaries)
+        emp_total_row = [
+            "TOTAL",
+            f"{len(employee_summaries)} Employees",
+            "—",
+            "—",
+            "—",
+            emp_days_sum,
+            sum(e["late_days"] for e in employee_summaries),
+            sum(e["wfh_days"] for e in employee_summaries),
+            sum(e["short_hours_days"] for e in employee_summaries),
+            sum(e["incomplete_days"] for e in employee_summaries),
+            tot_auto_all,
+            tot_reg_all,
+            _fmt_hours(emp_mins_sum),
+            round(emp_mins_sum / 60.0, 2),
+            round((emp_mins_sum / 60.0) / max(1, emp_days_sum), 2) if emp_days_sum else 0.0,
+            round(sum(e["overtime_minutes"] for e in employee_summaries) / 60.0, 2),
+            sum(e["mid_shift_pings"] for e in employee_summaries),
         ]
-        for e in employee_summaries
-    ]
     _style_sheet_table(
         ws_emp,
         "LEAMSS Attendance — Employee Summary",
@@ -532,6 +704,8 @@ def build_attendance_excel_bytes(
         emp_headers,
         emp_rows,
         header_fill_hex="1D4ED8",
+        total_row=emp_total_row,
+        center_cols={1, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17},
     )
 
     # Sheet 3: Daily Punch & Location Logs (Segregated Employee-Wise)
