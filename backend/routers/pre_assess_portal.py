@@ -52,7 +52,9 @@ _pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 class GenerateLinkRequest(BaseModel):
     pa_id: str
     expires_in_days: Optional[int] = 30  # 1, 7, 30, 90, or 0 = never
-    include_gst: bool = False  
+    include_gst: bool = False
+    send_email: bool = True
+    base_url: Optional[str] = None
 
 class PublicMockPayRequest(BaseModel):
     token: str
@@ -105,8 +107,30 @@ def _now() -> datetime:
 
 
 def _frontend_url() -> str:
-    return (os.environ.get("FRONTEND_URL")
-            or os.environ.get("REACT_APP_BACKEND_URL") or "").rstrip("/")
+    env_url = (
+        os.environ.get("FRONTEND_URL")
+        or os.environ.get("REACT_APP_FRONTEND_URL")
+        or os.environ.get("REACT_APP_BACKEND_URL")
+        or ""
+    ).strip().rstrip("/")
+    if "api.leamss.com" in env_url:
+        return "https://app.leamss.com"
+    return env_url
+
+
+def _resolve_frontend_base(http_request: Optional[Request] = None, explicit_base: Optional[str] = None) -> str:
+    for candidate in (
+        explicit_base,
+        http_request.headers.get("origin") if http_request else None,
+        http_request.headers.get("referer") if http_request else None,
+    ):
+        val = (candidate or "").strip()
+        if val.startswith(("http://", "https://")):
+            from urllib.parse import urlparse
+            parsed = urlparse(val)
+            if parsed.scheme and parsed.netloc and "api.leamss.com" not in parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}"
+    return _frontend_url()
 
 
 async def _log(user_id: str, pa_id: Optional[str], action: str, metadata: Optional[Dict] = None):
@@ -248,12 +272,19 @@ async def _resolve_step1_base_fee(pa: dict) -> float:
 
 # ======================== PARTNER: GENERATE PUBLIC LINK ========================
 @router.post("/generate-public-link")
-async def generate_public_link(data: GenerateLinkRequest, current_user: dict = Depends(get_current_user)):
+async def generate_public_link(
+    data: GenerateLinkRequest,
+    http_request: Request,
+    current_user: dict = Depends(get_current_user),
+):
     """Smart link generator. Returns the right link for the PA's current stage:
 
     • Fee NOT paid (new / payment_pending)         → public pre-assessment payment link (share-token)
     • Fee paid + Proposal sent + not yet accepted  → magic link to client MiniPortal (pay proposal fee)
     • Already in case_created / refund states      → magic link to portal (read-only view)
+
+    When `send_email` is True (default), automatically emails `pa['client_email']`
+    with the payment link / portal access link and client portal login credentials.
 
     `expires_in_days`: 1, 7, 30, 90, or 0 = never expires.
     """
@@ -261,7 +292,7 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
 
-    # Phase 4A-aligned auth: admin OR (owner with pa.share.own permission).
+    # Phase 4A-aligned auth: admin OR (owner with share permission / sales-partner role).
     # Ownership = partner_id (legacy / sales-exec PAs use this) OR created_by_user_id (Phase 4A field).
     is_admin = (
         current_user.get("role") in ("admin", "admin_owner")
@@ -271,7 +302,13 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         pa.get("partner_id") == current_user["id"]
         or pa.get("created_by_user_id") == current_user["id"]
     )
-    has_share_perm = "pa.share.own" in (current_user.get("permissions") or [])
+    user_perms = current_user.get("permissions")
+    has_share_perm = (
+        user_perms is None
+        or "pa.share.own" in user_perms
+        or "*" in user_perms
+        or current_user.get("role") in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head")
+    )
     if not is_admin and not (is_owner and has_share_perm):
         creator_msg = ""
         if not is_owner:
@@ -300,14 +337,14 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
     )
     has_user = bool(pa.get("client_user_id"))
 
-    base = _frontend_url()
+    base = _resolve_frontend_base(http_request, data.base_url)
 
     # ----------- BRANCH A: Fee not yet paid → public share-token link -----------
     if not fee_paid:
         token = pa.get("share_token") or secrets.token_urlsafe(22)
         expires_at = None if days == 0 else _now() + timedelta(days=days)
 
-        # 👇 NEW — Step-1 fee GST calculation (uses resolved product/policy fee instead of hardcoded 5100)
+        # Step-1 fee GST calculation (uses resolved product/policy fee instead of hardcoded 5100)
         is_express_check = pa.get("sale_type") == "express"
         base_step1_amount = await _resolve_step1_base_fee(pa) if not is_express_check else 0.0
         gst_amount = round(base_step1_amount * 0.18, 2) if (data.include_gst and not is_express_check) else 0.0
@@ -327,7 +364,6 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
                 "step1_gst_amount": gst_amount,
                 "step1_total_amount": total_step1_amount,
             })
-        # await pre_assessments_col.update_one({"id": data.pa_id}, update_fields if False else {"$set": update_fields})
         await pre_assessments_col.update_one({"id": data.pa_id}, {"$set": update_fields})
         public_url = f"{base}/pre-assess/{token}" if base else f"/pre-assess/{token}"
         # Phase 4D — Express + Token mode link semantics
@@ -351,7 +387,36 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         await _log(current_user["id"], data.pa_id, "share_link_generated", {
             "type": link_type, "expires_in_days": days,
         })
+
+        email_sent = False
+        email_sent_to = None
+        email_status = None
+        email_error = None
+        if data.send_email and (pa.get("client_email") or "").strip():
+            try:
+                from services.client_credentials_service import send_payment_link_and_login_details_email
+                email_res = await send_payment_link_and_login_details_email(
+                    pa_id=data.pa_id,
+                    payment_url=public_url,
+                    amount_label=amount_label,
+                    amount=amount,
+                    gst_included=gst_amount > 0,
+                    triggered_by_user=current_user,
+                    frontend_base_url=base,
+                    is_portal_access_only=(is_express and mode == "direct"),
+                )
+                email_sent = bool(email_res.get("ok"))
+                email_sent_to = email_res.get("client_email") or (pa.get("client_email") or "").strip().lower()
+                email_status = email_res.get("email_status")
+                email_error = email_res.get("email_error")
+            except Exception as email_exc:
+                logger.error(f"Failed sending payment link + credentials email for PA {data.pa_id}: {email_exc}")
+                email_sent_to = (pa.get("client_email") or "").strip().lower()
+                email_status = "failed"
+                email_error = str(email_exc)
+
         return {
+            "ok": True,
             "token": token,
             "public_url": public_url,
             "link_type": link_type,
@@ -366,6 +431,10 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
             "client_name": pa.get("client_name"),
             "client_email": pa.get("client_email"),
             "client_mobile": pa.get("client_mobile"),
+            "email_sent": email_sent,
+            "email_sent_to": email_sent_to,
+            "email_status": email_status,
+            "email_error": email_error,
         }
 
     # ----------- BRANCH B: Fee paid → magic link to MiniPortal -----------
@@ -397,7 +466,36 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
     await _log(current_user["id"], data.pa_id, "share_link_generated", {
         "type": "magic_portal", "purpose": purpose, "expires_in_days": days,
     })
+
+    email_sent = False
+    email_sent_to = None
+    email_status = None
+    email_error = None
+    if data.send_email and (pa.get("client_email") or "").strip():
+        try:
+            from services.client_credentials_service import send_payment_link_and_login_details_email
+            email_res = await send_payment_link_and_login_details_email(
+                pa_id=data.pa_id,
+                payment_url=portal_url,
+                amount_label=amount_label,
+                amount=amount,
+                gst_included=False,
+                triggered_by_user=current_user,
+                frontend_base_url=base,
+                is_portal_access_only=(not proposal_pending),
+            )
+            email_sent = bool(email_res.get("ok"))
+            email_sent_to = email_res.get("client_email") or (pa.get("client_email") or "").strip().lower()
+            email_status = email_res.get("email_status")
+            email_error = email_res.get("email_error")
+        except Exception as email_exc:
+            logger.error(f"Failed sending portal/payment email for PA {data.pa_id}: {email_exc}")
+            email_sent_to = (pa.get("client_email") or "").strip().lower()
+            email_status = "failed"
+            email_error = str(email_exc)
+
     return {
+        "ok": True,
         "token": magic_token,
         "public_url": portal_url,
         "link_type": "magic_portal",
@@ -410,6 +508,10 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         "client_email": pa.get("client_email"),
         "client_mobile": pa.get("client_mobile"),
         "proposal_fee": pa.get("proposal_fee"),
+        "email_sent": email_sent,
+        "email_sent_to": email_sent_to,
+        "email_status": email_status,
+        "email_error": email_error,
     }
 
 

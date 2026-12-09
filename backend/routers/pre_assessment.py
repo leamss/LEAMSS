@@ -497,7 +497,12 @@ async def send_payment_link(pa_id: str, http_request: Request, current_user: dic
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
 
-    if pa["partner_id"] != current_user["id"] and current_user["role"] != "admin":
+    is_owner = (
+        pa.get("partner_id") == current_user["id"]
+        or pa.get("created_by_user_id") == current_user["id"]
+    )
+    is_admin = current_user.get("role") in ("admin", "admin_owner", "superadmin") or current_user.get("rbac_role") in ("admin", "admin_owner", "superadmin")
+    if not is_owner and not is_admin:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     if pa["stage"] not in ["new", "payment_pending"]:
@@ -505,16 +510,52 @@ async def send_payment_link(pa_id: str, http_request: Request, current_user: dic
 
     # Phase 20.3 — use stored resolved fee (with safety fallback for legacy PAs)
     pa_fee = int(pa.get("pre_assessment_fee") or PRE_ASSESSMENT_FEE)
+    origin_hdr = str(http_request.headers.get("origin") or http_request.headers.get("referer") or "").strip().rstrip("/")
+    frontend_base = None
+    if origin_hdr.startswith(("http://", "https://")) and "api.leamss.com" not in origin_hdr:
+        from urllib.parse import urlparse
+        parsed_origin = urlparse(origin_hdr)
+        frontend_base = f"{parsed_origin.scheme}://{parsed_origin.netloc}"
 
     if not STRIPE_API_KEY:
-        # Mock mode — simulate payment link
-        mock_link = f"{str(http_request.base_url)}api/pre-assessment/{pa_id}/mock-payment"
+        import secrets
+        from datetime import timedelta
+        share_token = pa.get("share_token") or secrets.token_urlsafe(22)
         await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
-            "stage": "payment_pending", "updated_at": datetime.now(timezone.utc)
+            "stage": "payment_pending",
+            "share_token": share_token,
+            "share_active": True,
+            "share_expires_at": datetime.now(timezone.utc) + timedelta(days=30),
+            "updated_at": datetime.now(timezone.utc),
         }})
+        effective_base = frontend_base or (os.environ.get("FRONTEND_URL") or ("https://app.leamss.com" if "leamss.com" in str(http_request.base_url) else "http://localhost:3000")).rstrip("/")
+        payment_url = f"{effective_base}/pre-assess/{share_token}"
+
+        email_res = {}
+        if (pa.get("client_email") or "").strip():
+            from services.client_credentials_service import send_payment_link_and_login_details_email
+            email_res = await send_payment_link_and_login_details_email(
+                pa_id=pa_id,
+                payment_url=payment_url,
+                amount_label=f"₹{pa_fee:,}",
+                amount=float(pa_fee),
+                gst_included=False,
+                triggered_by_user=current_user,
+                frontend_base_url=effective_base,
+            )
+
         await log_activity(current_user["id"], current_user.get("name", ""), "send_payment_link",
                         "pre_assessment", pa_id, f"Payment link sent to {pa['client_name']} (₹{pa_fee})")
-        return {"message": f"Payment link sent to {pa['client_email']}", "payment_url": mock_link, "mode": "mock"}
+        return {
+            "ok": True,
+            "message": f"Payment link & login details sent to {email_res.get('client_email') or pa['client_email']}",
+            "payment_url": payment_url,
+            "email_sent": bool(email_res.get("ok")),
+            "email_sent_to": email_res.get("client_email") or (pa.get("client_email") or "").strip().lower(),
+            "email_status": email_res.get("email_status"),
+            "email_error": email_res.get("email_error"),
+            "mode": "public_link",
+        }
 
     from emergentintegrations.payments.stripe.checkout import StripeCheckout, CheckoutSessionRequest
 
@@ -557,10 +598,32 @@ async def send_payment_link(pa_id: str, http_request: Request, current_user: dic
         "updated_at": datetime.now(timezone.utc)
     }})
 
+    email_res = {}
+    if (pa.get("client_email") or "").strip():
+        from services.client_credentials_service import send_payment_link_and_login_details_email
+        email_res = await send_payment_link_and_login_details_email(
+            pa_id=pa_id,
+            payment_url=session.url,
+            amount_label=f"₹{pa_fee:,}",
+            amount=float(pa_fee),
+            gst_included=False,
+            triggered_by_user=current_user,
+            frontend_base_url=frontend_base,
+        )
+
     await log_activity(current_user["id"], current_user.get("name", ""), "send_payment_link",
                     "pre_assessment", pa_id, f"₹{pa_fee} payment link sent to {pa['client_name']} (source: {pa.get('pre_assessment_fee_source', 'legacy')})")
 
-    return {"message": f"Payment link sent to {pa['client_email']}", "payment_url": session.url, "session_id": session.session_id}
+    return {
+        "ok": True,
+        "message": f"Payment link & login details sent to {email_res.get('client_email') or pa['client_email']}",
+        "payment_url": session.url,
+        "session_id": session.session_id,
+        "email_sent": bool(email_res.get("ok")),
+        "email_sent_to": email_res.get("client_email") or (pa.get("client_email") or "").strip().lower(),
+        "email_status": email_res.get("email_status"),
+        "email_error": email_res.get("email_error"),
+    }
 
 @router.post("/{pa_id}/mock-payment")
 async def mock_payment_received(pa_id: str):

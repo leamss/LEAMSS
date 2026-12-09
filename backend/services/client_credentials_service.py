@@ -22,7 +22,92 @@ from core.mail_dispatch import dispatch_email
 logger = logging.getLogger(__name__)
 
 MINI_PORTAL_COLL = "client_mini_portals"
-FRONTEND_URL = os.environ.get("FRONTEND_URL") or os.environ.get("REACT_APP_FRONTEND_URL") or "http://localhost:3000"
+DEFAULT_FRONTEND_URL = (
+    os.environ.get("FRONTEND_URL")
+    or os.environ.get("REACT_APP_FRONTEND_URL")
+    or ("https://app.leamss.com" if "leamss.com" in (os.environ.get("REACT_APP_BACKEND_URL") or "") else "http://localhost:3000")
+).rstrip("/")
+
+
+def _resolve_frontend_url(frontend_base_url: Optional[str] = None) -> str:
+    """Resolve the public web frontend base URL without falling back to api.* or localhost in prod."""
+    candidate = (frontend_base_url or "").strip().rstrip("/")
+    if candidate.startswith(("http://", "https://")):
+        if "api.leamss.com" in candidate:
+            return "https://app.leamss.com"
+        return candidate
+    env_url = (os.environ.get("FRONTEND_URL") or os.environ.get("REACT_APP_FRONTEND_URL") or "").strip().rstrip("/")
+    if env_url.startswith(("http://", "https://")) and "api.leamss.com" not in env_url:
+        return env_url
+    return DEFAULT_FRONTEND_URL
+
+
+async def _dispatch_email_reliable(
+    *,
+    to_email: str,
+    subject: str,
+    body_html: str,
+    user_id: Optional[str],
+    sender_name: str,
+    sender_email: str,
+) -> Dict[str, Any]:
+    """Dispatch email via mail_dispatch (personal/company SMTP or Resend) with gmail_dwd fallback."""
+    import re
+    email_status = "failed"
+    email_provider = "smtp"
+    email_error = None
+    email_info = None
+
+    try:
+        dispatch_res = await dispatch_email(
+            to_email=to_email,
+            subject=subject,
+            body_html=body_html,
+            user_id=user_id,
+            sender_name=sender_name,
+            sender_email=sender_email,
+        )
+        is_ok = dispatch_res.get("status") in ("delivered", "sent")
+        email_status = "sent" if is_ok else dispatch_res.get("status", "failed")
+        email_provider = dispatch_res.get("provider", "smtp")
+        email_error = dispatch_res.get("error")
+        email_info = dispatch_res.get("info")
+    except Exception as e:
+        logger.error(f"Error in dispatch_email to {to_email}: {e}")
+        email_error = str(e)
+
+    is_test_domain = to_email.lower().endswith((".local", ".example", ".invalid", ".test"))
+    disable_outbound = os.environ.get("DISABLE_OUTBOUND_EMAIL") == "1"
+
+    if email_status != "sent" and not is_test_domain and not disable_outbound:
+        try:
+            from core.gmail_dwd import send as gmail_send, default_sender as gmail_default_sender
+            plain_text = re.sub(r"<[^>]+>", " ", body_html)
+            plain_text = re.sub(r"\s+", " ", plain_text).strip()
+            fallback_sender = sender_email if (sender_email and sender_email.endswith("@leamss.com")) else (gmail_default_sender() or "info@leamss.com")
+            await gmail_send(
+                sender_email=fallback_sender,
+                recipient=to_email,
+                subject=subject,
+                html=body_html,
+                plain=plain_text,
+                sender_name=sender_name or "LEAMSS Immigration",
+            )
+            email_status = "sent"
+            email_provider = "gmail_dwd"
+            email_error = None
+            email_info = f"Delivered via workspace mailer ({fallback_sender})"
+        except Exception as dwd_err:
+            logger.warning(f"gmail_dwd fallback failed for {to_email}: {dwd_err}")
+            if not email_error:
+                email_error = str(dwd_err)
+
+    return {
+        "email_status": email_status,
+        "email_provider": email_provider,
+        "email_error": email_error,
+        "email_info": email_info,
+    }
 
 
 def generate_temp_password(length: int = 6) -> str:
@@ -40,11 +125,13 @@ async def provision_and_email_client_credentials(
     service_type: Optional[str] = None,
     country: Optional[str] = None,
     triggered_by_user: Optional[Dict[str, Any]] = None,
+    send_welcome_email: bool = True,
+    frontend_base_url: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Ensure client user exists in `users_col` & `client_mini_portals`, and email login credentials.
+    """Ensure client user exists in `users_col` & `client_mini_portals`, and optionally email login credentials.
 
-    Idempotent: If user already exists, it will still email their portal access instructions.
-    If a new user is created, a secure initial password is generated and sent.
+    Idempotent: If user already exists, reuses/syncs mini-portal credentials and optionally emails portal access.
+    If a new user is created, a secure initial password is generated and saved.
     """
     if not client_email or not client_email.strip():
         logger.warning("provision_and_email_client_credentials called with empty email")
@@ -133,9 +220,22 @@ async def provision_and_email_client_credentials(
     except Exception as e:
         logger.warning(f"Error syncing client_mini_portals for {email_clean}: {e}")
 
+    if not send_welcome_email:
+        return {
+            "ok": True,
+            "user_id": user_id,
+            "email": email_clean,
+            "is_new_user": is_new_user,
+            "raw_password": raw_password,
+            "email_status": "skipped",
+            "email_provider": None,
+            "email_error": None,
+        }
+
     # 3. Format email body
-    login_url = f"{FRONTEND_URL}/login"
-    client_portal_url = f"{FRONTEND_URL}/client-portal/login"
+    resolved_frontend = _resolve_frontend_url(frontend_base_url)
+    login_url = f"{resolved_frontend}/login"
+    client_portal_url = f"{resolved_frontend}/client-portal/login"
 
     password_row = (
         f"""
@@ -201,26 +301,18 @@ async def provision_and_email_client_credentials(
     sender_name = triggered_by_user.get("name") if triggered_by_user else "LEAMSS Immigration"
     sender_email = triggered_by_user.get("email") if triggered_by_user else "info@leamss.com"
 
-    try:
-        dispatch_res = await dispatch_email(
-            to_email=email_clean,
-            subject=subject,
-            body_html=body_html,
-            user_id=sender_uid,
-            sender_name=sender_name,
-            sender_email=sender_email,
-        )
-        is_ok = dispatch_res.get("status") in ("delivered", "sent")
-        email_status = "sent" if is_ok else dispatch_res.get("status", "failed")
-        email_provider = dispatch_res.get("provider", "smtp")
-        email_error = dispatch_res.get("error")
-        email_info = dispatch_res.get("info")
-    except Exception as e:
-        logger.error(f"Error dispatching client credentials email to {email_clean}: {e}")
-        email_status = "failed"
-        email_provider = "smtp"
-        email_error = str(e)
-        email_info = None
+    dispatch_out = await _dispatch_email_reliable(
+        to_email=email_clean,
+        subject=subject,
+        body_html=body_html,
+        user_id=sender_uid,
+        sender_name=sender_name,
+        sender_email=sender_email,
+    )
+    email_status = dispatch_out["email_status"]
+    email_provider = dispatch_out["email_provider"]
+    email_error = dispatch_out["email_error"]
+    email_info = dispatch_out["email_info"]
 
     # Record in db["email_logs"]
     log_doc = {
@@ -258,6 +350,8 @@ async def send_payment_link_and_login_details_email(
     amount: Optional[float] = None,
     gst_included: bool = False,
     triggered_by_user: Optional[Dict[str, Any]] = None,
+    frontend_base_url: Optional[str] = None,
+    is_portal_access_only: bool = False,
 ) -> Dict[str, Any]:
     """Sends an email containing both the Pre-Assessment payment link AND the client portal login
     details directly to the client's registered email address (entered during creation).
@@ -280,7 +374,14 @@ async def send_payment_link_and_login_details_email(
     service_type = pa.get("service_type") or "Immigration Service"
     program_name = pa.get("product_name") or f"{service_type} ({country})"
 
-    # Ensure client account is provisioned and get their credentials
+    resolved_frontend = _resolve_frontend_url(frontend_base_url)
+    raw_url = str(payment_url or "").strip()
+    if raw_url and not raw_url.startswith(("http://", "https://")):
+        payment_url = f"{resolved_frontend}/{raw_url.lstrip('/')}"
+    else:
+        payment_url = raw_url
+
+    # Ensure client account is provisioned and obtain their login credentials without sending duplicate welcome email
     creds_res = await provision_and_email_client_credentials(
         client_name=client_name,
         client_email=client_email,
@@ -289,6 +390,8 @@ async def send_payment_link_and_login_details_email(
         service_type=service_type,
         country=country,
         triggered_by_user=triggered_by_user,
+        send_welcome_email=False,
+        frontend_base_url=resolved_frontend,
     )
 
     # Get temporary password if available
@@ -298,7 +401,7 @@ async def send_payment_link_and_login_details_email(
         if mini and mini.get("temp_password"):
             raw_password = mini.get("temp_password")
 
-    login_url = f"{FRONTEND_URL}/login"
+    login_url = f"{resolved_frontend}/login"
 
     password_row = (
         f"""
@@ -320,24 +423,30 @@ async def send_payment_link_and_login_details_email(
     if gst_included:
         fee_details += " (Includes 18% GST)"
 
+    action_section_title = "Client Portal & Payment Link" if is_portal_access_only else "Pre-Assessment Payment"
+    action_button_label = "Open Your Client Portal &rarr;" if is_portal_access_only else f"Pay {amount_label} Securely Online &rarr;"
+    amount_line = "" if is_portal_access_only and amount_label in ("—", "", None) else f"""
+        <p style="color: #374151; font-size: 14px; margin: 0 0 16px 0;">
+            Total Amount Due: {fee_details}
+        </p>
+    """
+
     body_html = f"""
     <p style="color: #374151; font-size: 15px; line-height: 1.6; margin-top: 0;">Dear {client_name},</p>
     <p style="color: #374151; font-size: 14px; line-height: 1.6;">
-        Your consultant has registered your application for <strong>{program_name}</strong> and generated your secure Pre-Assessment payment link.
+        Your consultant has registered your application for <strong>{program_name}</strong> and generated your secure Pre-Assessment link along with your Client Portal login details.
     </p>
 
     <!-- SECTION 1: PRE-ASSESSMENT PAYMENT LINK -->
     <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-left: 4px solid #16a34a; border-radius: 8px; padding: 20px 24px; margin: 20px 0;">
-        <h3 style="margin: 0 0 10px 0; font-size: 16px; color: #15803d; font-weight: 700;">Pre-Assessment Payment</h3>
+        <h3 style="margin: 0 0 10px 0; font-size: 16px; color: #15803d; font-weight: 700;">{action_section_title}</h3>
         <p style="color: #374151; font-size: 14px; margin: 0 0 8px 0;">
             Program: <strong>{program_name}</strong>
         </p>
-        <p style="color: #374151; font-size: 14px; margin: 0 0 16px 0;">
-            Total Amount Due: {fee_details}
-        </p>
+        {amount_line}
         <div>
             <a href="{payment_url}" style="background-color: #f7620b; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: 700; font-size: 14px; display: inline-block;">
-                Pay {amount_label} Securely Online &rarr;
+                {action_button_label}
             </a>
         </div>
         <p style="color: #6b7280; font-size: 12px; margin: 12px 0 0 0;">
@@ -371,8 +480,8 @@ async def send_payment_link_and_login_details_email(
     <div style="background: #fffbeb; border: 1px solid #fef3c7; border-radius: 6px; padding: 14px 18px; margin: 20px 0;">
         <h4 style="margin: 0 0 6px 0; font-size: 13px; color: #92400e; font-weight: 700;">Instructions for Your Journey:</h4>
         <ol style="margin: 0; padding-left: 18px; color: #78350f; font-size: 13px; line-height: 1.6;">
-            <li>Click the orange <strong>Pay Securely Online</strong> button above to complete your initial Pre-Assessment fee.</li>
-            <li>Once paid, log in to your Client Portal using your credentials to view your customized application workflow and begin uploading your required documents.</li>
+            <li>Click the orange button above to access your secure payment / portal link.</li>
+            <li>Log in to your Client Portal using your email and password above to track your customized workflow and upload required documents.</li>
         </ol>
     </div>
 
@@ -386,26 +495,18 @@ async def send_payment_link_and_login_details_email(
     sender_name = triggered_by_user.get("name") if triggered_by_user else (pa.get("partner_name") or "LEAMSS Immigration")
     sender_email = triggered_by_user.get("email") if triggered_by_user else "info@leamss.com"
 
-    try:
-        dispatch_res = await dispatch_email(
-            to_email=client_email,
-            subject=subject,
-            body_html=body_html,
-            user_id=sender_uid,
-            sender_name=sender_name,
-            sender_email=sender_email,
-        )
-        is_ok = dispatch_res.get("status") in ("delivered", "sent")
-        email_status = "sent" if is_ok else dispatch_res.get("status", "failed")
-        email_provider = dispatch_res.get("provider", "smtp")
-        email_error = dispatch_res.get("error")
-        email_info = dispatch_res.get("info")
-    except Exception as e:
-        logger.error(f"Error dispatching payment link & login details to {client_email}: {e}")
-        email_status = "failed"
-        email_provider = "smtp"
-        email_error = str(e)
-        email_info = None
+    dispatch_out = await _dispatch_email_reliable(
+        to_email=client_email,
+        subject=subject,
+        body_html=body_html,
+        user_id=sender_uid,
+        sender_name=sender_name,
+        sender_email=sender_email,
+    )
+    email_status = dispatch_out["email_status"]
+    email_provider = dispatch_out["email_provider"]
+    email_error = dispatch_out["email_error"]
+    email_info = dispatch_out["email_info"]
 
     # Record in db["email_logs"]
     log_doc = {

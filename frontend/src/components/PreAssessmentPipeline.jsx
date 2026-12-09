@@ -65,6 +65,7 @@ const PreAssessmentPipeline = ({ initialFilter = null, initialPaId = null }) => 
   const [loading, setLoading] = useState(true);
   const [sendPaymentModalPa, setSendPaymentModalPa] = useState(null); // PA object
   const [sendPaymentGst, setSendPaymentGst] = useState(false);
+  const [emailSendingId, setEmailSendingId] = useState(null);
 
   // Apply initial filter when provided
   useEffect(() => {
@@ -203,11 +204,18 @@ const PreAssessmentPipeline = ({ initialFilter = null, initialPaId = null }) => 
 
   const handleSendPayment = async (paId) => {
     try {
-      // Generate public share-token link (new client-facing flow)
-      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, { pa_id: paId }, getAuthHeader());
+      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+        pa_id: paId,
+        send_email: true,
+        base_url: window.location.origin,
+      }, getAuthHeader());
       const publicUrl = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
       try { await navigator.clipboard.writeText(publicUrl); } catch (_) { /* ignore */ }
-      toast.success('Public payment link generated & copied to clipboard');
+      if (res.data?.email_sent && res.data?.email_sent_to) {
+        toast.success(`Payment link & client login details emailed to ${res.data.email_sent_to}`);
+      } else {
+        toast.success('Public payment link generated & copied to clipboard');
+      }
       window.open(publicUrl, '_blank');
       loadData();
     } catch (e) {
@@ -226,11 +234,19 @@ const confirmSendPayment = async () => {
   try {
     const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
       pa_id: paId,
-      include_gst: sendPaymentGst,     // 👈 नवीन
+      include_gst: sendPaymentGst,
+      send_email: true,
+      base_url: window.location.origin,
     }, getAuthHeader());
     const publicUrl = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
     try { await navigator.clipboard.writeText(publicUrl); } catch (_) {}
-    toast.success(`Payment link generated (${res.data.amount_label}) & copied`);
+    if (res.data?.email_sent && res.data?.email_sent_to) {
+      toast.success(`Payment link (${res.data.amount_label}) & client login details emailed to ${res.data.email_sent_to}`);
+    } else if (res.data?.email_sent_to) {
+      toast.warning(`Payment link generated (${res.data.amount_label}) & copied. Email to ${res.data.email_sent_to} failed: ${res.data?.email_error || 'Check mailbox configuration'}`);
+    } else {
+      toast.success(`Payment link generated (${res.data.amount_label}) & copied`);
+    }
     window.open(publicUrl, '_blank');
     setSendPaymentModalPa(null);
     loadData();
@@ -239,9 +255,41 @@ const confirmSendPayment = async () => {
   }
 };
 
+  const handleSendEmailWithLinkAndLogin = async (pa) => {
+    if (!pa?.id) return;
+    if (!pa.client_email) {
+      toast.error('Client email ID is missing. Please add client email first.');
+      return;
+    }
+    setEmailSendingId(pa.id);
+    const toastId = toast.loading(`Sending payment link & portal login details to ${pa.client_email}...`);
+    try {
+      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+        pa_id: pa.id,
+        include_gst: Boolean(pa.step1_gst_included),
+        send_email: true,
+        base_url: window.location.origin,
+      }, getAuthHeader());
+      if (res.data?.email_sent) {
+        toast.success(`Payment link & client login details emailed to ${res.data.email_sent_to || pa.client_email}`, { id: toastId });
+      } else {
+        toast.warning(res.data?.email_error || `Could not deliver email to ${pa.client_email}. Check email configuration.`, { id: toastId });
+      }
+      loadData();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to email client', { id: toastId });
+    } finally {
+      setEmailSendingId(null);
+    }
+  };
+
   const handleCopyPublicLink = async (paId) => {
     try {
-      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, { pa_id: paId }, getAuthHeader());
+      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+        pa_id: paId,
+        send_email: false,
+        base_url: window.location.origin,
+      }, getAuthHeader());
       const publicUrl = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
       await navigator.clipboard.writeText(publicUrl);
       toast.success('Public payment link copied — share via WhatsApp/Email');
@@ -256,7 +304,11 @@ const confirmSendPayment = async () => {
       if (!pa) return;
       // If client hasn't paid yet → open public payment page
       if (['new', 'payment_pending'].includes(pa.stage) || pa.fee_payment_status !== 'paid') {
-        const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, { pa_id: paId }, getAuthHeader());
+        const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+          pa_id: paId,
+          send_email: false,
+          base_url: window.location.origin,
+        }, getAuthHeader());
         const url = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
         window.open(url, '_blank');
         toast.success('Opening public payment page (what client sees before paying)');
@@ -896,16 +948,21 @@ const getNextAction = (pa) => {
                     </a>
                   )}
                   {pa.client_email && (
-                    <a
-                      href={`mailto:${pa.client_email}?subject=${encodeURIComponent(`LEAMSS Pre-Assessment Update — ${pa.pa_number || pa.client_name}`)}`}
-                      onClick={(e) => e.stopPropagation()}
-                      className="hidden sm:inline-flex"
-                      title="Send Email"
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={emailSendingId === pa.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSendEmailWithLinkAndLogin(pa);
+                      }}
+                      className="hidden sm:inline-flex h-8 text-sky-700 border-sky-300 hover:bg-sky-50"
+                      data-testid={`send-email-header-${pa.id}`}
+                      title="Send Payment Link & Client Portal Login Details to client email"
                     >
-                      <Button variant="outline" size="sm" className="h-8 text-sky-700 border-sky-300 hover:bg-sky-50">
-                        <Mail className="h-3.5 w-3.5 mr-1 text-sky-600" /> Email
-                      </Button>
-                    </a>
+                      <Mail className="h-3.5 w-3.5 mr-1 text-sky-600" />
+                      {emailSendingId === pa.id ? 'Sending...' : 'Email'}
+                    </Button>
                   )}
                   <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); handlePreviewAsClient(pa.id); }}
                     className="hidden md:inline-flex border-[#f7620b]/40 text-[#f7620b] hover:bg-[#f7620b]/5"

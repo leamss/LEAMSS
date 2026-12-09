@@ -55,7 +55,7 @@ export default function PaActionBar({ pa, nextAction, handlePreviewAsClient }) {
     try {
       const r = await axios.post(
         `${API}/pre-assess-portal/generate-public-link`,
-        { pa_id: pa.id, expires_in_days: expiryDays },
+        { pa_id: pa.id, expires_in_days: expiryDays, send_email: false, base_url: window.location.origin },
         { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
       );
       const link = r.data.public_url?.startsWith('http')
