@@ -6,7 +6,6 @@ import { Badge } from '@/components/ui/badge';
 import {
   StickyNote,
   Plus,
-  Trash2,
   Pin,
   Tag,
   Loader2,
@@ -17,7 +16,6 @@ import {
   FileText,
   Clock,
   Save,
-  Pencil,
 } from 'lucide-react';
 
 const API =
@@ -102,16 +100,9 @@ export default function CaseNotesAndTags({
     is_pinned: false,
     note_type: 'Other Remarks',
   });
-  const [editingId, setEditingId] = useState(null);
-  const [editForm, setEditForm] = useState({
-    content: '',
-    is_pinned: false,
-    note_type: 'Other Remarks',
-  });
   const [tagInput, setTagInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [savingEdit, setSavingEdit] = useState(false);
 
   const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : '');
 
@@ -199,87 +190,6 @@ export default function CaseNotesAndTags({
       toast.error('Network error while saving remark');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const startEditNote = (note) => {
-    setEditingId(note.id);
-    setEditForm({
-      content: note.content || '',
-      is_pinned: Boolean(note.is_pinned),
-      note_type: note.note_type || 'Other Remarks',
-    });
-  };
-
-  const updateNote = async (noteId) => {
-    if (!editForm.content.trim() || savingEdit) return;
-    setSavingEdit(true);
-    try {
-      const res = await fetch(`${API}/api/case-notes/${noteId}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          case_id: caseId,
-          content: editForm.content.trim(),
-          is_pinned: editForm.is_pinned,
-          note_type: editForm.note_type,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast.error(data?.detail || 'Failed to update remark');
-        return;
-      }
-      const updated = notes.map((n) =>
-        n.id === noteId
-          ? {
-              ...n,
-              ...data,
-              content: data.content || editForm.content.trim(),
-              note_type: data.note_type || editForm.note_type,
-              is_pinned: data.is_pinned !== undefined ? data.is_pinned : editForm.is_pinned,
-              edited: true,
-            }
-          : n
-      );
-      setNotes(updated);
-      setEditingId(null);
-      toast.success('Remark updated');
-      if (typeof onNotesChange === 'function') {
-        onNotesChange(updated);
-      }
-    } catch (e) {
-      console.error(e);
-      toast.error('Network error while updating remark');
-    } finally {
-      setSavingEdit(false);
-    }
-  };
-
-  const deleteNote = async (id) => {
-    try {
-      const res = await fetch(`${API}/api/case-notes/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        toast.error(data?.detail || 'Failed to delete remark');
-        return;
-      }
-      const updated = notes.filter((n) => n.id !== id);
-      setNotes(updated);
-      if (editingId === id) setEditingId(null);
-      toast.success('Remark deleted');
-      if (typeof onNotesChange === 'function') {
-        onNotesChange(updated);
-      }
-    } catch (e) {
-      console.error(e);
-      toast.error('Failed to delete remark');
     }
   };
 
@@ -496,91 +406,48 @@ export default function CaseNotesAndTags({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {sortedNotes.map((n) => {
-              const meta = remarkMeta(n.note_type);
-              const IconType = meta.icon;
-              const isEditing = editingId === n.id;
-              const dateDisplay =
-                n.date_display ||
-                (n.created_at
-                  ? new Date(n.created_at).toLocaleDateString('en-US', {
-                      month: 'short',
-                      day: '2-digit',
-                      year: 'numeric',
-                    })
-                  : '');
-              const timeDisplay =
-                n.time_display ||
-                (n.created_at
-                  ? new Date(n.created_at).toLocaleTimeString('en-US', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      hour12: true,
-                    })
-                  : '');
+          <div className="relative" data-testid="remarks-timeline">
+            <div className="absolute left-6 top-0 bottom-0 w-0.5 bg-gray-200" />
+            <div className="space-y-4">
+              {sortedNotes.map((n, idx) => {
+                const meta = remarkMeta(n.note_type);
+                const IconType = meta.icon;
+                const dateDisplay =
+                  n.date_display ||
+                  (n.created_at
+                    ? new Date(n.created_at).toLocaleDateString('en-US', {
+                        month: 'short',
+                        day: '2-digit',
+                        year: 'numeric',
+                      })
+                    : '');
+                const timeDisplay =
+                  n.time_display ||
+                  (n.created_at
+                    ? new Date(n.created_at).toLocaleTimeString('en-US', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true,
+                      })
+                    : '');
 
-              return (
-                <Card key={n.id} className="bg-slate-50/70 border border-slate-200 hover:border-slate-300 transition-colors">
-                  <CardContent className="pt-3 pb-2.5 space-y-2">
-                    {isEditing ? (
-                      <div className="space-y-2.5">
-                        <RemarkTypeSelector
-                          value={editForm.note_type}
-                          onChange={(val) => setEditForm({ ...editForm, note_type: val })}
-                        />
-                        <textarea
-                          className="w-full border border-slate-200 bg-white rounded-md p-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#2a777a]/30"
-                          rows={3}
-                          value={editForm.content}
-                          onChange={(e) => setEditForm({ ...editForm, content: e.target.value })}
-                          data-testid={`edit-note-content-${n.id}`}
-                        />
-                        <div className="flex items-center flex-wrap gap-2">
-                          <label className="flex items-center gap-1 text-xs text-slate-600 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={editForm.is_pinned}
-                              onChange={(e) => setEditForm({ ...editForm, is_pinned: e.target.checked })}
-                            />
-                            <Pin className="w-3 h-3" /> Pin
-                          </label>
-                          <div className="flex-1" />
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => updateNote(n.id)}
-                            disabled={savingEdit || !editForm.content.trim()}
-                            className="bg-[#2a777a] hover:bg-[#236466] text-white h-7 text-xs gap-1"
-                            data-testid={`update-note-btn-${n.id}`}
-                          >
-                            {savingEdit ? (
-                              <>
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                                <span>Saving...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Save className="w-3 h-3" />
-                                <span>Save Changes</span>
-                              </>
-                            )}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setEditingId(null)}
-                            className="h-7 text-xs"
-                          >
-                            Cancel
-                          </Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-1.5 flex-wrap">
+                return (
+                  <div key={n.id || idx} className="relative pl-14">
+                    <div
+                      className={`absolute left-3 w-7 h-7 rounded-full flex items-center justify-center border-2 ${meta.badgeColor}`}
+                    >
+                      <IconType className="w-3.5 h-3.5" />
+                    </div>
+                    <Card className="border border-slate-200/80 shadow-sm hover:shadow-md transition-shadow bg-white">
+                      <CardContent className="py-3 px-4 space-y-1.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-medium text-sm text-slate-900">
+                              {n.author_name || 'Case Manager'}
+                              {n.author_role ? (
+                                <span className="text-slate-400 font-normal"> · {n.author_role}</span>
+                              ) : null}
+                            </span>
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${meta.badgeColor}`}
                             >
@@ -592,55 +459,22 @@ export default function CaseNotesAndTags({
                                 <Pin className="w-2.5 h-2.5" /> Pinned
                               </span>
                             )}
-                            {n.edited && (
-                              <span className="text-[10px] text-slate-400 italic">(edited)</span>
-                            )}
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => startEditNote(n)}
-                              className="text-slate-400 hover:text-[#2a777a] p-0.5 rounded"
-                              title="Edit remark"
-                              data-testid={`edit-note-btn-${n.id}`}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => deleteNote(n.id)}
-                              className="text-slate-400 hover:text-red-500 p-0.5 rounded"
-                              title="Delete remark"
-                              data-testid={`delete-note-btn-${n.id}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                          {n.content}
-                        </p>
-
-                        <div className="flex items-center justify-between flex-wrap gap-1 pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-500">
-                          <span className="font-medium text-slate-700">
-                            {n.author_name || 'Case Manager'}
-                            {n.author_role ? (
-                              <span className="text-slate-400 font-normal"> · {n.author_role}</span>
-                            ) : null}
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1">
+                          <span className="text-[11px] text-gray-400 whitespace-nowrap flex items-center gap-1 shrink-0">
                             <Clock className="w-3 h-3 text-slate-400" />
                             {dateDisplay}
                             {timeDisplay ? ` • ${timeDisplay}` : ''}
                           </span>
                         </div>
-                      </>
-                    )}
-                  </CardContent>
-                </Card>
-              );
-            })}
+                        <p className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
+                          {n.content}
+                        </p>
+                      </CardContent>
+                    </Card>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </Card>
