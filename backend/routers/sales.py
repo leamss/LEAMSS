@@ -473,21 +473,21 @@ async def approve_sale(request: SaleApproval, current_user: dict = Depends(get_c
         except Exception as _e:
             print(f"[Phase4B] sale-approve recalc failed: {_e}")
         
-        # Create or get client
-        client = await users_col.find_one({"email": sale["client_email"]}, {"_id": 0})
-        client_password = "Client@123"
-        client_is_new = False
-        
-        if not client:
-            client_is_new = True
-            client = {
-                "id": str(uuid.uuid4()), "email": sale["client_email"],
-                "password": get_password_hash(client_password),
-                "name": sale["client_name"], "role": "client",
-                "mobile": sale.get("client_mobile", ""), "status": "active",
-                "commission_rate": 0.0, "created_at": datetime.now(timezone.utc)
-            }
-            await users_col.insert_one(client)
+        # Create or get client and email portal credentials
+        from services.client_credentials_service import provision_and_email_client_credentials
+        creds = await provision_and_email_client_credentials(
+            client_name=sale["client_name"],
+            client_email=sale["client_email"],
+            client_phone=sale.get("client_mobile", ""),
+            service_type=sale.get("service_type"),
+            country=sale.get("country"),
+            triggered_by_user=current_user,
+            send_welcome_email=True,
+        )
+        client_id = creds.get("user_id")
+        client = await users_col.find_one({"id": client_id}, {"_id": 0}) if client_id else await users_col.find_one({"email": sale["client_email"]}, {"_id": 0})
+        client_password = creds.get("raw_password")
+        client_is_new = bool(creds.get("is_new_user"))
         
         # Create case — case_manager_id is optional (can be assigned later)
         steps = await workflow_steps_col.find({"product_id": sale["product_id"]}, {"_id": 0}).sort("step_order", 1).to_list(100)
@@ -555,11 +555,11 @@ async def approve_sale(request: SaleApproval, current_user: dict = Depends(get_c
         if not case_manager_id:
             response["assignment_pending"] = True
             response["message"] = "Sale approved! Case created — please assign a case manager from the Pending Assignment tab."
-        if client_is_new:
+        if client_is_new or client_password:
             response["client_credentials"] = {
                 "email": sale["client_email"], "password": client_password,
                 "name": sale["client_name"],
-                "message": "New client account created. Share these login credentials with the client."
+                "message": "Client account provisioned and portal login details emailed to the client."
             }
         return response
     

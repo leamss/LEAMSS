@@ -484,6 +484,27 @@ async def create_pre_assessment(data: CreatePreAssessment, http_request: Request
             logger.error(f"Failed provisioning/emailing direct package PA {pa_id}: {exc}")
             direct_email_sent_to = (data.client_email or "").strip().lower()
             direct_email_error = str(exc)
+    elif (data.client_email or "").strip():
+        try:
+            from services.client_credentials_service import provision_and_email_client_credentials
+            creds = await provision_and_email_client_credentials(
+                client_name=data.client_name,
+                client_email=data.client_email,
+                client_phone=data.client_mobile,
+                pa_id=pa_id,
+                service_type=data.service_type,
+                country=data.country,
+                triggered_by_user=current_user,
+                send_welcome_email=False,
+            )
+            client_uid = creds.get("user_id")
+            if client_uid:
+                pa_user_sync = {"client_user_id": client_uid, "updated_at": datetime.now(timezone.utc)}
+                if creds.get("raw_password"):
+                    pa_user_sync["client_temp_password"] = creds["raw_password"]
+                await pre_assessments_col.update_one({"id": pa_id}, {"$set": pa_user_sync})
+        except Exception as exc:
+            logger.warning(f"Failed silent client provisioning for PA {pa_id}: {exc}")
 
     action_label = (
         "create_express_pre_assessment" if sale_type == "express"
