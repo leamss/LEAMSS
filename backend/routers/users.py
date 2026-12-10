@@ -74,10 +74,21 @@ async def create_user(data: dict, current_user: dict = Depends(get_current_user)
     is_admin_role = role_val in _ADMIN_ROLE_SET
     user_type = "internal" if is_admin_role else (role_val if role_val in ("partner", "client") else "internal")
 
+    raw_pwd = str(data.get("password") or "").strip()
+    if role_val == "client" and not raw_pwd:
+        from services.client_credentials_service import generate_temp_password
+        raw_pwd = generate_temp_password()
+    elif not raw_pwd:
+        raw_pwd = "User@123"
+
+    hashed_pwd = get_password_hash(raw_pwd)
+    now = datetime.now(timezone.utc)
+
     user = {
         "id": str(uuid.uuid4()),
         "email": normalized_email,
-        "password": get_password_hash(data.get("password", "User@123")),
+        "password": hashed_pwd,
+        "password_hash": hashed_pwd,
         "name": str(data.get("name") or "").strip(),
         "role": role_val,
         "rbac_role": role_val,
@@ -89,12 +100,45 @@ async def create_user(data: dict, current_user: dict = Depends(get_current_user)
         "department": "admin" if is_admin_role else data.get("department"),
         "commission_rate": data.get("commission_rate", 0.0),
         "commission_rate_history": [],
-        "created_at": datetime.now(timezone.utc),
+        "created_at": now,
     }
     if user["employment_status"] is None:
         user.pop("employment_status")
     await users_col.insert_one(user)
-    return {"id": user["id"], "message": "User created"}
+
+    resp = {"id": user["id"], "message": "User created"}
+    if role_val == "client":
+        try:
+            from core.database import db
+            from services.client_credentials_service import (
+                MINI_PORTAL_COLL,
+                provision_and_email_client_credentials,
+            )
+            await db[MINI_PORTAL_COLL].insert_one({
+                "id": str(uuid.uuid4()),
+                "client_id": user["id"],
+                "client_name": user["name"] or "Valued Client",
+                "client_email": normalized_email,
+                "temp_password": raw_pwd,
+                "password_hash": hashed_pwd,
+                "status": "active",
+                "locked": False,
+                "created_at": now,
+                "updated_at": now,
+            })
+            creds = await provision_and_email_client_credentials(
+                client_name=user["name"] or "Valued Client",
+                client_email=normalized_email,
+                client_phone=user.get("mobile", ""),
+                triggered_by_user=current_user,
+                send_welcome_email=True,
+            )
+            resp["email_sent"] = creds.get("email_status") == "sent"
+            resp["email_status"] = creds.get("email_status")
+        except Exception:
+            pass
+
+    return resp
 
 
 @router.put("/{user_id}")

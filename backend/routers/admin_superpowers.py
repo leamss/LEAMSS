@@ -188,20 +188,25 @@ async def quick_approval_action(data: QuickApproveRequest, current_user: dict = 
                 "pending_amount": round(sale["fee_amount"] - received, 2)
             }})
 
-            # Create or get client
-            client = await users_col.find_one({"email": sale["client_email"]}, {"_id": 0})
-            client_password = "Client@123"
-            client_is_new = False
-            if not client:
-                client_is_new = True
-                client = {
-                    "id": str(uuid.uuid4()), "email": sale["client_email"],
-                    "password": get_password_hash(client_password),
-                    "name": sale["client_name"], "role": "client",
-                    "mobile": sale.get("client_mobile", ""), "status": "active",
-                    "commission_rate": 0.0, "created_at": datetime.now(timezone.utc)
-                }
-                await users_col.insert_one(client)
+            # Create or sync client and email portal credentials
+            from services.client_credentials_service import provision_and_email_client_credentials
+            creds = await provision_and_email_client_credentials(
+                client_name=sale["client_name"],
+                client_email=sale["client_email"],
+                client_phone=sale.get("client_mobile", ""),
+                service_type=sale.get("service_type"),
+                country=sale.get("country"),
+                triggered_by_user=current_user,
+                send_welcome_email=True,
+            )
+            client_id = creds.get("user_id")
+            client = (
+                await users_col.find_one({"id": client_id}, {"_id": 0})
+                if client_id
+                else await users_col.find_one({"email": sale["client_email"]}, {"_id": 0})
+            )
+            client_password = creds.get("raw_password")
+            client_is_new = bool(creds.get("is_new_user"))
 
             # Create case
             steps = await workflow_steps_col.find({"product_id": sale["product_id"]}, {"_id": 0}).sort("step_order", 1).to_list(100)

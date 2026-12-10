@@ -301,11 +301,35 @@ async def update_deal_stage(deal_id: str, data: dict = Body(...), current_user: 
 
     # If linked to lead, update lead stage as well
     if deal.get("lead_id"):
+        lead_doc = await leads_col.find_one({"id": deal["lead_id"]}, {"_id": 0})
         lead_updates = {"stage": new_stage, "updated_at": datetime.now(timezone.utc)}
         if new_stage in ["won", "closed_won"]:
             lead_updates["converted"] = True
             lead_updates["converted_at"] = datetime.now(timezone.utc)
             lead_updates["closed_at"] = datetime.now(timezone.utc)
+            if lead_doc and not lead_doc.get("converted"):
+                lead_email = (lead_doc.get("email") or "").strip().lower()
+                has_real_email = bool(
+                    lead_email
+                    and "@" in lead_email
+                    and not (lead_email.startswith("client_") and lead_email.endswith("@leamss.com"))
+                )
+                if has_real_email:
+                    try:
+                        from services.client_credentials_service import provision_and_email_client_credentials
+                        creds = await provision_and_email_client_credentials(
+                            client_name=lead_doc.get("name") or deal.get("client_name") or "Valued Client",
+                            client_email=lead_email,
+                            client_phone=lead_doc.get("phone") or "",
+                            service_type=lead_doc.get("service_interested"),
+                            country=lead_doc.get("country_of_interest") or lead_doc.get("country") or "India",
+                            triggered_by_user=current_user,
+                            send_welcome_email=True,
+                        )
+                        if creds.get("user_id"):
+                            lead_updates["client_user_id"] = creds["user_id"]
+                    except Exception:
+                        pass
         await leads_col.update_one({"id": deal["lead_id"]}, {"$set": lead_updates})
 
     # Trigger real-time targets recalculation
