@@ -118,6 +118,37 @@ def generate_temp_password(length: int = 6) -> str:
     return f"Leamss@{suffix}"
 
 
+_PROTECTED_NON_CLIENT_ROLES = {
+    "admin",
+    "admin_owner",
+    "super_admin",
+    "director",
+    "partner",
+    "staff",
+    "case_manager",
+    "case_manager_lead",
+    "sales_executive",
+    "sr_sales_executive",
+    "sales_head",
+    "operations_head",
+    "hr_manager",
+    "hr_head",
+    "accountant",
+    "vendor",
+}
+
+
+def _is_protected_non_client_account(user_doc: Dict[str, Any]) -> bool:
+    """Return True only for genuine staff, partner, admin, or vendor accounts whose login passwords should not be overwritten."""
+    role = (user_doc.get("role") or "").strip().lower()
+    rbac_role = (user_doc.get("rbac_role") or "").strip().lower()
+    if user_doc.get("user_type") == "internal" or bool(user_doc.get("employee_id")):
+        return True
+    if role in _PROTECTED_NON_CLIENT_ROLES or rbac_role in _PROTECTED_NON_CLIENT_ROLES:
+        return True
+    return False
+
+
 async def provision_and_email_client_credentials(
     client_name: str,
     client_email: str,
@@ -141,14 +172,13 @@ async def provision_and_email_client_credentials(
     email_clean = client_email.strip().lower()
     name_clean = client_name.strip() if client_name else "Valued Client"
     now = datetime.now(timezone.utc)
+    email_regex = {"$regex": f"^{re.escape(email_clean)}$", "$options": "i"}
 
     # 1. Check if user already exists in users_col (escape regex special chars in email)
-    existing_user = await users_col.find_one(
-        {"email": {"$regex": f"^{re.escape(email_clean)}$", "$options": "i"}}
-    )
+    existing_user = await users_col.find_one({"email": email_regex})
     mini_portal = None
     try:
-        mini_portal = await db[MINI_PORTAL_COLL].find_one({"client_email": email_clean})
+        mini_portal = await db[MINI_PORTAL_COLL].find_one({"client_email": email_regex})
     except Exception:
         mini_portal = None
 
@@ -208,16 +238,21 @@ async def provision_and_email_client_credentials(
             or existing_user.get("password_hash")
             or existing_user.get("hashed_password")
         )
-        existing_role = (existing_user.get("role") or existing_user.get("rbac_role") or "").lower()
+        is_protected = _is_protected_non_client_account(existing_user)
 
         if reusable_temp_password and stored_hash and verify_password(reusable_temp_password, stored_hash):
             raw_password = reusable_temp_password
-        elif not stored_hash or existing_role in ("client", ""):
+        elif not stored_hash or not is_protected:
             raw_password = generate_temp_password()
             hashed_password = get_password_hash(raw_password)
+            user_filter = (
+                {"_id": existing_user["_id"]}
+                if existing_user.get("_id") is not None
+                else {"id": user_id}
+            )
             await users_col.update_one(
-                {"id": user_id},
-                {"$set": {"password": hashed_password, "password_hash": hashed_password, "updated_at": now}}
+                user_filter,
+                {"$set": {"password": hashed_password, "password_hash": hashed_password, "updated_at": now}},
             )
             user_record["password"] = hashed_password
             user_record["password_hash"] = hashed_password
@@ -250,8 +285,13 @@ async def provision_and_email_client_credentials(
             mini_portal.get("temp_password") != raw_password
             or mini_portal.get("password_hash") != synced_hash
         ):
+            mini_filter = (
+                {"_id": mini_portal["_id"]}
+                if mini_portal.get("_id") is not None
+                else {"client_email": email_regex}
+            )
             await db[MINI_PORTAL_COLL].update_one(
-                {"client_email": email_clean},
+                mini_filter,
                 {"$set": {
                     "temp_password": raw_password,
                     "password_hash": synced_hash,
@@ -438,7 +478,9 @@ async def send_payment_link_and_login_details_email(
     # Get temporary password if available
     raw_password = creds_res.get("raw_password")
     if not raw_password or raw_password == "Use your existing password":
-        mini = await db[MINI_PORTAL_COLL].find_one({"client_email": client_email})
+        mini = await db[MINI_PORTAL_COLL].find_one(
+            {"client_email": {"$regex": f"^{re.escape(client_email)}$", "$options": "i"}}
+        )
         candidate = (mini or {}).get("temp_password") or pa.get("client_temp_password")
         raw_password = candidate if (candidate and candidate != "Use your existing password") else None
 
