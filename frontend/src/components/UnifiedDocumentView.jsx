@@ -20,6 +20,7 @@ const API = `${BACKEND_URL}/api`;
 const UnifiedDocumentView = ({ token, caseId, caseData, onDocumentUploaded }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [expandedSteps, setExpandedSteps] = useState({});
   const [uploading, setUploading] = useState(null);
   const [fieldValues, setFieldValues] = useState({});
@@ -52,13 +53,20 @@ const UnifiedDocumentView = ({ token, caseId, caseData, onDocumentUploaded }) =>
 
 const loadData = useCallback(async () => {
   const targetCaseId = caseId || caseData?.id || 'default';
+  setLoading(true);
+  setLoadError('');
 
   try {
     const [documentsRes, intakeRes] = await Promise.all([
       axios.get(
         `${API}/step-documents/case/${targetCaseId}`,
         { headers }
-      ).catch(() => ({ data: null })),
+      ).catch((err) => {
+        const detail = err?.response?.data?.detail;
+        const msg = typeof detail === 'string' ? detail : (detail?.message || 'Unable to load documents & steps');
+        setLoadError(msg);
+        return { data: null };
+      }),
 
       axios.get(
         `${API}/intake-forms/case/${targetCaseId}`,
@@ -68,6 +76,7 @@ const loadData = useCallback(async () => {
 
     if (documentsRes?.data) {
       setData(documentsRes.data);
+      setLoadError('');
 
       const savedValues = {};
       const savedSubmittedFields = {};
@@ -105,6 +114,7 @@ const loadData = useCallback(async () => {
     }
   } catch (e) {
     console.error('Failed to load documents/intake data', e);
+    setLoadError('Unable to load documents & steps');
   }
 
   setLoading(false);
@@ -574,9 +584,20 @@ const renderIntakeField = (field, step) => {
 
   if (!data) {
     return (
-      <div className="flex items-center justify-center py-16">
-        <Loader2 className="h-8 w-8 animate-spin text-[#2a777a]" />
-      </div>
+      <Card className="p-8 text-center space-y-3 border-slate-200">
+        <AlertCircle className="h-8 w-8 text-amber-500 mx-auto" />
+        <p className="text-sm font-medium text-slate-700">
+          {loadError || 'Unable to load documents & workflow steps right now.'}
+        </p>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={loadData}
+          className="border-[#2a777a] text-[#2a777a] hover:bg-[#2a777a]/10"
+        >
+          Retry
+        </Button>
+      </Card>
     );
   }
 

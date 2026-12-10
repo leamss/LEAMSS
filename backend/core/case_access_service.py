@@ -178,22 +178,35 @@ class CaseAccessService:
             if required_action in COMPLIANCE_ALLOWED_ACTIONS:
                 return True
 
-        # 3. Client Self-Ownership
-        client_id = str(case.get("client_id") or case.get("client_user_id") or "")
-        if role == "client":
-            if required_action in CLIENT_DENIED_MAIL_ACTIONS:
-                return False
-            if client_id == user_id:
-                # Clients can view case, view metadata, preview/upload docs, and view explicitly shared letters ONLY
-                if required_action in (
-                    "case.view",
-                    "document.metadata.view",
-                    "document.preview",
-                    "document.download",
-                    "document.upload",
-                    "case.mail.view_shared",
-                ):
-                    return True
+        # 3. Client Self-Ownership (including non-client accounts owning their own case)
+        user_email = str(user.get("email") or "").strip().lower()
+        owner_ids = {
+            str(x)
+            for x in (case.get("client_id"), case.get("client_user_id"), case.get("spouse_id"))
+            if x
+        }
+        owner_emails = {
+            str(x).strip().lower()
+            for x in (case.get("client_email"), case.get("spouse_email"), case.get("email"))
+            if x and str(x).strip()
+        }
+        is_case_owner = (bool(user_id) and user_id in owner_ids) or (bool(user_email) and user_email in owner_emails)
+
+        if role == "client" and required_action in CLIENT_DENIED_MAIL_ACTIONS:
+            return False
+
+        if is_case_owner:
+            # Case owners can view case, view metadata, preview/upload docs, and view explicitly shared letters
+            if required_action in (
+                "case.view",
+                "document.metadata.view",
+                "document.preview",
+                "document.download",
+                "document.upload",
+                "case.mail.view_shared",
+            ):
+                return True
+            if role == "client":
                 # Clients see masked EOI IDs by default; full reveal works ONLY after approval and before expiry
                 if required_action == "identifier.reveal":
                     if await CaseAccessService.has_approved_sensitive_request(
@@ -205,6 +218,8 @@ class CaseAccessService:
                         return True
                     return False
                 return False
+
+        if role == "client":
             return False
 
         # 4. Sales Users: Explicitly DENIED access to identity docs, mailbox, and operational case management
