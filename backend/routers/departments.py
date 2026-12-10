@@ -1,6 +1,7 @@
 """Departments Router — Phase 2 Employee Portal"""
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+import re
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import datetime, timezone
 
@@ -15,12 +16,29 @@ departments_col = db["departments"]
 roles_col = db["roles"]
 
 
+class DepartmentCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    key: Optional[str] = None
+    description: Optional[str] = ""
+    head_user_id: Optional[str] = None
+    color: Optional[str] = "#0f766e"
+    icon: Optional[str] = "Building2"
+
+
 class DepartmentUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     head_user_id: Optional[str] = None
     color: Optional[str] = None
     icon: Optional[str] = None
+
+
+def _invalidate_rbac_cache():
+    try:
+        from routers.rbac_admin import invalidate_cache
+        invalidate_cache()
+    except Exception:
+        pass
 
 
 @router.get("")
@@ -119,6 +137,61 @@ async def list_dept_roles(dept_key: str, current_user: dict = Depends(get_curren
     return items
 
 
+@router.post("")
+async def create_department(
+    payload: DepartmentCreate,
+    current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
+):
+    """Create a new department."""
+    name = payload.name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Department name must be at least 2 characters")
+
+    raw_slug = payload.key or name
+    dept_key = re.sub(r"[^a-z0-9]+", "_", raw_slug.strip().lower()).strip("_")
+    if not dept_key or dept_key.startswith("_"):
+        raise HTTPException(status_code=400, detail="Department key could not be generated from name")
+
+    existing_key = await departments_col.find_one({"key": dept_key}, {"_id": 0, "key": 1})
+    if existing_key:
+        raise HTTPException(status_code=409, detail=f"Department key '{dept_key}' already exists")
+
+    existing_name = await departments_col.find_one(
+        {"name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
+        {"_id": 0, "name": 1},
+    )
+    if existing_name:
+        raise HTTPException(status_code=409, detail=f"Department '{name}' already exists")
+
+    head_id = payload.head_user_id.strip() if payload.head_user_id else None
+    if head_id:
+        head = await users_col.find_one({"id": head_id}, {"_id": 0, "id": 1})
+        if not head:
+            raise HTTPException(status_code=400, detail="Head user not found")
+
+    now = datetime.now(timezone.utc)
+    doc = {
+        "key": dept_key,
+        "name": name,
+        "description": (payload.description or "").strip(),
+        "head_user_id": head_id,
+        "color": (payload.color or "#0f766e").strip() or "#0f766e",
+        "icon": (payload.icon or "Building2").strip() or "Building2",
+        "is_system": False,
+        "created_by": current_user.get("id"),
+        "created_at": now,
+        "updated_at": now,
+    }
+    await departments_col.insert_one(dict(doc))
+    _invalidate_rbac_cache()
+    doc["created_at"] = now.isoformat()
+    doc["updated_at"] = now.isoformat()
+    return {
+        "message": f"Department '{name}' created",
+        "department": {**doc, "employee_count": 0, "role_count": 0, "head": None},
+    }
+
+
 @router.patch("/{dept_key}")
 async def update_department(
     dept_key: str,
@@ -129,27 +202,72 @@ async def update_department(
     if not d:
         raise HTTPException(status_code=404, detail="Department not found")
 
-    updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {}
+    for k, v in raw_updates.items():
+        if k == "head_user_id":
+            updates[k] = v or None
+        elif k == "name":
+            if not v or len(str(v).strip()) < 2:
+                raise HTTPException(status_code=400, detail="Department name must be at least 2 characters")
+            updates[k] = str(v).strip()
+        elif v is not None:
+            updates[k] = v.strip() if isinstance(v, str) else v
+
     if not updates:
         return {"message": "No changes"}
 
     # Validate head_user_id exists
-    if "head_user_id" in updates and updates["head_user_id"]:
+    if updates.get("head_user_id"):
         head = await users_col.find_one({"id": updates["head_user_id"]}, {"_id": 0, "id": 1})
         if not head:
             raise HTTPException(status_code=400, detail="Head user not found")
 
     updates["updated_at"] = datetime.now(timezone.utc)
     await departments_col.update_one({"key": dept_key}, {"$set": updates})
-
-    # Invalidate RBAC cache so admin UI sees fresh data
-    try:
-        from routers.rbac_admin import invalidate_cache
-        invalidate_cache()
-    except Exception:
-        pass
+    _invalidate_rbac_cache()
 
     return {"message": "Department updated", "updated_fields": list(updates.keys())}
+
+
+@router.delete("/{dept_key}")
+async def delete_department(
+    dept_key: str,
+    force: bool = Query(False, description="Deactivate empty roles in this department when deleting"),
+    current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
+):
+    """Delete a department if no active employees belong to it."""
+    if dept_key == "admin":
+        raise HTTPException(status_code=400, detail="Core Administration department cannot be deleted")
+    d = await departments_col.find_one({"key": dept_key}, {"_id": 0})
+    if not d:
+        raise HTTPException(status_code=404, detail="Department not found")
+
+    active_emp_count = await users_col.count_documents({
+        "user_type": "internal",
+        "department": dept_key,
+        "employment_status": {"$nin": ["inactive", "terminated", "resigned"]},
+        "status": {"$ne": "inactive"},
+    })
+    if active_emp_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete department: {active_emp_count} active employee(s) are assigned. Reassign them first.",
+        )
+
+    active_role_count = await roles_col.count_documents({"department": dept_key, "is_active": True})
+    if active_role_count > 0 and not force:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Department has {active_role_count} active role(s). Confirm force delete to remove them or reassign roles first.",
+        )
+
+    if active_role_count > 0 and force:
+        await roles_col.delete_many({"department": dept_key})
+
+    await departments_col.delete_one({"key": dept_key})
+    _invalidate_rbac_cache()
+    return {"status": "success", "message": f"Department '{d.get('name', dept_key)}' deleted"}
 
 
 @router.get("/_meta/roles")

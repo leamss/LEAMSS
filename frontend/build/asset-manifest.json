@@ -1,25 +1,25 @@
 {
   "files": {
-    "main.css": "/static/css/main.611bf2f9.css",
-    "main.js": "/static/js/main.950da966.1796903384324.js",
-    "static/js/708.c561b2af.1796903384324.chunk.js": "/static/js/708.c561b2af.1796903384324.chunk.js",
-    "static/js/465.8421bd77.1796903384324.chunk.js": "/static/js/465.8421bd77.1796903384324.chunk.js",
-    "static/js/663.a3117418.1796903384324.chunk.js": "/static/js/663.a3117418.1796903384324.chunk.js",
-    "static/js/260.27c8f88a.1796903384324.chunk.js": "/static/js/260.27c8f88a.1796903384324.chunk.js",
-    "static/js/758.1e24348c.1796903384324.chunk.js": "/static/js/758.1e24348c.1796903384324.chunk.js",
-    "static/js/551.5c69a2a4.1796903384324.chunk.js": "/static/js/551.5c69a2a4.1796903384324.chunk.js",
+    "main.css": "/static/css/main.7930f219.css",
+    "main.js": "/static/js/main.0f39ce6c.1796904038512.js",
+    "static/js/708.b89806bf.1796904038512.chunk.js": "/static/js/708.b89806bf.1796904038512.chunk.js",
+    "static/js/465.57a3734c.1796904038512.chunk.js": "/static/js/465.57a3734c.1796904038512.chunk.js",
+    "static/js/663.a00963e9.1796904038512.chunk.js": "/static/js/663.a00963e9.1796904038512.chunk.js",
+    "static/js/260.27672ba6.1796904038512.chunk.js": "/static/js/260.27672ba6.1796904038512.chunk.js",
+    "static/js/758.027d1268.1796904038512.chunk.js": "/static/js/758.027d1268.1796904038512.chunk.js",
+    "static/js/551.64736248.1796904038512.chunk.js": "/static/js/551.64736248.1796904038512.chunk.js",
     "index.html": "/index.html",
-    "main.611bf2f9.css.map": "/static/css/main.611bf2f9.css.map",
-    "main.950da966.1796903384324.js.map": "/static/js/main.950da966.1796903384324.js.map",
-    "708.c561b2af.1796903384324.chunk.js.map": "/static/js/708.c561b2af.1796903384324.chunk.js.map",
-    "465.8421bd77.1796903384324.chunk.js.map": "/static/js/465.8421bd77.1796903384324.chunk.js.map",
-    "663.a3117418.1796903384324.chunk.js.map": "/static/js/663.a3117418.1796903384324.chunk.js.map",
-    "260.27c8f88a.1796903384324.chunk.js.map": "/static/js/260.27c8f88a.1796903384324.chunk.js.map",
-    "758.1e24348c.1796903384324.chunk.js.map": "/static/js/758.1e24348c.1796903384324.chunk.js.map",
-    "551.5c69a2a4.1796903384324.chunk.js.map": "/static/js/551.5c69a2a4.1796903384324.chunk.js.map"
+    "main.7930f219.css.map": "/static/css/main.7930f219.css.map",
+    "main.0f39ce6c.1796904038512.js.map": "/static/js/main.0f39ce6c.1796904038512.js.map",
+    "708.b89806bf.1796904038512.chunk.js.map": "/static/js/708.b89806bf.1796904038512.chunk.js.map",
+    "465.57a3734c.1796904038512.chunk.js.map": "/static/js/465.57a3734c.1796904038512.chunk.js.map",
+    "663.a00963e9.1796904038512.chunk.js.map": "/static/js/663.a00963e9.1796904038512.chunk.js.map",
+    "260.27672ba6.1796904038512.chunk.js.map": "/static/js/260.27672ba6.1796904038512.chunk.js.map",
+    "758.027d1268.1796904038512.chunk.js.map": "/static/js/758.027d1268.1796904038512.chunk.js.map",
+    "551.64736248.1796904038512.chunk.js.map": "/static/js/551.64736248.1796904038512.chunk.js.map"
   },
   "entrypoints": [
-    "static/css/main.611bf2f9.css",
-    "static/js/main.950da966.1796903384324.js"
+    "static/css/main.7930f219.css",
+    "static/js/main.0f39ce6c.1796904038512.js"
   ]
 }

@@ -11,13 +11,32 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { toast } from 'sonner';
 import {
   Shield, TrendingUp, Megaphone, Briefcase, Users, Receipt, Server, ScrollText,
-  Building2, Pencil, ChevronRight, UserCheck, Plus, Award, Layers
+  Building2, Pencil, ChevronRight, UserCheck, Plus, Award, Layers, Trash2
 } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
 
 const ICONS = { Shield, TrendingUp, Megaphone, Briefcase, Users, Receipt, Server, ScrollText, Building2 };
+const ICON_OPTIONS = [
+  { key: 'Building2', label: 'Building' },
+  { key: 'Users', label: 'Users / HR' },
+  { key: 'TrendingUp', label: 'Growth / Sales' },
+  { key: 'Megaphone', label: 'Marketing' },
+  { key: 'Briefcase', label: 'Operations' },
+  { key: 'Receipt', label: 'Finance' },
+  { key: 'Server', label: 'IT / Systems' },
+  { key: 'ScrollText', label: 'Compliance' },
+  { key: 'Shield', label: 'Admin / Security' },
+];
+const COLOR_OPTIONS = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#059669', '#475569', '#b91c1c'];
+
+const slugifyDeptKey = (val) =>
+  String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
 
 const DEFAULT_LEVEL_OPTIONS = [
   { level_code: 'L1', level_name: 'Intern, trainee (if eligible), associate, executive', level_factor: 1.00 },
@@ -39,7 +58,13 @@ export default function DepartmentsPage({ onNavigate }) {
   const [loading, setLoading] = useState(true);
   const [allInternalEmps, setAllInternalEmps] = useState([]);
   const [editDept, setEditDept] = useState(null);
-  const [editForm, setEditForm] = useState({ name: '', description: '', head_user_id: '' });
+  const [editForm, setEditForm] = useState({ name: '', description: '', head_user_id: 'none', color: '#0f766e', icon: 'Building2' });
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createKeyManual, setCreateKeyManual] = useState(false);
+  const [createForm, setCreateForm] = useState({ name: '', key: '', description: '', head_user_id: 'none', color: '#0f766e', icon: 'Building2' });
+  const [savingDept, setSavingDept] = useState(false);
+  const [deleteDept, setDeleteDept] = useState(null);
+  const [deletingDept, setDeletingDept] = useState(false);
 
   // Roles & Growth Pool Level Modal state
   const [rolesModalDept, setRolesModalDept] = useState(null);
@@ -89,29 +114,91 @@ export default function DepartmentsPage({ onNavigate }) {
 
   useEffect(() => { load(); }, []);
 
+  const openCreate = () => {
+    setCreateForm({ name: '', key: '', description: '', head_user_id: 'none', color: '#0f766e', icon: 'Building2' });
+    setCreateKeyManual(false);
+    setCreateOpen(true);
+  };
+
+  const handleCreateDepartment = async () => {
+    const name = createForm.name.trim();
+    if (name.length < 2) return toast.error('Department name must be at least 2 characters');
+    const key = slugifyDeptKey(createForm.key || name);
+    if (!key) return toast.error('Enter a valid department key');
+    setSavingDept(true);
+    try {
+      const body = {
+        name,
+        key,
+        description: createForm.description.trim(),
+        head_user_id: createForm.head_user_id === 'none' ? null : createForm.head_user_id,
+        color: createForm.color,
+        icon: createForm.icon,
+      };
+      const res = await axios.post(`${API}/departments`, body, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success(res.data?.message || `Department '${name}' created`);
+      setCreateOpen(false);
+      await load();
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Failed to create department';
+      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setSavingDept(false);
+    }
+  };
+
   const openEdit = (dept) => {
     setEditDept(dept);
     setEditForm({
       name: dept.name || '',
       description: dept.description || '',
       head_user_id: dept.head_user_id || 'none',
+      color: dept.color || '#0f766e',
+      icon: dept.icon || 'Building2',
     });
   };
 
   const saveEdit = async () => {
+    if (!editForm.name.trim() || editForm.name.trim().length < 2) {
+      return toast.error('Department name must be at least 2 characters');
+    }
+    setSavingDept(true);
     try {
       const body = {
-        name: editForm.name,
-        description: editForm.description,
+        name: editForm.name.trim(),
+        description: editForm.description.trim(),
         head_user_id: editForm.head_user_id === 'none' ? null : editForm.head_user_id,
+        color: editForm.color,
+        icon: editForm.icon,
       };
       await axios.patch(`${API}/departments/${editDept.key}`, body, { headers: { Authorization: `Bearer ${token}` } });
-      toast.success(`${editDept.name} updated`);
+      toast.success(`${editForm.name.trim()} updated`);
       setEditDept(null);
-      load();
+      await load();
     } catch (err) {
       const msg = err?.response?.data?.detail || 'Failed to update department';
       toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setSavingDept(false);
+    }
+  };
+
+  const confirmDeleteDepartment = async () => {
+    if (!deleteDept) return;
+    setDeletingDept(true);
+    try {
+      const force = (deleteDept.role_count || 0) > 0;
+      const res = await axios.delete(`${API}/departments/${deleteDept.key}${force ? '?force=true' : ''}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      toast.success(res.data?.message || `${deleteDept.name} deleted`);
+      setDeleteDept(null);
+      await load();
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Failed to delete department';
+      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setDeletingDept(false);
     }
   };
 
@@ -250,13 +337,23 @@ export default function DepartmentsPage({ onNavigate }) {
           <h1 className="text-3xl font-bold text-slate-900">Departments</h1>
           <p className="text-slate-500 mt-1 text-sm">{departments.length} departments · {allInternalEmps.length} total employees · manage department roles & Growth Pool levels</p>
         </div>
-        <Button
-          onClick={() => openRolesModal(departments[0])}
-          className="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
-          data-testid="create-role-dept-btn"
-        >
-          <Plus className="h-4 w-4 mr-1.5" /> Create / Manage Roles
-        </Button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            onClick={openCreate}
+            variant="outline"
+            className="border-teal-600 text-teal-700 hover:bg-teal-50 text-xs font-semibold"
+            data-testid="create-department-btn"
+          >
+            <Plus className="h-4 w-4 mr-1.5" /> Create Department
+          </Button>
+          <Button
+            onClick={() => openRolesModal(departments[0])}
+            className="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
+            data-testid="create-role-dept-btn"
+          >
+            <Plus className="h-4 w-4 mr-1.5" /> Create / Manage Roles
+          </Button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -269,9 +366,26 @@ export default function DepartmentsPage({ onNavigate }) {
                 <div className="p-3 rounded-xl" style={{ background: `${dept.color}15` }}>
                   <Icon className="h-6 w-6" style={{ color: dept.color }} />
                 </div>
-                <button onClick={(e) => { e.stopPropagation(); openEdit(dept); }} className="p-1.5 rounded-md hover:bg-slate-100 opacity-0 group-hover:opacity-100 transition-opacity" data-testid={`edit-dept-${dept.key}`}>
-                  <Pencil className="h-4 w-4 text-slate-500" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); openEdit(dept); }}
+                    className="p-1.5 rounded-md hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition-colors"
+                    title={`Edit ${dept.name}`}
+                    data-testid={`edit-dept-${dept.key}`}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  {dept.key !== 'admin' && (
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setDeleteDept(dept); }}
+                      className="p-1.5 rounded-md hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition-colors"
+                      title={`Delete ${dept.name}`}
+                      data-testid={`delete-dept-${dept.key}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="mt-4">
@@ -320,6 +434,104 @@ export default function DepartmentsPage({ onNavigate }) {
         })}
       </div>
 
+      {/* Create dept dialog */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent data-testid="create-dept-dialog">
+          <DialogHeader><DialogTitle>Create New Department</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label>Department Name *</Label>
+                <Input
+                  value={createForm.name}
+                  onChange={(e) => {
+                    const name = e.target.value;
+                    setCreateForm((f) => ({
+                      ...f,
+                      name,
+                      key: createKeyManual ? f.key : slugifyDeptKey(name),
+                    }));
+                  }}
+                  placeholder="e.g. Customer Success"
+                  data-testid="create-dept-name"
+                />
+              </div>
+              <div>
+                <Label>Department Key *</Label>
+                <Input
+                  value={createForm.key}
+                  onChange={(e) => {
+                    setCreateKeyManual(true);
+                    setCreateForm((f) => ({ ...f, key: slugifyDeptKey(e.target.value) }));
+                  }}
+                  placeholder="e.g. customer_success"
+                  className="font-mono text-xs"
+                  data-testid="create-dept-key"
+                />
+              </div>
+            </div>
+            <div>
+              <Label>Description</Label>
+              <Textarea
+                rows={2}
+                value={createForm.description}
+                onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
+                placeholder="Responsibilities and scope..."
+                data-testid="create-dept-desc"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label>Icon</Label>
+                <Select value={createForm.icon} onValueChange={(v) => setCreateForm({ ...createForm, icon: v })}>
+                  <SelectTrigger data-testid="create-dept-icon"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {ICON_OPTIONS.map((ic) => (
+                      <SelectItem key={ic.key} value={ic.key}>{ic.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Department Head (optional)</Label>
+                <Select value={createForm.head_user_id} onValueChange={(v) => setCreateForm({ ...createForm, head_user_id: v })}>
+                  <SelectTrigger data-testid="create-dept-head"><SelectValue placeholder="Select head..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No head assigned</SelectItem>
+                    {allInternalEmps.map((u) => (
+                      <SelectItem key={u.id} value={u.id}>{u.name} ({u.designation || u.rbac_role})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <Label>Accent Color</Label>
+              <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                {COLOR_OPTIONS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setCreateForm({ ...createForm, color: c })}
+                    className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                      createForm.color === c ? 'border-slate-900 scale-110' : 'border-transparent'
+                    }`}
+                    style={{ background: c }}
+                    title={c}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateOpen(false)} data-testid="cancel-create-dept">Cancel</Button>
+            <Button onClick={handleCreateDepartment} disabled={savingDept} className="bg-teal-700 hover:bg-teal-800 text-white" data-testid="submit-create-dept">
+              {savingDept ? 'Creating...' : 'Create Department'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Edit dept dialog */}
       <Dialog open={!!editDept} onOpenChange={(v) => !v && setEditDept(null)}>
         <DialogContent data-testid="edit-dept-dialog">
@@ -333,22 +545,86 @@ export default function DepartmentsPage({ onNavigate }) {
               <Label>Description</Label>
               <Textarea rows={3} value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} data-testid="edit-dept-desc" />
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label>Icon</Label>
+                <Select value={editForm.icon} onValueChange={(v) => setEditForm({ ...editForm, icon: v })}>
+                  <SelectTrigger data-testid="edit-dept-icon"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {ICON_OPTIONS.map((ic) => (
+                      <SelectItem key={ic.key} value={ic.key}>{ic.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Department Head</Label>
+                <Select value={editForm.head_user_id} onValueChange={(v) => setEditForm({ ...editForm, head_user_id: v })}>
+                  <SelectTrigger data-testid="edit-dept-head"><SelectValue placeholder="Select head..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No head assigned</SelectItem>
+                    {allInternalEmps.map(u => (
+                      <SelectItem key={u.id} value={u.id}>{u.name} ({u.designation || u.rbac_role})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
             <div>
-              <Label>Department Head</Label>
-              <Select value={editForm.head_user_id} onValueChange={(v) => setEditForm({ ...editForm, head_user_id: v })}>
-                <SelectTrigger data-testid="edit-dept-head"><SelectValue placeholder="Select head..." /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No head assigned</SelectItem>
-                  {allInternalEmps.filter(u => u.department === editDept?.key).map(u => (
-                    <SelectItem key={u.id} value={u.id}>{u.name} ({u.designation || u.rbac_role})</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label>Accent Color</Label>
+              <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                {COLOR_OPTIONS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setEditForm({ ...editForm, color: c })}
+                    className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                      editForm.color === c ? 'border-slate-900 scale-110' : 'border-transparent'
+                    }`}
+                    style={{ background: c }}
+                    title={c}
+                  />
+                ))}
+              </div>
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditDept(null)} data-testid="cancel-edit-dept">Cancel</Button>
-            <Button onClick={saveEdit} className="bg-teal-700 hover:bg-teal-800 text-white" data-testid="save-edit-dept">Save Changes</Button>
+            <Button onClick={saveEdit} disabled={savingDept} className="bg-teal-700 hover:bg-teal-800 text-white" data-testid="save-edit-dept">
+              {savingDept ? 'Saving...' : 'Save Changes'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete dept confirmation dialog */}
+      <Dialog open={!!deleteDept} onOpenChange={(v) => !v && setDeleteDept(null)}>
+        <DialogContent data-testid="delete-dept-dialog">
+          <DialogHeader><DialogTitle>Delete {deleteDept?.name}?</DialogTitle></DialogHeader>
+          <div className="space-y-2 text-sm text-slate-600">
+            {(deleteDept?.employee_count || 0) > 0 ? (
+              <p className="text-rose-600 font-medium">
+                This department has {deleteDept.employee_count} active employee(s). Reassign them to another department before deleting.
+              </p>
+            ) : (
+              <p>
+                Are you sure you want to delete <strong>{deleteDept?.name}</strong> ({deleteDept?.key})?
+                {(deleteDept?.role_count || 0) > 0
+                  ? ` Its ${deleteDept.role_count} empty role(s) will also be removed.`
+                  : ''}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteDept(null)} data-testid="cancel-delete-dept">Cancel</Button>
+            <Button
+              variant="destructive"
+              onClick={confirmDeleteDepartment}
+              disabled={deletingDept || (deleteDept?.employee_count || 0) > 0}
+              data-testid="confirm-delete-dept"
+            >
+              {deletingDept ? 'Deleting...' : 'Delete Department'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
