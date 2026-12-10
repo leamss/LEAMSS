@@ -2132,12 +2132,39 @@ async def partner_submit_final(pa_id: str, data: PartnerSubmitFinalRequest, curr
     if pa.get("stage") != "proposal_paid":
         raise HTTPException(status_code=400, detail=f"Cannot submit-final at stage: {pa.get('stage')}")
 
-    # Require at least 1 doc (receipt / agreement)
-    final_docs_count = await db["pre_assessment_documents"].count_documents({
-        "$or": [{"pre_assessment_id": real_pa_id}, {"pre_assessment_id": pa_id}]
-    })
-    # Count includes earlier client docs — that's OK. We just ensure something exists.
-    if final_docs_count == 0:
+    # Require at least 1 uploaded doc OR an already signed agreement / online payment proof
+    pa_doc_match = {"$or": [{"pre_assessment_id": real_pa_id}, {"pre_assessment_id": pa_id}]}
+    if pa.get("pa_number"):
+        pa_doc_match["$or"].append({"pa_number": pa["pa_number"]})
+
+    final_docs_count = await db["pre_assessment_documents"].count_documents(pa_doc_match)
+    has_signed_agreement = bool(pa.get("agreement_signed"))
+    if not has_signed_agreement and final_docs_count == 0:
+        has_signed_agreement = (
+            await db["pa_signatures"].count_documents(pa_doc_match) > 0
+            or (
+                bool(pa.get("active_agreement_id"))
+                and await db["generated_agreements"].count_documents({
+                    "id": pa["active_agreement_id"],
+                    "status": {"$in": ["signed", "client_signed", "completed"]},
+                }) > 0
+            )
+        )
+
+    has_digital_payment_proof = bool(
+        pa.get("proposal_razorpay_payment_id")
+        or pa.get("razorpay_payment_id")
+        or pa.get("proposal_session_id")
+    )
+    if not has_digital_payment_proof and final_docs_count == 0 and not has_signed_agreement:
+        has_digital_payment_proof = (
+            await db["pa_invoices"].count_documents(pa_doc_match) > 0
+            or await db["payment_records"].count_documents({
+                "$or": [{"pre_assessment_id": real_pa_id}, {"pa_id": real_pa_id}]
+            }) > 0
+        )
+
+    if final_docs_count == 0 and not has_signed_agreement and not has_digital_payment_proof:
         raise HTTPException(status_code=400, detail="Upload receipt/agreement before submitting")
 
     await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {

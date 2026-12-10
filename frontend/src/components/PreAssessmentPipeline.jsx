@@ -373,8 +373,13 @@ const confirmSendPayment = async () => {
       await axios.post(`${API}/pre-assessment/${paId}/upload-document`, fd, getAuthHeader());
       toast.success('Document uploaded!');
       loadData();
-    } catch (e) { toast.error('Upload failed'); }
-    setUploading(false);
+      return true;
+    } catch (e) {
+      toast.error('Upload failed');
+      return false;
+    } finally {
+      setUploading(false);
+    }
   };
 
   // Stage a file for upload (explicit two-step flow)
@@ -393,10 +398,12 @@ const confirmSendPayment = async () => {
 
   const confirmUpload = async (paId) => {
     const entry = pendingUpload[paId];
-    if (!entry || !entry.file) { toast.error('Select a file first'); return; }
-    await handleUploadDoc(paId, entry.file, entry.docType);
-    clearPendingFile(paId);     
+    if (!entry || !entry.file) { toast.error('Select a file first'); return false; }
+    const ok = await handleUploadDoc(paId, entry.file, entry.docType);
+    if (!ok) return false;
+    clearPendingFile(paId);
     await loadDocsAndActivity(paId);
+    return true;
   };
 
 const handleSendProposal = async (paId) => {
@@ -536,6 +543,10 @@ const openFinalizePaymentForm = (pa) => {
   };
 
   const handleSubmitFinal = async (paId) => {
+    if (pendingUpload[paId]?.file) {
+      const uploaded = await confirmUpload(paId);
+      if (!uploaded) return;
+    }
     // Optimistic: stage → awaiting_final_approval
     const snapshot = [...assessments];
     setAssessments(p => p.map(x => x.id === paId ? { ...x, stage: 'awaiting_final_approval' } : x));
