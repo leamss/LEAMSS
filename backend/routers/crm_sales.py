@@ -152,12 +152,23 @@ async def get_actions_waiting_for_you(current_user: dict = Depends(get_current_u
         overdue_task_query["assigned_to"] = current_user["id"]
     overdue_tasks_count = await crm_tasks_col.count_documents(overdue_task_query)
 
-    # 9. Leads Assigned Today
+    # 9. Leads Assigned Today (must be created today, not older reassigned leads)
     today_dt_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     assigned_today_query: Dict[str, Any] = {
-        "$or": [
-            {"assigned_at": {"$gte": today_dt_start}},
-            {"assigned_at": {"$gte": today_start}}
+        "$and": [
+            {
+                "$or": [
+                    {"created_at": {"$gte": today_dt_start}},
+                    {"created_at": {"$gte": today_start}},
+                ]
+            },
+            {
+                "$or": [
+                    {"assigned_at": {"$gte": today_dt_start}},
+                    {"assigned_at": {"$gte": today_start}},
+                    {"assigned_to": {"$nin": [None, ""]}},
+                ]
+            },
         ]
     }
     if user_match:

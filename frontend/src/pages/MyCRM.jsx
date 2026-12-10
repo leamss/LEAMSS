@@ -41,7 +41,6 @@ import WhatsAppTemplatesManager from '@/pages/sales/WhatsAppTemplatesManager';
 import SalesPersonOverview from '@/pages/admin/SalesPersonOverview';
 import WebsiteLeadsOverview from '@/pages/admin/WebsiteLeadsOverview';
 import CRMSalespersonActivityAudit from '@/pages/admin/CRMSalespersonActivityAudit';
-import { isAssignableCaseManager } from '@/utils/complianceAccess';
 
 const BACKEND_URL = (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com'))
   ? 'https://api.leamss.com'
@@ -138,6 +137,18 @@ const timeAgo = (iso) => {
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   return `${Math.floor(diff / 86400)}d ago`;
+};
+
+const formatDateTime = (iso, includeTime = true) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    ...(includeTime ? { hour: '2-digit', minute: '2-digit', hour12: true } : {}),
+  });
 };
 
 const getInitials = (name) => {
@@ -1240,7 +1251,7 @@ export default function MyCRM() {
 
       // 2. Add/merge from /users/ with comprehensive sales role matching
       if (Array.isArray(usersRes.data)) {
-        setCaseManagers(usersRes.data.filter(u => isAssignableCaseManager(u)));
+        setCaseManagers(usersRes.data.filter(u => u.role === 'case_manager' || u.rbac_role === 'case_manager'));
         usersRes.data.forEach(u => {
           if (!u || !u.id || u.role === 'client' || u.user_type === 'client') return;
           const r = String(u.role || '').toLowerCase().trim();
@@ -2431,33 +2442,35 @@ export default function MyCRM() {
 
   const isLeadAssignedToday = useCallback((l) => {
     if (!l) return false;
-    const todayStr = new Date().toISOString().slice(0, 10);
     const localTodayStr = new Date().toLocaleDateString('en-CA');
 
-    const checkMatch = (val) => {
+    const isLocalToday = (val) => {
       if (!val) return false;
       try {
         const d = new Date(val);
         if (isNaN(d.getTime())) return false;
-        const s1 = d.toISOString().slice(0, 10);
-        const s2 = d.toLocaleDateString('en-CA');
-        return s1 === todayStr || s2 === localTodayStr || s1 === localTodayStr || s2 === todayStr;
+        return d.toLocaleDateString('en-CA') === localTodayStr;
       } catch {
         return false;
       }
     };
 
-    // Strict: If assigned_at exists, it MUST be today
+    // Must be a lead created today (never show older leads from previous days even if reassigned today)
+    if (!isLocalToday(l.created_at)) {
+      return false;
+    }
+
+    // If assigned_at exists, it must also be today; otherwise require an assignee on today's lead
     if (l.assigned_at) {
-      return checkMatch(l.assigned_at);
+      return isLocalToday(l.assigned_at);
     }
 
-    // Only if assigned_at is missing: check if lead was created today with an assignment
-    if (l.assigned_to && checkMatch(l.created_at)) {
-      return true;
-    }
-
-    return false;
+    return Boolean(
+      l.assigned_to ||
+      l.assigned_sales_rep_id ||
+      l.assigned_sales_person_id ||
+      l.sales_person_id
+    );
   }, []);
 
   const todayAssignedLeads = useMemo(() => {
@@ -5304,8 +5317,8 @@ _Forwarded via LEAMSS CRM_`;
 
                             <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500">
                               <span className="truncate font-mono">{al.phone || al.email || 'No phone'}</span>
-                              <span className="text-[10px] text-slate-400 font-medium">
-                                {timeAgo(al.assigned_at || al.updated_at || al.created_at)}
+                              <span className="text-[10px] text-slate-500 font-medium" title={formatDateTime(al.created_at || al.assigned_at)}>
+                                {formatDateTime(al.created_at || al.assigned_at) || '—'}{timeAgo(al.created_at || al.assigned_at) ? ` (${timeAgo(al.created_at || al.assigned_at)})` : ''}
                               </span>
                             </div>
                           </div>
@@ -5690,7 +5703,9 @@ _Forwarded via LEAMSS CRM_`;
                               <Badge className={`${st.bg} ${st.text} ${st.border} border text-[10px] font-medium`}>
                                 {st.label}
                               </Badge>
-                              <p className="text-[10px] text-slate-400 mt-1">{timeAgo(hl.assigned_at || hl.updated_at || hl.created_at)}</p>
+                              <p className="text-[10px] text-slate-400 mt-1" title={formatDateTime(hl.created_at || hl.assigned_at)}>
+                                {formatDateTime(hl.created_at || hl.assigned_at) || '—'}{timeAgo(hl.created_at || hl.assigned_at) ? ` (${timeAgo(hl.created_at || hl.assigned_at)})` : ''}
+                              </p>
                             </div>
                           </div>
                         );
@@ -5945,8 +5960,13 @@ _Forwarded via LEAMSS CRM_`;
                                       </Badge>
                                     )}
                                   </div>
-                                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400 flex-wrap">
                                     <span className="font-mono">{lead.lead_number}</span>
+                                    {lead.created_at && (
+                                      <span className="text-slate-500 font-medium" title={`Created: ${formatDateTime(lead.created_at)}`}>
+                                        · {formatDateTime(lead.created_at)}
+                                      </span>
+                                    )}
                                     {lead.assigned_by_name && (
                                       <span className="text-slate-500 font-medium">· by {lead.assigned_by_name}</span>
                                     )}
@@ -6099,8 +6119,18 @@ _Forwarded via LEAMSS CRM_`;
                               </div>
                             </td>
                             <td className="p-3">
-                              <p className="text-slate-700 font-medium">{lead.next_follow_up ? new Date(lead.next_follow_up).toLocaleDateString() : 'None set'}</p>
-                              <p className="text-[10px] text-slate-400">{timeAgo(lead.last_contacted_at)}</p>
+                              <p className="text-slate-700 font-medium">
+                                {lead.next_follow_up ? formatDateTime(lead.next_follow_up) : 'None set'}
+                              </p>
+                              {lead.last_contacted_at ? (
+                                <p className="text-[10px] text-slate-500 mt-0.5">
+                                  Last contacted: {formatDateTime(lead.last_contacted_at)} ({timeAgo(lead.last_contacted_at)})
+                                </p>
+                              ) : lead.assigned_at ? (
+                                <p className="text-[10px] text-slate-400 mt-0.5">
+                                  Assigned: {formatDateTime(lead.assigned_at)}
+                                </p>
+                              ) : null}
                             </td>
                             <td className="p-3 pr-4 text-right" onClick={(e) => e.stopPropagation()}>
                               <div className="flex items-center justify-end gap-1.5">
@@ -6252,7 +6282,9 @@ _Forwarded via LEAMSS CRM_`;
                                   <MessageCircle className="w-3 h-3" />
                                 </button>
                               )}
-                              <span className="ml-1">{timeAgo(lead.last_contacted_at || lead.created_at)}</span>
+                              <span className="ml-1" title={formatDateTime(lead.last_contacted_at || lead.created_at)}>
+                                {formatDateTime(lead.last_contacted_at || lead.created_at) || '—'}
+                              </span>
                             </div>
                           </div>
                         </Card>
@@ -9302,6 +9334,13 @@ _Forwarded via LEAMSS CRM_`;
                         <p><span className="font-semibold text-slate-800">Budget:</span> {selectedLead.budget || '—'}</p>
                         <p><span className="font-semibold text-slate-800">Lead Source:</span> {selectedLead.original_source || selectedLead.source || 'Unknown'}</p>
                         <p><span className="font-semibold text-slate-800">Campaign:</span> {selectedLead.campaign || selectedLead.utm_campaign || '—'} {selectedLead.utm_medium ? `(${selectedLead.utm_medium})` : ''}</p>
+                        <p><span className="font-semibold text-slate-800">Created On:</span> {formatDateTime(selectedLead.created_at) || '—'}</p>
+                        {selectedLead.assigned_at && (
+                          <p><span className="font-semibold text-slate-800">Assigned On:</span> {formatDateTime(selectedLead.assigned_at)}</p>
+                        )}
+                        {selectedLead.last_contacted_at && (
+                          <p><span className="font-semibold text-slate-800">Last Contacted:</span> {formatDateTime(selectedLead.last_contacted_at)} ({timeAgo(selectedLead.last_contacted_at)})</p>
+                        )}
                         {selectedLead.utm_source && (
                           <p><span className="font-semibold text-slate-800">UTM Source:</span> <span className="font-mono text-[11px] bg-slate-100 px-1 py-0.5 rounded text-slate-800">{selectedLead.utm_source}</span></p>
                         )}
