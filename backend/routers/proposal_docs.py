@@ -55,18 +55,31 @@ async def _load_pa(pa_id: str):
 
 
 def _authz(pa: dict, current_user: dict):
-    role = current_user.get("role")
-    if role in ("admin", "super_admin", "admin_owner"):
+    role = (current_user.get("role") or "").lower()
+    rbac_role = (current_user.get("rbac_role") or "").lower()
+    privileged_roles = {
+        "admin",
+        "super_admin",
+        "admin_owner",
+        "director",
+        "partner",
+        "sales_executive",
+        "sr_sales_executive",
+        "sales_head",
+        "case_manager",
+        "case_manager_lead",
+        "operations_head",
+    }
+    if role in privileged_roles or rbac_role in privileged_roles:
         return
-    if role in ("partner", "sales_executive", "sr_sales_executive"):
+
+    pa_email = (pa.get("client_email") or "").strip().lower()
+    user_email = (current_user.get("email") or "").strip().lower()
+    pa_client_uid = pa.get("client_user_id")
+    user_id = current_user.get("id")
+    if (pa_email and user_email and pa_email == user_email) or (pa_client_uid and user_id and pa_client_uid == user_id):
         return
-    if role == "case_manager":
-        return
-    if role == "client":
-        email_match = (pa.get("client_email") or "").lower() == (current_user.get("email") or "").lower()
-        id_match = pa.get("client_user_id") == current_user["id"]
-        if email_match or id_match:
-            return
+
     raise HTTPException(status_code=403, detail="Not authorized for this PA")
 
 
