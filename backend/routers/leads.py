@@ -681,11 +681,14 @@ async def get_leads(
         })
 
     query = {"$and": and_conditions} if and_conditions else {}
-    leads = await leads_col.find(query, {"_id": 0}).sort([("lead_number", -1), ("updated_at", -1), ("created_at", -1)]).to_list(limit)
+    leads = await leads_col.find(query).sort([("lead_number", -1), ("updated_at", -1), ("created_at", -1)]).to_list(limit)
     
+    from bson import ObjectId
     from core.navratri_automation import is_lead_paid, has_lead_resume
+    from core.website_sync import _parse_dt
     enriched_leads = []
     for lead in leads:
+        raw_oid = lead.pop("_id", None)
         paid = is_lead_paid(lead)
         resume = has_lead_resume(lead)
         lead["is_paid"] = paid
@@ -710,6 +713,17 @@ async def get_leads(
         lead["report_status"] = "generated" if has_report else (lead.get("report_status") or "pending")
         if has_report and not lead.get("assessment_report_id"):
             lead["assessment_report_id"] = lead.get("latest_report_snapshot_id")
+
+        # Prevent corrupted created_at from appearing newer than MongoDB insertion time or prior lead activity
+        dt_candidates = []
+        if isinstance(raw_oid, ObjectId):
+            dt_candidates.append(raw_oid.generation_time.astimezone(timezone.utc))
+        for chk_field in ("created_at", "assigned_at", "last_contacted_at", "paid_at", "payment_date"):
+            parsed_dt = _parse_dt(lead.get(chk_field))
+            if parsed_dt:
+                dt_candidates.append(parsed_dt.astimezone(timezone.utc))
+        if dt_candidates:
+            lead["created_at"] = min(dt_candidates)
 
         for field in ["created_at", "updated_at", "last_contacted_at", "assigned_at", "converted_at"]:
             val = lead.get(field)

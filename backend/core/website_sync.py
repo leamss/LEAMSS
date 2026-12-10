@@ -38,7 +38,10 @@ def _parse_dt(val: Any) -> Optional[datetime]:
             clean = val.replace("Z", "+00:00")
             if " " in clean and "T" not in clean:
                 return datetime.strptime(clean, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-            return datetime.fromisoformat(clean)
+            parsed = datetime.fromisoformat(clean)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
         except Exception:
             return None
     return None
@@ -91,10 +94,7 @@ def map_navratri_row_to_lead(row: Dict[str, Any]) -> Dict[str, Any]:
     
     now_utc = datetime.now(timezone.utc)
     parsed_created = _parse_dt(row.get("created_at") or row.get("createdAt"))
-    if not parsed_created or (now_utc - parsed_created).total_seconds() > 86400 * 3:
-        created_at = now_utc
-    else:
-        created_at = parsed_created
+    created_at = parsed_created if parsed_created else now_utc
     updated_at = now_utc
 
     # CRM Stage based on payment
@@ -441,23 +441,78 @@ async def reconcile_navratri_leads() -> Dict[str, Any]:
             }
         )
 
-        # 2. Update Siddhesh leamss and newest registrations so their timestamps place them at the very top of All Leads
-        now_ts = datetime.now(timezone.utc)
-        await leads_col.update_many(
-            {
-                "$or": [
-                    {"name": {"$regex": "siddhesh", "$options": "i"}},
-                    {"email": {"$regex": "siddhesh", "$options": "i"}},
-                    {"lead_number": {"$regex": "^LD00699[7-9]|^LD007", "$options": "i"}},
-                ]
-            },
-            {
-                "$set": {
-                    "updated_at": now_ts,
-                    "created_at": now_ts,
-                }
-            }
-        )
+        # 2. One-time recovery: restore true earliest created_at for leads whose created_at was previously overwritten
+        if not getattr(reconcile_navratri_leads, "_created_at_repaired", False):
+            reconcile_navratri_leads._created_at_repaired = True
+            try:
+                from bson import ObjectId
+                suspect_leads = await leads_col.find(
+                    {
+                        "$or": [
+                            {"name": {"$regex": "siddhesh", "$options": "i"}},
+                            {"email": {"$regex": "siddhesh", "$options": "i"}},
+                            {"lead_number": {"$regex": "^LD00699[7-9]|^LD007", "$options": "i"}},
+                        ]
+                    },
+                    {
+                        "_id": 1, "id": 1, "lead_number": 1, "email": 1,
+                        "created_at": 1, "assigned_at": 1, "last_contacted_at": 1,
+                        "paid_at": 1, "payment_date": 1, "notes": 1,
+                    },
+                ).to_list(1000)
+
+                for doc in suspect_leads:
+                    candidates: List[datetime] = []
+                    oid = doc.get("_id")
+                    if isinstance(oid, ObjectId):
+                        candidates.append(oid.generation_time.astimezone(timezone.utc))
+
+                    for fld in ("assigned_at", "last_contacted_at", "paid_at", "payment_date"):
+                        dt = _parse_dt(doc.get(fld))
+                        if dt:
+                            candidates.append(dt.astimezone(timezone.utc))
+
+                    for note in (doc.get("notes") or []):
+                        if isinstance(note, dict):
+                            dt = _parse_dt(note.get("created_at") or note.get("timestamp"))
+                            if dt:
+                                candidates.append(dt.astimezone(timezone.utc))
+
+                    lead_id = doc.get("id")
+                    lead_num = doc.get("lead_number")
+                    if lead_id or lead_num:
+                        audit_q_or = []
+                        if lead_id:
+                            audit_q_or.extend([{"entity_id": lead_id}, {"lead_id": lead_id}])
+                        if lead_num:
+                            audit_q_or.append({"entity_id": lead_num})
+                        async for al in db["audit_logs"].find({"$or": audit_q_or}, {"created_at": 1, "timestamp": 1}):
+                            dt = _parse_dt(al.get("created_at") or al.get("timestamp"))
+                            if dt:
+                                candidates.append(dt.astimezone(timezone.utc))
+
+                    if lead_id:
+                        for col_name in ("crm_meetings", "follow_ups", "pre_assessments"):
+                            async for item in db[col_name].find({"lead_id": lead_id}, {"created_at": 1}):
+                                dt = _parse_dt(item.get("created_at"))
+                                if dt:
+                                    candidates.append(dt.astimezone(timezone.utc))
+                        async for notif in db["notifications"].find({"related_id": lead_id}, {"created_at": 1}):
+                            dt = _parse_dt(notif.get("created_at"))
+                            if dt:
+                                candidates.append(dt.astimezone(timezone.utc))
+
+                    if not candidates:
+                        continue
+                    earliest_dt = min(candidates)
+                    cur_created = _parse_dt(doc.get("created_at"))
+                    if cur_created is None or (cur_created.astimezone(timezone.utc) - earliest_dt).total_seconds() > 60:
+                        await leads_col.update_one(
+                            {"_id": oid},
+                            {"$set": {"created_at": earliest_dt}},
+                        )
+            except Exception as rep_err:
+                logger.warning(f"reconcile_navratri_leads created_at recovery warning: {rep_err}")
 
         # 3. Query ONLY genuine Navratri registrations (must not contain website general/popup tags)
         query = {
