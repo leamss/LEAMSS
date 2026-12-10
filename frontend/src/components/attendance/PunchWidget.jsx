@@ -12,6 +12,7 @@ import {
   ChevronDown, ChevronUp, Plus, FileText
 } from 'lucide-react';
 import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../../utils/officeLocation';
+import { acquireFreshLocation, getDeviceSessionId } from '../../utils/liveLocationTracker';
 import ActivityAuditModal from './ActivityAuditModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -204,34 +205,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     }
   }, [onOpenShiftSchedule]);
 
-  const getLocation = useCallback(() => new Promise((resolve) => {
-    if (!navigator.geolocation) return resolve({});
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        const accuracy = Math.round(pos.coords.accuracy || 0);
-        let label = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-        try {
-          label = await reverseGeocode(lat, lng);
-        } catch (_) {}
-        const ip = await getPublicIp();
-        resolve({
-          latitude: lat,
-          longitude: lng,
-          accuracy: accuracy,
-          location_label: label,
-          ip_address: ip,
-          maps_url: `https://www.google.com/maps?q=${lat},${lng}`,
-        });
-      },
-      (err) => {
-        console.warn('Geolocation error / permission:', err?.message);
-        resolve({});
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 } // Force live GPS triangulation
-    );
-  }), []);
+  const getLocation = useCallback(() => acquireFreshLocation({ forceIpRefresh: true }), []);
 
   useEffect(() => {
     fetchStatus();
@@ -248,6 +222,11 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       }
     }, 60000); // refresh time every min
     const onShiftUpdate = () => fetchStatus();
+    const onLivePing = (ev) => {
+      const loc = ev?.detail?.loc;
+      if (loc?.latitude) setDetectedLocation(loc);
+      fetchStatus();
+    };
     const onResumeRefresh = () => {
       if (document.visibilityState === 'hidden') return;
       const cur = dataRef.current;
@@ -257,6 +236,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       }
     };
     window.addEventListener('shift_updated', onShiftUpdate);
+    window.addEventListener('live_location_ping_sent', onLivePing);
     window.addEventListener('focus', onResumeRefresh);
     document.addEventListener('visibilitychange', onResumeRefresh);
 
@@ -273,65 +253,24 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     return () => {
       clearInterval(interval);
       window.removeEventListener('shift_updated', onShiftUpdate);
+      window.removeEventListener('live_location_ping_sent', onLivePing);
       window.removeEventListener('focus', onResumeRefresh);
       document.removeEventListener('visibilitychange', onResumeRefresh);
       mounted = false;
     };
   }, [fetchStatus, getLocation]);
 
-  const sendLocationPing = useCallback(async () => {
-    try {
-      const token = localStorage.getItem('token');
-      if (!token) return;
-      const liveLoc = await getLocation();
-      const loc = liveLoc?.latitude ? liveLoc : detectedLocation;
-      if (liveLoc?.latitude) setDetectedLocation(liveLoc);
-      if (!loc?.latitude && !loc?.location_label && !loc?.ip_address) return;
-      const r = await axios.post(`${API}/attendance/location-ping`, {
-        ...loc,
-        source: 'periodic',
-      }, { headers: { Authorization: `Bearer ${token}` } });
-      if (r.data?.recorded) {
-        await fetchStatus();
-      }
-    } catch (_) {}
-  }, [getLocation, detectedLocation, fetchStatus]);
-
-  // Automatic silent live location tracking while punched in (every 5 min + tab focus)
-  useEffect(() => {
-    if (data?.status !== 'in_progress') return;
-    const initialTimer = setTimeout(() => {
-      sendLocationPing();
-    }, 4000);
-    const periodicTimer = setInterval(() => {
-      sendLocationPing();
-    }, 5 * 60 * 1000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        sendLocationPing();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-
-    return () => {
-      clearTimeout(initialTimer);
-      clearInterval(periodicTimer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [data?.status, data?.log?.id, sendLocationPing]);
-
   const handlePunchIn = async (workMode = 'office') => {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
-      let loc = detectedLocation;
-      if (!loc || !loc.latitude) {
-        loc = await getLocation();
-        if (loc && loc.latitude) setDetectedLocation(loc);
-      }
+      const freshLoc = await getLocation();
+      const loc = freshLoc?.latitude ? freshLoc : (detectedLocation || {});
+      if (freshLoc?.latitude) setDetectedLocation(freshLoc);
 
       const r = await axios.post(`${API}/attendance/punch-in`, {
         work_mode: workMode,
+        device_session_id: getDeviceSessionId(),
         ...loc,
       }, { headers: { Authorization: `Bearer ${token}` } });
 
@@ -368,13 +307,14 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
-      // Always acquire fresh live GPS on punch-out (fallback to last known only if unavailable)
+      // Always acquire fresh live GPS on punch-out (never reuse stale cached GPS)
       const freshLoc = await getLocation();
-      const loc = freshLoc?.latitude ? freshLoc : (detectedLocation || {});
+      const loc = freshLoc?.latitude ? freshLoc : { device_session_id: getDeviceSessionId() };
       if (freshLoc?.latitude) setDetectedLocation(freshLoc);
 
       const r = await axios.post(`${API}/attendance/punch-out`, {
         confirm_short_hours: confirmShort,
+        device_session_id: getDeviceSessionId(),
         ...loc,
       }, { headers: { Authorization: `Bearer ${token}` } });
 
@@ -407,7 +347,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     try {
       const token = localStorage.getItem('token');
       const liveLoc = await getLocation();
-      const loc = liveLoc?.latitude ? liveLoc : (detectedLocation || {});
+      const loc = liveLoc?.latitude ? liveLoc : {};
       if (liveLoc?.latitude) setDetectedLocation(liveLoc);
       const r = await axios.post(`${API}/attendance/activity/change`, {
         activity: activityId,

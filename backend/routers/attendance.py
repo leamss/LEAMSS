@@ -69,6 +69,7 @@ class PunchInRequest(BaseModel):
     notes: Optional[str] = None
     ip_address: Optional[str] = None
     maps_url: Optional[str] = None
+    device_session_id: Optional[str] = None
 
 
 class PunchOutRequest(BaseModel):
@@ -80,6 +81,7 @@ class PunchOutRequest(BaseModel):
     location_label: Optional[str] = None
     ip_address: Optional[str] = None
     maps_url: Optional[str] = None
+    device_session_id: Optional[str] = None
 
 
 class RegularizeRequest(BaseModel):
@@ -121,8 +123,9 @@ class LocationPingRequest(BaseModel):
     maps_url: Optional[str] = None
     ip_address: Optional[str] = None
     activity: Optional[str] = None
-    source: str = Field(default="periodic")  # periodic | manual | activity_change
+    source: str = Field(default="periodic")  # periodic | manual | activity_change | watch
     notes: Optional[str] = None
+    device_session_id: Optional[str] = None
 
 
 class AIEfficiencyRequest(BaseModel):
@@ -211,6 +214,54 @@ async def _resolve_location_snapshot(
     }
 
 
+def _summarize_user_agent(ua: Optional[str]) -> Optional[str]:
+    if not ua:
+        return None
+    u = ua.lower()
+    browser = "Chrome" if "chrome" in u and "edg" not in u else ("Edge" if "edg" in u else ("Safari" if "safari" in u else ("Firefox" if "firefox" in u else "Browser")))
+    os_name = "iOS" if ("iphone" in u or "ipad" in u) else ("Android" if "android" in u else ("macOS" if "mac os" in u or "macintosh" in u else ("Windows" if "windows" in u else ("Linux" if "linux" in u else "Device"))))
+    return f"{browser} / {os_name}"
+
+
+def _enrich_ping_freshness(
+    ping: Optional[dict],
+    now_local: datetime,
+    punch_in_ip: Optional[str] = None,
+    punch_in_device_id: Optional[str] = None,
+) -> Optional[dict]:
+    if not ping or not isinstance(ping, dict):
+        return ping
+    out = dict(ping)
+    age_mins = None
+    try:
+        cap = ping.get("captured_at")
+        if cap:
+            cap_dt = datetime.fromisoformat(cap)
+            if cap_dt.tzinfo is None:
+                cap_dt = cap_dt.replace(tzinfo=IST_TIMEZONE)
+            age_mins = max(0, int((now_local - cap_dt).total_seconds() // 60))
+    except Exception:
+        age_mins = None
+    out["age_minutes"] = age_mins
+    if age_mins is None:
+        out["freshness_status"] = "unknown"
+    elif age_mins <= 5:
+        out["freshness_status"] = "live"
+    elif age_mins <= 15:
+        out["freshness_status"] = "recent"
+    else:
+        out["freshness_status"] = "stale"
+    if out.get("ip_changed") is None:
+        out["ip_changed"] = bool(
+            punch_in_ip and punch_in_ip != "—" and out.get("ip_address") and out.get("ip_address") != punch_in_ip
+        )
+    if out.get("device_changed") is None:
+        out["device_changed"] = bool(
+            punch_in_device_id and out.get("device_session_id") and out.get("device_session_id") != punch_in_device_id
+        )
+    return out
+
+
 async def _append_mid_shift_ping(
     *,
     log: dict,
@@ -220,11 +271,21 @@ async def _append_mid_shift_ping(
     source: str = "periodic",
     activity: Optional[str] = None,
     notes: Optional[str] = None,
-    min_interval_seconds: int = 300,
+    min_interval_seconds: int = 120,
+    device_session_id: Optional[str] = None,
+    device_label: Optional[str] = None,
 ) -> dict:
     """Append an in-between shift location checkpoint to today's attendance log & audit trail."""
+    punch_in_ip = log.get("punch_in_ip")
+    punch_in_dev = log.get("punch_in_device_session_id")
+    ip_changed = bool(punch_in_ip and snap.get("ip_address") and snap.get("ip_address") != punch_in_ip)
+    device_changed = bool(punch_in_dev and device_session_id and device_session_id != punch_in_dev)
+    has_fresh_coords = snap.get("latitude") is not None and snap.get("longitude") is not None
+
     existing_pings = list(log.get("mid_shift_locations") or [])
-    if existing_pings and source == "periodic":
+    if existing_pings and source in ("periodic", "watch"):
+        if not has_fresh_coords:
+            return {"recorded": False, "reason": "no_fresh_gps", "total_checkpoints": len(existing_pings)}
         last = existing_pings[-1]
         try:
             last_dt = datetime.fromisoformat(last.get("captured_at"))
@@ -235,18 +296,32 @@ async def _append_mid_shift_ping(
                 last.get("latitude"), last.get("longitude"),
                 snap.get("latitude"), snap.get("longitude"),
             )
-            if elapsed_sec < min_interval_seconds and (moved is None or moved < 50):
+            if elapsed_sec < min_interval_seconds and moved is not None and moved < 50:
                 refreshed = {
                     **last,
                     "captured_at": now_local.isoformat(),
                     "readable_time": now_local.strftime("%I:%M %p"),
+                    "latitude": snap.get("latitude"),
+                    "longitude": snap.get("longitude"),
+                    "accuracy": snap.get("accuracy") if snap.get("accuracy") is not None else last.get("accuracy"),
+                    "location_label": snap.get("location_label") or last.get("location_label"),
+                    "raw_location_label": snap.get("raw_location_label") or last.get("raw_location_label"),
+                    "maps_url": snap.get("maps_url") or last.get("maps_url"),
+                    "distance_meters": snap.get("distance_meters"),
+                    "distance_label": snap.get("distance_label"),
+                    "is_at_office": snap.get("is_at_office"),
+                    "verified_by": snap.get("verified_by"),
                     "ip_address": snap.get("ip_address") or last.get("ip_address"),
+                    "device_session_id": device_session_id or last.get("device_session_id"),
+                    "device_label": device_label or last.get("device_label"),
+                    "ip_changed": ip_changed,
+                    "device_changed": device_changed,
                 }
                 await attendance_logs_col.update_one(
                     {"id": log["id"]},
                     {"$set": {"last_location_ping": refreshed, "updated_at": datetime.now(timezone.utc)}},
                 )
-                return {"recorded": False, "skipped_recent": True, "checkpoint": refreshed, "total_checkpoints": len(existing_pings)}
+                return {"recorded": False, "refreshed": True, "skipped_recent": True, "checkpoint": refreshed, "total_checkpoints": len(existing_pings)}
         except Exception:
             pass
 
@@ -267,6 +342,10 @@ async def _append_mid_shift_ping(
         "distance_label": snap.get("distance_label"),
         "is_at_office": snap.get("is_at_office"),
         "verified_by": snap.get("verified_by"),
+        "device_session_id": device_session_id,
+        "device_label": device_label,
+        "ip_changed": ip_changed,
+        "device_changed": device_changed,
         "notes": notes,
     }
     await attendance_logs_col.update_one(
@@ -395,6 +474,7 @@ async def punch_in(
     if off_info.get("is_at_office"):
         loc_label = "Ladhani Education & Migration Services, Laxmi Chambers, Naupada, Thane (400602)"
 
+    in_ua = request.headers.get("user-agent", "")[:300]
     log_id = str(uuid.uuid4())
     log = {
         "id": log_id,
@@ -405,7 +485,9 @@ async def punch_in(
         "year_month": today_str[:7],
         "punch_in_at": now_local.isoformat(),
         "punch_in_ip": in_ip,
-        "punch_in_user_agent": request.headers.get("user-agent", "")[:300],
+        "punch_in_user_agent": in_ua,
+        "punch_in_device_session_id": payload.device_session_id,
+        "punch_in_device_label": _summarize_user_agent(in_ua),
         "punch_in_lat": payload.latitude,
         "punch_in_lng": payload.longitude,
         "punch_in_accuracy": payload.accuracy,
@@ -1309,6 +1391,10 @@ async def record_mid_shift_location_ping(
     if not log or not log.get("punch_in_at") or log.get("punch_out_at"):
         return {"recorded": False, "reason": "not_punched_in"}
 
+    source = (payload.source or "periodic").strip().lower()
+    if source in ("periodic", "watch") and (payload.latitude is None or payload.longitude is None):
+        return {"recorded": False, "reason": "no_fresh_gps"}
+
     settings = await get_settings()
     snap = await _resolve_location_snapshot(
         latitude=payload.latitude,
@@ -1320,7 +1406,7 @@ async def record_mid_shift_location_ping(
         settings=settings,
         today_str=today_str,
         request=request,
-        fallback_ip=log.get("punch_in_ip"),
+        fallback_ip=None,
     )
     if snap["latitude"] is None and not snap["location_label"] and not snap["ip_address"]:
         return {"recorded": False, "reason": "no_location_data"}
@@ -1330,10 +1416,12 @@ async def record_mid_shift_location_ping(
         current_user=current_user,
         now_local=now_local,
         snap=snap,
-        source=(payload.source or "periodic").strip().lower(),
+        source=source,
         activity=payload.activity,
         notes=payload.notes,
-        min_interval_seconds=0 if payload.source == "manual" else 300,
+        min_interval_seconds=0 if source == "manual" else 120,
+        device_session_id=payload.device_session_id,
+        device_label=_summarize_user_agent(request.headers.get("user-agent", "")[:300]),
     )
     return {
         "status": "success",
@@ -1751,7 +1839,12 @@ async def _get_month_data(user_id: str, year: int, month: int):
             day["punch_out_is_at_office"] = out_is_off
             day["mid_shift_locations"] = log.get("mid_shift_locations") or []
             day["mid_shift_locations_count"] = len(day["mid_shift_locations"])
-            day["last_location_ping"] = log.get("last_location_ping")
+            day["last_location_ping"] = _enrich_ping_freshness(
+                log.get("last_location_ping"),
+                now_ist(),
+                punch_in_ip=log.get("punch_in_ip"),
+                punch_in_device_id=log.get("punch_in_device_session_id"),
+            )
             day["total_minutes"] = log.get("total_minutes")
             day["late_by_minutes"] = log.get("late_by_minutes", 0)
             day["work_mode"] = log.get("work_mode")
@@ -2011,7 +2104,12 @@ async def today_attendance(
             "punch_out_is_at_office": log.get("punch_out_is_at_office") if log else None,
             "mid_shift_locations": (log.get("mid_shift_locations") or []) if log else [],
             "mid_shift_locations_count": len(log.get("mid_shift_locations") or []) if log else 0,
-            "last_location_ping": log.get("last_location_ping") if log else None,
+            "last_location_ping": _enrich_ping_freshness(
+                log.get("last_location_ping"),
+                now_ist(),
+                punch_in_ip=log.get("punch_in_ip"),
+                punch_in_device_id=log.get("punch_in_device_session_id"),
+            ) if log else None,
             "late_by_minutes": log.get("late_by_minutes", 0) if log else 0,
             "work_mode": log.get("work_mode") if log else None,
             "total_minutes": tot_mins,
@@ -2377,7 +2475,13 @@ async def get_team_attendance_history(
             "punch_out_is_at_office": out_is_off,
             "mid_shift_locations": log.get("mid_shift_locations") or [],
             "mid_shift_locations_count": len(log.get("mid_shift_locations") or []),
-            "last_location_ping": last_ping,
+            "last_location_ping": _enrich_ping_freshness(
+                last_ping,
+                now_local,
+                punch_in_ip=log.get("punch_in_ip"),
+                punch_in_device_id=log.get("punch_in_device_session_id"),
+            ),
+            "punch_in_device_label": log.get("punch_in_device_label"),
             "office_name": off_name,
             "office_address": off_addr,
             "notes_in": log.get("notes_in"),

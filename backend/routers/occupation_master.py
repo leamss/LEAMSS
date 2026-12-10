@@ -18,6 +18,7 @@ Endpoints:
   PATCH  /api/occupation-master/{id}/custom-sections/{sec_id}  — update custom section
   DELETE /api/occupation-master/{id}/custom-sections/{sec_id}  — remove custom section
 """
+import asyncio
 import os
 import json
 import uuid
@@ -87,6 +88,8 @@ async def _require_admin(user: dict):
 # ─────────────────────────────────────────────────────────────────────────────
 class AssessingAuthority(BaseModel):
     body_id: Optional[str] = None
+    code: Optional[str] = ""
+    short_name: Optional[str] = ""
     name: Optional[str] = ""
     full_name: Optional[str] = ""
     website: Optional[str] = ""
@@ -131,7 +134,7 @@ class SampleCase(BaseModel):
     client_age: Optional[int] = Field(None, ge=18, le=70)
     profile_summary: Optional[str] = Field("", max_length=500)
     visa_subclass: Optional[str] = Field("", max_length=40)
-    outcome: Optional[str] = Field("", max_length=40)
+    outcome: Optional[str] = Field("", max_length=120)
     timeline_months: Optional[int] = Field(None, ge=0, le=48)
     notes: Optional[str] = Field("", max_length=1000)
 
@@ -216,7 +219,7 @@ class OccupationUpdate(BaseModel):
     ila_eligibility: Optional[Any] = None
     skill_assessment_details: Optional[dict] = None
     visa_pathways: Optional[dict] = None
-    state_territory_eligibility: Optional[list] = None
+    state_territory_eligibility: Optional[Any] = None
     state_demand: Optional[dict] = None
     custom_msa_fee_aud: Optional[int] = None
     custom_processing_days_min: Optional[int] = None
@@ -230,6 +233,28 @@ class OccupationUpdate(BaseModel):
     recommended_visa_subclass: Optional[Dict[str, str]] = None  # MERGE per-country
     sample_cases: Optional[List[SampleCase]] = None
     custom_sections: Optional[List[CustomSection]] = None
+    # Public Atlas fields
+    pathway_list: Optional[str] = None
+    pathway_lists: Optional[List[str]] = None
+    anzsco_profile: Optional[dict] = None
+    abs_data: Optional[dict] = None
+    jsa_data: Optional[dict] = None
+    abs_labour_market: Optional[dict] = None
+    demand_rationale: Optional[str] = None
+    national_shortage_status: Optional[str] = None
+    state_distribution: Optional[dict] = None
+    industries_ranked: Optional[List[Any]] = None
+    faqs: Optional[List[dict]] = None
+    strong_regions: Optional[List[Any]] = None
+    state_ratings: Optional[dict] = None
+    ee_eligibility: Optional[dict] = None
+    teer_category: Optional[int] = None
+    nz_green_list_tier: Optional[int] = None
+    aewv_eligibility: Optional[dict] = None
+    smc_points_breakdown: Optional[dict] = None
+    seo_meta: Optional[dict] = None
+    invitation_rounds: Optional[List[dict]] = None
+    eoi_backlog: Optional[dict] = None
 
 
 class VerifyRequest(BaseModel):
@@ -253,17 +278,38 @@ class VerifyRequest(BaseModel):
     caveats: Optional[Any] = None
     skill_assessment_details: Optional[dict] = None
     visa_pathways: Optional[dict] = None
-    state_territory_eligibility: Optional[list] = None
+    state_territory_eligibility: Optional[Any] = None
+    state_demand: Optional[dict] = None
+    state_ratings: Optional[dict] = None
     required_documents: Optional[List[RequiredDocument]] = None
     similar_codes_override: Optional[List[str]] = None
     recommended_visa_subclass: Optional[Dict[str, str]] = None
     sample_cases: Optional[List[SampleCase]] = None
     custom_sections: Optional[List[CustomSection]] = None
-    skill_level: Optional[int] = None
     classification_type: Optional[str] = None
     classification_version: Optional[str] = None
-    specialisations: Optional[List[str]] = None
     hierarchy: Optional[HierarchyModel] = None
+    # Public Atlas fields
+    pathway_list: Optional[str] = None
+    pathway_lists: Optional[List[str]] = None
+    anzsco_profile: Optional[dict] = None
+    abs_data: Optional[dict] = None
+    jsa_data: Optional[dict] = None
+    abs_labour_market: Optional[dict] = None
+    demand_rationale: Optional[str] = None
+    national_shortage_status: Optional[str] = None
+    state_distribution: Optional[dict] = None
+    industries_ranked: Optional[List[Any]] = None
+    faqs: Optional[List[dict]] = None
+    strong_regions: Optional[List[Any]] = None
+    ee_eligibility: Optional[dict] = None
+    teer_category: Optional[int] = None
+    nz_green_list_tier: Optional[int] = None
+    aewv_eligibility: Optional[dict] = None
+    smc_points_breakdown: Optional[dict] = None
+    seo_meta: Optional[dict] = None
+    invitation_rounds: Optional[List[dict]] = None
+    eoi_backlog: Optional[dict] = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -276,6 +322,12 @@ _SNAPSHOT_FIELDS = (
     "sample_cases", "custom_sections",
     "skill_level", "classification_type", "classification_version",
     "specialisations", "hierarchy",
+    "pathway_list", "pathway_lists", "min_invitation_points", "visa_pathways",
+    "state_territory_eligibility", "state_demand", "state_ratings",
+    "anzsco_profile", "abs_data", "jsa_data",
+    "ee_eligibility", "teer_category", "nz_green_list_tier",
+    "aewv_eligibility", "smc_points_breakdown", "seo_meta",
+    "invitation_rounds", "eoi_backlog",
 )
 
 
@@ -323,9 +375,31 @@ async def stats(current_user: dict = Depends(get_current_user)):
         {"$match": {"status": {"$ne": "superseded"}}},
         {"$group": {"_id": {"country": "$country_code", "status": "$status"}, "count": {"$sum": 1}}},
     ]
-    rows = await OCCUPATION_MASTER.aggregate(pipeline).to_list(500)
-    total = await OCCUPATION_MASTER.count_documents({"status": {"$ne": "superseded"}})
-    superseded_count = await OCCUPATION_MASTER.count_documents({"status": "superseded"})
+    raw_drafts_query = {
+        "status": "draft",
+        "$or": [
+            {"description": {"$in": ["", None]}},
+            {"description": {"$exists": False}},
+        ],
+        "$and": [
+            {"$or": [{"typical_tasks": {"$size": 0}}, {"typical_tasks": {"$exists": False}}]},
+            {"$or": [{"alternative_titles": {"$size": 0}}, {"alternative_titles": {"$exists": False}}]},
+        ],
+    }
+    tasks = [
+        OCCUPATION_MASTER.aggregate(pipeline).to_list(500),
+        OCCUPATION_MASTER.count_documents({"status": {"$ne": "superseded"}}),
+        OCCUPATION_MASTER.count_documents({"status": "superseded"}),
+        OCCUPATION_MASTER.count_documents(raw_drafts_query),
+    ]
+    if AU_1236_CODES:
+        tasks.extend([
+            OCCUPATION_MASTER.count_documents({"country_code": "AU", "status": "verified", "code": {"$in": AU_1236_CODES}}),
+            OCCUPATION_MASTER.count_documents({"country_code": "AU", "status": "draft", "code": {"$in": AU_1236_CODES}}),
+            OCCUPATION_MASTER.count_documents({"country_code": "AU", "status": "outdated", "code": {"$in": AU_1236_CODES}}),
+        ])
+    results = await asyncio.gather(*tasks)
+    rows, total, superseded_count, raw_drafts_count = results[:4]
     by_status = {"verified": 0, "draft": 0, "outdated": 0}
     by_country: Dict[str, Dict[str, int]] = {}
     for r in rows:
@@ -337,39 +411,9 @@ async def stats(current_user: dict = Depends(get_current_user)):
         by_country[cc][st] = by_country[cc].get(st, 0) + r["count"]
     pending = by_status["draft"] + by_status["outdated"]
 
-    # Phase 18.1/20261126 - Keep AU stats strictly aligned with official 1,236 ANZSCO codes in admin console
     if AU_1236_CODES:
-        au_verified = await OCCUPATION_MASTER.count_documents({
-            "country_code": "AU",
-            "status": "verified",
-            "code": {"$in": AU_1236_CODES}
-        })
-        au_draft = await OCCUPATION_MASTER.count_documents({
-            "country_code": "AU",
-            "status": "draft",
-            "code": {"$in": AU_1236_CODES}
-        })
-        au_outdated = await OCCUPATION_MASTER.count_documents({
-            "country_code": "AU",
-            "status": "outdated",
-            "code": {"$in": AU_1236_CODES}
-        })
-        by_country["AU"] = {"verified": au_verified, "draft": au_draft, "outdated": au_outdated}
+        by_country["AU"] = {"verified": results[4], "draft": results[5], "outdated": results[6]}
 
-    # Phase 19.6 — split drafts into "raw" (empty body) vs "pending enrichment"
-    # (has description OR tasks OR alt titles — admin needs to verify, not enrich).
-    # A "raw draft" is the danger-zone bucket from the Phase 19.6 bulk-import bug.
-    raw_drafts_count = await OCCUPATION_MASTER.count_documents({
-        "status": "draft",
-        "$or": [
-            {"description": {"$in": ["", None]}},
-            {"description": {"$exists": False}},
-        ],
-        "$and": [
-            {"$or": [{"typical_tasks": {"$size": 0}}, {"typical_tasks": {"$exists": False}}]},
-            {"$or": [{"alternative_titles": {"$size": 0}}, {"alternative_titles": {"$exists": False}}]},
-        ],
-    })
     pending_enrichment_count = max(by_status["draft"] - raw_drafts_count, 0)
 
     return {
@@ -389,23 +433,46 @@ async def stats(current_user: dict = Depends(get_current_user)):
     }
 
 
+_LIST_PROJECTION = {
+    "_id": 0,
+    "occupation_id": 1,
+    "country_code": 1,
+    "code": 1,
+    "title": 1,
+    "status": 1,
+    "assessing_authority.body_id": 1,
+    "assessing_authority.name": 1,
+    "skill_level": 1,
+    "classification_type": 1,
+    "ai_draft.generated_at": 1,
+    "teer_category": 1,
+    "anzsco_major_group_code": 1,
+    "verification": 1,
+    "last_scraped_by": 1,
+    "updated_at": 1,
+}
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # GET /api/occupation-master — list with filters
 # ─────────────────────────────────────────────────────────────────────────────
 @router.get("")
 async def list_occupations(
     country: Optional[str] = Query(None),
+    country_code: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     body_id: Optional[str] = Query(None),
-    limit: int = Query(2000, ge=1, le=5000),
+    limit: int = Query(100, ge=1, le=5000),
     skip: int = Query(0, ge=0),
+    full: bool = Query(False),
     current_user: dict = Depends(get_current_user),
 ):
     q: dict = {}
-    if country:
-        q["country_code"] = country.upper()
-        if country.upper() == "AU" and AU_1236_CODES:
+    eff_country = country or country_code
+    if eff_country:
+        q["country_code"] = eff_country.upper()
+        if eff_country.upper() == "AU" and AU_1236_CODES:
             q["code"] = {"$in": AU_1236_CODES}
 
     _STATUS_WILDCARDS = {"all", "any", "*"}
@@ -436,10 +503,20 @@ async def list_occupations(
         else:
             q["$or"] = search_cond["$or"]
 
-    cursor = OCCUPATION_MASTER.find(q, {"_id": 0}).sort([("country_code", 1), ("code", 1)]).skip(skip).limit(limit)
-    items = [_strip(d) async for d in cursor]
-    total = await OCCUPATION_MASTER.count_documents(q)
-    return {"items": items, "total": total, "limit": limit, "skip": skip}
+    effective_limit = min(limit, 500) if full else limit
+    projection = {"_id": 0} if full else _LIST_PROJECTION
+    cursor = (
+        OCCUPATION_MASTER.find(q, projection)
+        .sort([("country_code", 1), ("code", 1)])
+        .skip(skip)
+        .limit(effective_limit)
+    )
+    docs, total = await asyncio.gather(
+        cursor.to_list(effective_limit),
+        OCCUPATION_MASTER.count_documents(q),
+    )
+    items = [_strip(d) for d in docs]
+    return {"items": items, "total": total, "limit": effective_limit, "skip": skip}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -574,6 +651,17 @@ async def update_occupation(occupation_id: str, req: OccupationUpdate, current_u
     update_set["updated_at"] = datetime.now(timezone.utc)
     await OCCUPATION_MASTER.update_one({"occupation_id": real_id}, {"$set": update_set})
     refreshed = await OCCUPATION_MASTER.find_one({"occupation_id": real_id}, {"_id": 0})
+
+    # Trigger SSG regeneration so changes appear immediately on public atlas
+    try:
+        from routers.seo_ssg import on_verified_hook
+        cc = refreshed.get("country_code") if refreshed else None
+        code = refreshed.get("code") if refreshed else None
+        if cc and code:
+            await on_verified_hook(cc, str(code))
+    except Exception:
+        pass
+
     return _strip(refreshed)
 
 

@@ -264,6 +264,13 @@ async def init_db():
         await flexi_time_requests_col.create_index([("status", 1), ("created_at", -1)])
         await unauthorised_absence_alerts_col.create_index([("user_id", 1), ("streak_start_date", 1)], unique=True)
         await unauthorised_absence_alerts_col.create_index([("status", 1), ("created_at", -1)])
+        # Occupation Master indexes (eliminates full-collection sorts on /api/occupation-master)
+        occ_master_col = db["occupation_master"]
+        await occ_master_col.create_index([("country_code", 1), ("code", 1)])
+        await occ_master_col.create_index([("country_code", 1), ("status", 1), ("code", 1)])
+        await occ_master_col.create_index([("status", 1), ("country_code", 1), ("code", 1)])
+        await occ_master_col.create_index("occupation_id")
+        await occ_master_col.create_index("assessing_authority.body_id")
     except Exception as e:
         print(f"[HR/Payroll Index creation WARN] {e}")
     print("Database indexes created")

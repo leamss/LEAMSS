@@ -56,6 +56,45 @@ const fmtTimeDisplay = (isoOrTime) => {
   }
 };
 
+const fmtAgeMinutes = (mins) => {
+  if (mins == null || isNaN(mins) || mins < 0) return '';
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m ago` : `${h}h ago`;
+};
+
+const getLivePingMeta = (lp, rec, nowMs) => {
+  if (!lp) return null;
+  let ageMinutes = lp.age_minutes ?? null;
+  if (lp.captured_at) {
+    try {
+      let s = String(lp.captured_at);
+      if (s.includes('+00:00')) s = s.replace('+00:00', '+05:30');
+      else if (s.endsWith('Z')) s = s.replace(/Z$/, '+05:30');
+      const d = new Date(s);
+      if (!isNaN(d.getTime())) {
+        ageMinutes = Math.max(0, Math.floor((nowMs - d.getTime()) / 60000));
+      }
+    } catch (_) {}
+  }
+  const freshness =
+    ageMinutes == null ? 'unknown' : ageMinutes <= 5 ? 'live' : ageMinutes <= 15 ? 'recent' : 'stale';
+  const ipChanged = Boolean(
+    lp.ip_changed ||
+      (lp.ip_address && rec?.punch_in_ip && rec.punch_in_ip !== '—' && lp.ip_address !== rec.punch_in_ip)
+  );
+  const deviceChanged = Boolean(lp.device_changed);
+  return {
+    ageMinutes,
+    ageLabel: fmtAgeMinutes(ageMinutes),
+    freshness,
+    ipChanged,
+    deviceChanged,
+  };
+};
+
 export default function TeamAttendanceHistory() {
   const [targetDate, setTargetDate] = useState(getTodayStr());
   const [department, setDepartment] = useState('all');
@@ -68,6 +107,8 @@ export default function TeamAttendanceHistory() {
   const [regBusyId, setRegBusyId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [autoLive, setAutoLive] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [selectedAuditLog, setSelectedAuditLog] = useState(null);
   const [selectedEmployeeForActivityAudit, setSelectedEmployeeForActivityAudit] = useState(null);
   const [accessError, setAccessError] = useState(null);
@@ -128,6 +169,36 @@ export default function TeamAttendanceHistory() {
   useEffect(() => {
     fetchHistory();
   }, [fetchHistory]);
+
+  // Keep live age labels ticking every 15s
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Auto-refresh today's live attendance every 30s + when tab regains focus
+  useEffect(() => {
+    const viewingToday = targetDate === getTodayStr();
+    if (!viewingToday || !autoLive) return undefined;
+
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchHistory(true);
+      }
+    }, 30000);
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchHistory(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [targetDate, autoLive, fetchHistory]);
 
   const records = (data?.records || []).filter((r) => {
     if (!searchQuery.trim()) return true;
@@ -209,6 +280,23 @@ export default function TeamAttendanceHistory() {
         </div>
 
         <div className="flex items-center gap-2">
+          {isToday && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAutoLive((v) => !v)}
+              className={`text-xs h-9 flex items-center gap-1.5 ${
+                autoLive
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                  : 'bg-white border-slate-300 text-slate-600'
+              }`}
+              title="Automatically poll live employee GPS every 30 seconds"
+              data-testid="toggle-auto-live-btn"
+            >
+              <span className={`w-2 h-2 rounded-full ${autoLive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+              {autoLive ? 'Auto-Live (30s)' : 'Auto-Live Paused'}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -836,6 +924,7 @@ export default function TeamAttendanceHistory() {
 
                               {isInProgress && rec.last_location_ping && (() => {
                                 const lp = rec.last_location_ping;
+                                const meta = getLivePingMeta(lp, rec, nowMs);
                                 const distMeters = lp.distance_meters !== null && lp.distance_meters !== undefined ? Number(lp.distance_meters) : null;
                                 const liveAtOffice = Boolean(lp.is_at_office) && (distMeters === null || distMeters <= 3000);
                                 const rawLivePlace = lp.raw_location_label || (
@@ -847,12 +936,38 @@ export default function TeamAttendanceHistory() {
                                   ? (distMeters !== null && distMeters > 350 && rawLivePlace ? rawLivePlace : 'Thane HQ')
                                   : (rawLivePlace || lp.location_label || (lp.latitude && lp.longitude ? `${Number(lp.latitude).toFixed(4)}, ${Number(lp.longitude).toFixed(4)}` : 'Tracked'));
                                 const liveMap = lp.maps_url || (lp.latitude && lp.longitude ? `https://www.google.com/maps?q=${lp.latitude},${lp.longitude}` : null);
+                                const badgeTone =
+                                  meta?.freshness === 'live'
+                                    ? 'text-sky-800 bg-sky-50 border-sky-200'
+                                    : meta?.freshness === 'recent'
+                                    ? 'text-amber-800 bg-amber-50 border-amber-200'
+                                    : 'text-rose-800 bg-rose-50 border-rose-200';
+                                const dotTone =
+                                  meta?.freshness === 'live'
+                                    ? 'bg-emerald-500 animate-pulse'
+                                    : meta?.freshness === 'recent'
+                                    ? 'bg-amber-500'
+                                    : 'bg-rose-500';
+                                const statusTitle =
+                                  meta?.freshness === 'live'
+                                    ? 'Live'
+                                    : meta?.freshness === 'recent'
+                                    ? 'Last Ping'
+                                    : 'Stale';
                                 return (
                                   <div className="mt-1.5 pt-1.5 border-t border-slate-100 space-y-0.5" data-testid={`live-location-${rec.id}`}>
                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-1.5 py-0.2 rounded">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                        Live{lp.readable_time ? ` · ${lp.readable_time}` : ''}
+                                      <span
+                                        className={`inline-flex items-center gap-1 text-[10px] font-semibold border px-1.5 py-0.2 rounded ${badgeTone}`}
+                                        title={
+                                          meta?.freshness === 'stale'
+                                            ? `No live ping received in ${meta?.ageLabel || '15+ min'} (portal tab closed or GPS off)`
+                                            : `Last GPS ping: ${lp.readable_time || ''} (${meta?.ageLabel || ''})`
+                                        }
+                                      >
+                                        <span className={`w-1.5 h-1.5 rounded-full ${dotTone}`} />
+                                        {statusTitle}{lp.readable_time ? ` · ${lp.readable_time}` : ''}
+                                        {meta?.ageLabel ? ` (${meta.ageLabel})` : ''}
                                       </span>
                                       <span className="text-[11px] font-medium text-slate-700 truncate max-w-[155px]" title={rawLivePlace || lp.location_label || livePlace}>
                                         {livePlace}
@@ -862,6 +977,19 @@ export default function TeamAttendanceHistory() {
                                       {lp.distance_label && (
                                         <span className={`px-1 rounded font-semibold ${liveAtOffice ? 'text-emerald-700 bg-emerald-50' : 'text-amber-700 bg-amber-50'}`}>
                                           {liveAtOffice ? '🟢 At Office' : lp.distance_label}
+                                        </span>
+                                      )}
+                                      {lp.accuracy ? (
+                                        <span className="text-slate-600 bg-slate-100 px-1 rounded font-mono">
+                                          ±{lp.accuracy}m
+                                        </span>
+                                      ) : null}
+                                      {(meta?.ipChanged || meta?.deviceChanged) && (
+                                        <span
+                                          className="px-1 rounded font-semibold text-rose-700 bg-rose-50 border border-rose-200"
+                                          title={`Ping IP: ${lp.ip_address || '—'} (Punch-In IP: ${rec.punch_in_ip || '—'})${lp.device_label ? ` · ${lp.device_label}` : ''}`}
+                                        >
+                                          ⚠ {meta.deviceChanged ? 'Different Device' : 'Different IP'}
                                         </span>
                                       )}
                                       {liveMap && (
@@ -918,6 +1046,12 @@ export default function TeamAttendanceHistory() {
                             <Globe className="h-3 w-3 text-slate-400" />
                             <span>{rec.punch_in_ip || '—'}</span>
                           </div>
+                          {rec.last_location_ping?.ip_address &&
+                            rec.last_location_ping.ip_address !== rec.punch_in_ip && (
+                              <p className="text-[10px] font-mono text-rose-600 font-semibold">
+                                Live: {rec.last_location_ping.ip_address}
+                              </p>
+                            )}
                           {rec.punch_out_ip && rec.punch_out_ip !== rec.punch_in_ip && (
                             <p className="text-[10px] font-mono text-slate-400">
                               Out: {rec.punch_out_ip}
@@ -1214,8 +1348,21 @@ export default function TeamAttendanceHistory() {
                                 {cp.is_at_office ? '🟢 At Office' : cp.distance_label}
                               </span>
                             )}
+                            {cp.accuracy ? (
+                              <span className="text-[10px] font-mono text-slate-500">±{cp.accuracy}m</span>
+                            ) : null}
+                            {(cp.ip_changed || cp.device_changed) && (
+                              <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 px-1 rounded">
+                                ⚠ {cp.device_changed ? 'Different Device' : 'Different IP'}
+                              </span>
+                            )}
                           </div>
                           <p className="text-slate-600 truncate mt-0.5">{cp.location_label || (cp.latitude ? `${Number(cp.latitude).toFixed(5)}, ${Number(cp.longitude).toFixed(5)}` : '—')}</p>
+                          {(cp.ip_address || cp.device_label) && (
+                            <p className="text-[10px] font-mono text-slate-400 mt-0.5">
+                              {cp.ip_address ? `IP: ${cp.ip_address}` : ''}{cp.ip_address && cp.device_label ? ' · ' : ''}{cp.device_label || ''}
+                            </p>
+                          )}
                         </div>
                         {cp.maps_url && (
                           <a href={cp.maps_url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline text-[11px] flex-shrink-0 flex items-center gap-0.5">
