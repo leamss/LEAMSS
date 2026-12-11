@@ -12,7 +12,7 @@ import {
   ChevronDown, ChevronUp, Plus, FileText
 } from 'lucide-react';
 import { getOfficeDistanceStatus, LEAMSS_OFFICE } from '../../utils/officeLocation';
-import { acquireFreshLocation, getDeviceSessionId } from '../../utils/liveLocationTracker';
+import { acquireFreshLocation, acquireQuickLocation, getCachedLocation, getDeviceSessionId, sendLiveLocationPing } from '../../utils/liveLocationTracker';
 import ActivityAuditModal from './ActivityAuditModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -205,7 +205,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     }
   }, [onOpenShiftSchedule]);
 
-  const getLocation = useCallback(() => acquireFreshLocation({ forceIpRefresh: true }), []);
+  const getLocation = useCallback(() => acquireFreshLocation({ forceIpRefresh: false }), []);
 
   useEffect(() => {
     fetchStatus();
@@ -225,7 +225,9 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     const onLivePing = (ev) => {
       const loc = ev?.detail?.loc;
       if (loc?.latitude) setDetectedLocation(loc);
-      fetchStatus();
+      if (Date.now() - lastFetchRef.current > 20000) {
+        fetchStatus();
+      }
     };
     const onResumeRefresh = () => {
       if (document.visibilityState === 'hidden') return;
@@ -264,7 +266,8 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
-      const freshLoc = await getLocation();
+      const warmLoc = getCachedLocation(60000) || (detectedLocation?.latitude ? detectedLocation : null);
+      const freshLoc = warmLoc || await acquireQuickLocation({ gpsTimeout: 2500, maximumAge: 30000, reverseGeocodeTimeout: 1000, ipTimeout: 900 });
       const loc = freshLoc?.latitude ? freshLoc : (detectedLocation || {});
       if (freshLoc?.latitude) setDetectedLocation(freshLoc);
 
@@ -307,10 +310,12 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
-      // Always acquire fresh live GPS on punch-out (never reuse stale cached GPS)
-      const freshLoc = await getLocation();
-      const loc = freshLoc?.latitude ? freshLoc : { device_session_id: getDeviceSessionId() };
-      if (freshLoc?.latitude) setDetectedLocation(freshLoc);
+      // Fast live GPS acquisition (bounded timeout) with recent cache fallback so punch-out never freezes 15-20s
+      const freshLoc = await acquireQuickLocation({ gpsTimeout: 2500, maximumAge: 15000, reverseGeocodeTimeout: 1000, ipTimeout: 900 });
+      const fallbackLoc = getCachedLocation(120000) || (detectedLocation?.latitude ? detectedLocation : null);
+      const bestLoc = freshLoc?.latitude ? freshLoc : fallbackLoc;
+      const loc = bestLoc?.latitude ? bestLoc : { device_session_id: getDeviceSessionId() };
+      if (bestLoc?.latitude) setDetectedLocation(bestLoc);
 
       const r = await axios.post(`${API}/attendance/punch-out`, {
         confirm_short_hours: confirmShort,
@@ -346,9 +351,8 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     setChangingActivity(true);
     try {
       const token = localStorage.getItem('token');
-      const liveLoc = await getLocation();
-      const loc = liveLoc?.latitude ? liveLoc : {};
-      if (liveLoc?.latitude) setDetectedLocation(liveLoc);
+      // Never block activity switch waiting for slow hardware GPS / Nominatim / ipify calls
+      const loc = getCachedLocation(300000) || (detectedLocation?.latitude ? detectedLocation : {}) || {};
       const r = await axios.post(`${API}/attendance/activity/change`, {
         activity: activityId,
         notes: note,
@@ -361,10 +365,28 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       }, { headers: { Authorization: `Bearer ${token}` } });
 
       const meta = r.data.current_activity_meta || {};
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          current_activity: r.data.current_activity,
+          current_activity_meta: meta,
+          current_activity_started_at: r.data.current_activity_started_at,
+          current_activity_notes: note ?? null,
+          activity_summary: r.data.activity_summary || prev.activity_summary,
+          activity_timeline: r.data.activity_timeline || prev.activity_timeline,
+          excess_break_minutes: r.data.excess_break_minutes ?? prev.excess_break_minutes,
+          personal_work_minutes: r.data.personal_work_minutes ?? prev.personal_work_minutes,
+          extra_required_minutes: r.data.extra_required_minutes ?? prev.extra_required_minutes,
+          expected_clock_out_at: r.data.expected_clock_out_at ?? prev.expected_clock_out_at,
+        };
+      });
       toast.success(`Switched to: ${meta.label || activityId}!`, {
         description: r.data.previous_activity ? `Previous: ${r.data.previous_activity} (${r.data.previous_duration_str})` : 'Time is being calculated & audit logged.',
       });
-      await fetchStatus();
+      if (!loc?.latitude) {
+        sendLiveLocationPing({ source: 'activity_change', force: false }).catch(() => {});
+      }
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to switch activity');
     } finally {

@@ -15,6 +15,8 @@ const PING_COOLDOWN_MS = 45 * 1000;
 let cachedIp = null;
 let cachedIpAt = 0;
 let lastGeocode = null; // { lat, lng, label }
+let lastLocationPayload = null;
+let lastLocationAt = 0;
 let inFlightPing = null;
 let lastPingAttemptAt = 0;
 
@@ -35,11 +37,17 @@ export function getDeviceSessionId() {
   }
 }
 
+export function getCachedLocation(maxAgeMs = 120000) {
+  if (!lastLocationPayload || lastLocationPayload.latitude == null) return null;
+  if (Date.now() - lastLocationAt > maxAgeMs) return null;
+  return { ...lastLocationPayload };
+}
+
 /**
  * High-precision street/building reverse geocoding via OpenStreetMap Nominatim zoom=18,
  * with a 30m movement cache to avoid redundant lookups when stationary.
  */
-export async function reverseGeocode(lat, lng) {
+export async function reverseGeocode(lat, lng, timeoutMs = 2500) {
   if (
     lastGeocode &&
     calculateDistanceMeters(lastGeocode.lat, lastGeocode.lng, lat, lng) < 30
@@ -51,7 +59,7 @@ export async function reverseGeocode(lat, lng) {
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
       {
         headers: { 'Accept-Language': 'en' },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(timeoutMs),
       }
     );
     if (res.ok) {
@@ -83,14 +91,14 @@ export async function reverseGeocode(lat, lng) {
 /**
  * Fetches client public IP (cached briefly so network switches are caught promptly).
  */
-export async function getPublicIp(force = false) {
+export async function getPublicIp(force = false, timeoutMs = 1200) {
   const now = Date.now();
   if (!force && cachedIp && now - cachedIpAt < IP_CACHE_TTL_MS) {
     return cachedIp;
   }
   try {
     const res = await fetch('https://api.ipify.org?format=json', {
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.ok) {
       const d = await res.json();
@@ -107,15 +115,18 @@ export async function getPublicIp(force = false) {
 /**
  * Formats a GeolocationPosition into the attendance payload structure.
  */
-export async function buildLocationPayloadFromCoords(coords, { forceIpRefresh = false } = {}) {
+export async function buildLocationPayloadFromCoords(
+  coords,
+  { forceIpRefresh = false, reverseGeocodeTimeout = 2500, ipTimeout = 1200 } = {}
+) {
   const lat = coords.latitude;
   const lng = coords.longitude;
   const accuracy = Math.round(coords.accuracy || 0);
   const [label, ip] = await Promise.all([
-    reverseGeocode(lat, lng),
-    getPublicIp(forceIpRefresh),
+    reverseGeocode(lat, lng, reverseGeocodeTimeout),
+    getPublicIp(forceIpRefresh, ipTimeout),
   ]);
-  return {
+  const payload = {
     latitude: lat,
     longitude: lng,
     accuracy,
@@ -124,13 +135,61 @@ export async function buildLocationPayloadFromCoords(coords, { forceIpRefresh = 
     maps_url: `https://www.google.com/maps?q=${lat},${lng}`,
     device_session_id: getDeviceSessionId(),
   };
+  lastLocationPayload = payload;
+  lastLocationAt = Date.now();
+  return payload;
+}
+
+/**
+ * Fast location acquisition for interactive actions (punch-in, punch-out).
+ * Uses bounded GPS/geocode/IP timeouts so clicks never freeze for 15-20s.
+ */
+export function acquireQuickLocation({
+  gpsTimeout = 3000,
+  maximumAge = 20000,
+  reverseGeocodeTimeout = 1200,
+  ipTimeout = 900,
+  forceIpRefresh = false,
+} = {}) {
+  return new Promise((resolve) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      return resolve({});
+    }
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const guard = setTimeout(() => finish({}), gpsTimeout + 250);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        clearTimeout(guard);
+        try {
+          const payload = await buildLocationPayloadFromCoords(pos.coords, {
+            forceIpRefresh,
+            reverseGeocodeTimeout,
+            ipTimeout,
+          });
+          finish(payload);
+        } catch (_) {
+          finish({});
+        }
+      },
+      () => {
+        clearTimeout(guard);
+        finish({});
+      },
+      { enableHighAccuracy: true, timeout: gpsTimeout, maximumAge }
+    );
+  });
 }
 
 /**
  * Acquires fresh GPS coordinates (maximumAge: 0). Returns {} if GPS is unavailable or denied.
  * Never returns stale cached coordinates.
  */
-export function acquireFreshLocation({ timeout = 15000, forceIpRefresh = false } = {}) {
+export function acquireFreshLocation({ timeout = 10000, forceIpRefresh = false } = {}) {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       return resolve({});
@@ -175,8 +234,8 @@ export async function sendLiveLocationPing({
   inFlightPing = (async () => {
     try {
       const loc = coords
-        ? await buildLocationPayloadFromCoords(coords, { forceIpRefresh: source !== 'watch' })
-        : await acquireFreshLocation({ forceIpRefresh: true });
+        ? await buildLocationPayloadFromCoords(coords, { forceIpRefresh: false })
+        : await acquireFreshLocation({ forceIpRefresh: false });
 
       if (loc?.latitude == null || loc?.longitude == null) {
         return { recorded: false, reason: 'no_fresh_gps' };

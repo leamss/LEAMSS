@@ -12,6 +12,8 @@ Endpoints:
 - POST /attendance/regularizations/{id}/decide
 - GET  /attendance/dashboard (HR — dept stats)
 """
+import asyncio
+import time
 import uuid
 from datetime import datetime, timezone, timedelta, date
 from io import BytesIO
@@ -58,6 +60,28 @@ from core.attendance_logic import (
 )
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
+
+_catchup_checked_at: dict = {}
+_CATCHUP_TTL_SECONDS = 120.0
+
+
+async def _maybe_run_user_catchup(user_id: str, today_str: str, settings: dict, now_local: datetime) -> None:
+    """Run missed-checkout & past-cutoff catch-up once per user every 120s unless past daily cutoff."""
+    cutoff_raw = str(settings.get("auto_punch_out_time") or "23:00")
+    try:
+        ch, cm = [int(p) for p in cutoff_raw.split(":", 1)]
+        past_cutoff = (now_local.hour, now_local.minute) >= (ch, cm)
+    except Exception:
+        past_cutoff = now_local.hour >= 23
+    now_mono = time.monotonic()
+    key = (user_id, today_str)
+    if not past_cutoff and (now_mono - _catchup_checked_at.get(key, 0.0) < _CATCHUP_TTL_SECONDS):
+        return
+    await asyncio.gather(
+        auto_punch_out_unclosed_shifts(user_id=user_id),
+        flag_missed_checkouts(user_id=user_id),
+    )
+    _catchup_checked_at[key] = now_mono
 
 
 class PunchInRequest(BaseModel):
@@ -415,10 +439,28 @@ async def punch_in(
             }
         raise HTTPException(status_code=400, detail="You've already completed today's attendance")
 
-    await auto_punch_out_unclosed_shifts(user_id=user_id)
-    await flag_missed_checkouts(user_id=user_id)
-    active_shift = await get_employee_active_shift(user_id, now_local.date())
-    late_state = await get_late_marks_count(user_id, today_str[:7])
+    _catchup_checked_at.pop((user_id, today_str), None)
+    _, _, active_shift, late_state, effective_office_ips, is_wday, wfh_req = await asyncio.gather(
+        auto_punch_out_unclosed_shifts(user_id=user_id),
+        flag_missed_checkouts(user_id=user_id),
+        get_employee_active_shift(user_id, now_local.date()),
+        get_late_marks_count(user_id, today_str[:7]),
+        get_effective_office_ips(settings, today_str),
+        is_working_day(parse_date(today_str), settings, current_user.get("department")),
+        (
+            wfh_requests_col.find_one(
+                {
+                    "user_id": user_id,
+                    "status": "approved",
+                    "from_date": {"$lte": today_str},
+                    "to_date": {"$gte": today_str},
+                },
+                {"_id": 0},
+            )
+            if payload.work_mode == "wfh"
+            else asyncio.sleep(0, result=None)
+        ),
+    )
     punc = evaluate_punctuality(
         now_local,
         settings,
@@ -432,18 +474,6 @@ async def punch_in(
     meal_mins = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
     daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
     expected_out = now_local + timedelta(minutes=int(round(daily_hrs * 60)) + meal_mins)
-
-    wfh_req = None
-    if payload.work_mode == "wfh":
-        wfh_req = await wfh_requests_col.find_one(
-            {
-                "user_id": user_id,
-                "status": "approved",
-                "from_date": {"$lte": today_str},
-                "to_date": {"$gte": today_str},
-            },
-            {"_id": 0},
-        )
 
     loc_label = payload.location_label
     if not loc_label and payload.latitude is not None and payload.longitude is not None:
@@ -465,7 +495,6 @@ async def punch_in(
     off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
     off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
     off_addr = str(settings.get("office_address", DEFAULT_OFFICE_SETTINGS["office_address"]))
-    effective_office_ips = await get_effective_office_ips(settings, today_str)
     off_info = compute_office_distance_info(
         payload.latitude, payload.longitude, off_lat, off_lng, off_radius, off_name,
         ip_address=in_ip, accuracy=payload.accuracy, office_allowed_ips=effective_office_ips,
@@ -530,7 +559,7 @@ async def punch_in(
         "mid_shift_locations": [],
         "last_location_ping": None,
         "ai_efficiency": None,
-        "is_holiday": not (await is_working_day(parse_date(today_str), settings, current_user.get("department"))),
+        "is_holiday": not is_wday,
         "created_at": datetime.now(timezone.utc),
     }
     await attendance_logs_col.insert_one(log)
@@ -779,13 +808,16 @@ async def punch_out(
     except Exception as e:
         logger.warning(f"Error computing final AI efficiency at punch out: {e}")
 
-    await attendance_logs_col.update_one(
-        {"id": log["id"]},
-        {"$set": update_fields}
-    )
-    await users_col.update_one(
-        {"id": user_id},
-        {"$set": {"totp_verified_session": False}},
+    _catchup_checked_at.pop((user_id, today_str), None)
+    await asyncio.gather(
+        attendance_logs_col.update_one(
+            {"id": log["id"]},
+            {"$set": update_fields},
+        ),
+        users_col.update_one(
+            {"id": user_id},
+            {"$set": {"totp_verified_session": False}},
+        ),
     )
 
     # Record punch-out activity audit log
@@ -957,16 +989,50 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     now_local = now_ist()
     today_str = now_local.strftime("%Y-%m-%d")
     settings = await get_settings()
-    await auto_punch_out_unclosed_shifts(user_id=user_id)
-    await flag_missed_checkouts(user_id=user_id)
+    await _maybe_run_user_catchup(user_id, today_str, settings, now_local)
 
-    active_shift = await get_employee_active_shift(user_id, now_local.date())
     cur_mon, cur_sat = get_week_range(now_local.date())
     next_mon, next_sat = get_next_week_range(now_local.date())
+    dept = current_user.get("department")
 
-    next_pref = await employee_shift_preferences_col.find_one(
-        {"user_id": user_id, "week_start_date": next_mon}, {"_id": 0}
+    (
+        active_shift,
+        next_pref,
+        default_shift_doc,
+        log,
+        late_marks,
+        wfh_usage,
+        wfh_ack,
+        missed_checkout_doc,
+        auto_punch_out_doc,
+        effective_office_ips,
+        available_shifts,
+    ) = await asyncio.gather(
+        get_employee_active_shift(user_id, now_local.date()),
+        employee_shift_preferences_col.find_one(
+            {"user_id": user_id, "week_start_date": next_mon}, {"_id": 0}
+        ),
+        get_shift_by_id("shift_standard"),
+        attendance_logs_col.find_one(
+            {"user_id": user_id, "date": today_str}, {"_id": 0}
+        ),
+        get_late_marks_count(user_id),
+        get_wfh_monthly_usage(user_id, today_str[:7], settings),
+        wfh_acknowledgements_col.find_one({"user_id": user_id}, {"_id": 0, "acknowledged_at": 1}),
+        attendance_logs_col.find_one(
+            {"user_id": user_id, "missed_punch_out": True},
+            {"_id": 0, "date": 1},
+            sort=[("date", -1)],
+        ),
+        attendance_logs_col.find_one(
+            {"user_id": user_id, "auto_punched_out": True, "punch_out_regularized": {"$ne": True}},
+            {"_id": 0, "date": 1, "punch_out_at": 1, "calculated_until_at": 1, "calculated_time_rule": 1},
+            sort=[("date", -1)],
+        ),
+        get_effective_office_ips(settings, today_str),
+        get_shifts_for_department(dept),
     )
+
     if next_pref and next_pref.get("shift_id"):
         matched_shift = await get_shift_by_id(next_pref["shift_id"])
         next_shift = {
@@ -975,31 +1041,13 @@ async def current_status(current_user: dict = Depends(get_current_user)):
             "is_custom_selected": True,
         }
     else:
-        default_shift_doc = (await get_shift_by_id("shift_standard")) or DEFAULT_SHIFT
-        next_shift = {**default_shift_doc, "is_default": True, "is_custom_selected": False}
+        next_shift = {**(default_shift_doc or DEFAULT_SHIFT), "is_default": True, "is_custom_selected": False}
 
-    dept = current_user.get("department")
     dept_policies = settings.get("department_saturday_policies", {})
     saturday_policy = dept_policies.get(str(dept or "").lower(), "alternate_saturdays_off")
     is_sat_off_this_week = is_department_saturday_off(dept, parse_date(cur_sat), dept_policies)
 
-    log = await attendance_logs_col.find_one(
-        {"user_id": user_id, "date": today_str}, {"_id": 0}
-    )
-    late_marks = await get_late_marks_count(user_id)
-    wfh_usage = await get_wfh_monthly_usage(user_id, today_str[:7], settings)
-    wfh_ack = await wfh_acknowledgements_col.find_one({"user_id": user_id}, {"_id": 0, "acknowledged_at": 1})
     wfh_elig = is_user_eligible_for_regular_wfh(current_user, settings)
-    missed_checkout_doc = await attendance_logs_col.find_one(
-        {"user_id": user_id, "missed_punch_out": True},
-        {"_id": 0, "date": 1},
-        sort=[("date", -1)],
-    )
-    auto_punch_out_doc = await attendance_logs_col.find_one(
-        {"user_id": user_id, "auto_punched_out": True, "punch_out_regularized": {"$ne": True}},
-        {"_id": 0, "date": 1, "punch_out_at": 1, "calculated_until_at": 1, "calculated_time_rule": 1},
-        sort=[("date", -1)],
-    )
     auto_out_pending = False
     if auto_punch_out_doc and auto_punch_out_doc.get("date"):
         pending_reg = await attendance_regularizations_col.find_one(
@@ -1017,8 +1065,6 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     is_monday_today = now_local.weekday() == 0
     has_selected_next = bool(next_pref and next_pref.get("shift_id"))
 
-    effective_office_ips = await get_effective_office_ips(settings, today_str)
-
     base_context = {
         "today": today_str,
         "now_ist": now_local.isoformat(),
@@ -1026,7 +1072,7 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         "should_prompt_next_week_shift": is_monday_today and not has_selected_next,
         "active_shift": active_shift,
         "next_week_shift": next_shift,
-        "available_shifts": await get_shifts_for_department(dept),
+        "available_shifts": available_shifts,
         "has_selected_next_week": has_selected_next,
         "saturday_policy": saturday_policy,
         "is_sat_off_this_week": is_sat_off_this_week,
@@ -1249,17 +1295,20 @@ async def change_activity(
     prev_duration_mins = 0
 
     settings = await get_settings()
-    act_loc = await _resolve_location_snapshot(
-        latitude=payload.latitude,
-        longitude=payload.longitude,
-        accuracy=payload.accuracy,
-        location_label=payload.location_label,
-        maps_url=payload.maps_url,
-        ip_address=payload.ip_address,
-        settings=settings,
-        today_str=today_str,
-        request=request,
-        fallback_ip=log.get("punch_in_ip"),
+    act_loc, active_shift = await asyncio.gather(
+        _resolve_location_snapshot(
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            accuracy=payload.accuracy,
+            location_label=payload.location_label,
+            maps_url=payload.maps_url,
+            ip_address=payload.ip_address,
+            settings=settings,
+            today_str=today_str,
+            request=request,
+            fallback_ip=log.get("punch_in_ip"),
+        ),
+        get_employee_active_shift(user_id, now_local.date()),
     )
     in_ip = act_loc["ip_address"]
 
@@ -1296,10 +1345,8 @@ async def change_activity(
         "updated_at": datetime.now(timezone.utc),
     }
     try:
-        settings = await get_settings()
         exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
         configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
-        active_shift = await get_employee_active_shift(user_id, now_local.date())
         daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
         p_in = datetime.fromisoformat(log["punch_in_at"])
         if p_in.tzinfo is None:
@@ -1310,11 +1357,6 @@ async def change_activity(
         ).isoformat()
     except Exception:
         pass
-
-    await attendance_logs_col.update_one(
-        {"user_id": user_id, "date": today_str},
-        {"$set": update_activity_fields},
-    )
 
     # Insert immutable audit log
     audit_id = str(uuid.uuid4())
@@ -1342,10 +1384,20 @@ async def change_activity(
         "source": "portal_web",
         "created_at": datetime.now(timezone.utc),
     }
-    try:
-        await attendance_activity_logs_col.insert_one(audit_entry)
-    except Exception as e:
-        logger.warning(f"Error inserting activity audit log: {e}")
+
+    async def _insert_audit():
+        try:
+            await attendance_activity_logs_col.insert_one(audit_entry)
+        except Exception as e:
+            logger.warning(f"Error inserting activity audit log: {e}")
+
+    await asyncio.gather(
+        attendance_logs_col.update_one(
+            {"user_id": user_id, "date": today_str},
+            {"$set": update_activity_fields},
+        ),
+        _insert_audit(),
+    )
 
     ping_result = None
     if payload.latitude is not None or payload.longitude is not None or payload.location_label:
@@ -1369,6 +1421,10 @@ async def change_activity(
         "previous_duration_str": fmt_mins_to_str(prev_duration_mins),
         "activity_summary": summary,
         "activity_timeline": timeline,
+        "excess_break_minutes": update_activity_fields.get("excess_break_minutes", 0),
+        "personal_work_minutes": update_activity_fields.get("personal_work_minutes", 0),
+        "extra_required_minutes": update_activity_fields.get("extra_required_minutes", 0),
+        "expected_clock_out_at": update_activity_fields.get("expected_clock_out_at"),
         "mid_shift_checkpoint": ping_result.get("checkpoint") if ping_result else None,
         "audit_entry": {k: v for k, v in audit_entry.items() if k != "_id"},
     }
