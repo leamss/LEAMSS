@@ -100,6 +100,16 @@ const CATEGORIES = [
     color: 'amber'
   },
   {
+    key: 'Registered',
+    label: 'Registered Users',
+    shortLabel: 'Registered Users',
+    enquiryListTitle: 'Registered Users & Logins List',
+    enquiryDetailsTitle: 'Registered User Details',
+    description: 'Users who signed up (/register), signed in with Google (/login), or updated My Profile on leamss.com.',
+    badgeClass: 'bg-violet-100 text-violet-800 border-violet-200',
+    color: 'violet'
+  },
+  {
     key: 'Atlas',
     label: 'Atlas',
     shortLabel: 'Atlas',
@@ -1216,12 +1226,30 @@ export default function WebsiteLeadsOverview({
                   <div className="col-span-7 text-slate-900 break-all">{viewingLead.email || '-'}</div>
                 </div>
 
+                {/* Gender (if provided) */}
+                {viewingLead.gender && (
+                  <div className="grid grid-cols-12 px-4 py-2.5">
+                    <div className="col-span-4 font-bold text-slate-800">Gender</div>
+                    <div className="col-span-1 text-slate-400 font-bold">:</div>
+                    <div className="col-span-7 text-slate-900 capitalize">{viewingLead.gender}</div>
+                  </div>
+                )}
+
+                {/* Date of Birth (if provided) */}
+                {viewingLead.date_of_birth && (
+                  <div className="grid grid-cols-12 px-4 py-2.5 bg-slate-50/50">
+                    <div className="col-span-4 font-bold text-slate-800">Date of Birth</div>
+                    <div className="col-span-1 text-slate-400 font-bold">:</div>
+                    <div className="col-span-7 text-slate-900">{viewingLead.date_of_birth}</div>
+                  </div>
+                )}
+
                 {/* Qualification */}
                 <div className="grid grid-cols-12 px-4 py-2.5">
                   <div className="col-span-4 font-bold text-slate-800">Qualification</div>
                   <div className="col-span-1 text-slate-400 font-bold">:</div>
                   <div className="col-span-7 text-slate-900">
-                    {viewingLead.latest_qualification || viewingLead.qualification || 'Masters / Bachelor'}
+                    {viewingLead.latest_qualification || viewingLead.qualification || '—'}
                   </div>
                 </div>
 
@@ -1237,7 +1265,7 @@ export default function WebsiteLeadsOverview({
                   <div className="col-span-4 font-bold text-slate-800">Services</div>
                   <div className="col-span-1 text-slate-400 font-bold">:</div>
                   <div className="col-span-7 font-medium text-slate-900">
-                    {viewingLead.service_interested || viewingLead.visa_pathway || 'PR Australia'}
+                    {viewingLead.service_interested || viewingLead.visa_pathway || '—'}
                   </div>
                 </div>
 
@@ -1246,7 +1274,7 @@ export default function WebsiteLeadsOverview({
                   <div className="col-span-4 font-bold text-slate-800">Work Experience</div>
                   <div className="col-span-1 text-slate-400 font-bold">:</div>
                   <div className="col-span-7 text-slate-900">
-                    {viewingLead.total_work_experience || viewingLead.work_experience || '3+ years'}
+                    {viewingLead.total_work_experience || viewingLead.work_experience || '—'}
                   </div>
                 </div>
 
@@ -1261,7 +1289,7 @@ export default function WebsiteLeadsOverview({
                       {viewingLead.resume_file_id || viewingLead.resume_url ? (
                         <>
                           <a
-                            href={`${API}/cockpit/resume/${viewingLead.resume_file_id || viewingLead.id}`}
+                            href={viewingLead.resume_file_id ? `${API}/cockpit/resume/${viewingLead.resume_file_id}` : (viewingLead.resume_url?.startsWith('http') ? viewingLead.resume_url : `${API}/cockpit/resume/${viewingLead.id}`)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
@@ -1651,7 +1679,7 @@ export default function WebsiteLeadsOverview({
                 <strong>Fast 1-Click Import:</strong> In phpMyAdmin, click <code>general_enquiries</code> or <code>popup_enquiries</code> &rarr; click <strong>Export</strong> tab &rarr; choose <strong>JSON</strong> format &rarr; click <strong>Go</strong>. Open the file, copy all and paste below!
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
                 <label className="text-[11px] font-semibold text-slate-700">Table Type:</label>
                 <label className="flex items-center gap-1 cursor-pointer">
                   <input
@@ -1670,6 +1698,15 @@ export default function WebsiteLeadsOverview({
                     onChange={() => setJsonTableType('popup_enquiries')}
                   />
                   <span>popup_enquiries (Popup Consultations)</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="table_type"
+                    checked={jsonTableType === 'users'}
+                    onChange={() => setJsonTableType('users')}
+                  />
+                  <span>users (Registered Users / Google Sign-In)</span>
                 </label>
               </div>
 

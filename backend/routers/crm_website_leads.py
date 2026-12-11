@@ -40,6 +40,7 @@ CATEGORY_TOURIST = "Tourist"
 CATEGORY_FAMILY = "Family"
 CATEGORY_GENERAL = "General"
 CATEGORY_OTHER = "Other"
+CATEGORY_REGISTERED = "Registered"
 CATEGORY_ATLAS = "Atlas"
 
 ALL_CATEGORIES = [
@@ -50,6 +51,7 @@ ALL_CATEGORIES = [
     CATEGORY_TOURIST,
     CATEGORY_FAMILY,
     CATEGORY_GENERAL,
+    CATEGORY_REGISTERED,
     CATEGORY_ATLAS
 ]
 
@@ -96,6 +98,12 @@ CATEGORY_METADATA = {
         "description": "Eligibility assessments, skill assessments, point calculator inquiries, and comprehensive migration evaluations.",
         "badge_color": "amber"
     },
+    CATEGORY_REGISTERED: {
+        "code": CATEGORY_REGISTERED,
+        "label": "Registered Users",
+        "description": "Website sign-ups (/register), Google Sign-In users (/login), and My Profile completions (/my-profile) from leamss.com.",
+        "badge_color": "violet"
+    },
     CATEGORY_ATLAS: {
         "code": CATEGORY_ATLAS,
         "label": "Atlas",
@@ -105,12 +113,12 @@ CATEGORY_METADATA = {
 }
 
 WEBSITE_LEAD_CONDITIONS = [
-    {"source": {"$in": ["Website", "website", "public_atlas", "public_landing", "landing_page", "website_enquiry", "eligibility_pre_score", "eligibility_quiz", "atlas", "state_landing", "shared_fee_estimate", "Website (Popup)", "Website Popup"]}},
+    {"source": {"$in": ["Website", "website", "public_atlas", "public_landing", "landing_page", "website_enquiry", "eligibility_pre_score", "eligibility_quiz", "atlas", "state_landing", "shared_fee_estimate", "Website (Popup)", "Website Popup", "Website (Registered User)", "Website (Google Login)", "website_register", "website_login", "google_login"]}},
     {"source": {"$regex": "website", "$options": "i"}},
     {"source": {"$regex": "state_landing", "$options": "i"}},
     {"website_page_url": {"$exists": True, "$ne": ""}},
     {"atlas_code": {"$exists": True, "$ne": ""}},
-    {"tags": {"$in": ["public_atlas", "atlas", "website", "website_enquiry", "fee-estimate-viewer", "popup_enquiry", "general_enquiry"]}}
+    {"tags": {"$in": ["public_atlas", "atlas", "website", "website_enquiry", "fee-estimate-viewer", "popup_enquiry", "general_enquiry", "registered_user", "website_register", "google_login", "google_signin", "my_profile"]}}
 ]
 
 
@@ -326,15 +334,51 @@ def _extract_lead_text_corpus(doc: Dict[str, Any]) -> str:
     ]).lower()
 
 
+def is_registered_user_lead(doc: Dict[str, Any]) -> bool:
+    """Detects leads originating from website user registration (/register), Google Sign-In (/login), or /my-profile."""
+    explicit = str(doc.get("lead_category") or doc.get("category") or "").strip().upper()
+    if explicit in ("REGISTERED", "REGISTERED USERS", "USER_LOGIN", "WEBSITE_LOGIN", "SIGNUP"):
+        return True
+
+    raw_tags = doc.get("tags") or []
+    tags_list = [str(t).strip().lower() for t in raw_tags] if isinstance(raw_tags, list) else [str(raw_tags).strip().lower()]
+    if any(
+        t in ("registered_user", "website_register", "google_login", "google_signin", "my_profile", "website_login", "user_signup")
+        or t.startswith("mysql_user_")
+        for t in tags_list
+    ):
+        return True
+
+    src = " ".join([
+        str(doc.get("source") or ""),
+        str(doc.get("original_source") or ""),
+        str(doc.get("enquired_for") or ""),
+    ]).lower()
+    if any(k in src for k in ("registered user", "google login", "google sign", "website_register", "website_login", "my profile", "my_profile")):
+        return True
+
+    page_url = str(doc.get("website_page_url") or doc.get("page_url") or "").lower()
+    if any(p in page_url for p in ("/register", "/my-profile", "/my_profile")):
+        return True
+
+    if doc.get("google_id") or doc.get("oauth_provider"):
+        return True
+
+    return False
+
+
 def classify_lead_category(doc: Dict[str, Any]) -> str:
     """
-    Classifies lead into PR, TR, Work, Study, Tourist, Family, General, or Atlas using:
+    Classifies lead into PR, TR, Work, Study, Tourist, Family, General, Registered, or Atlas using:
     - explicitly stored lead_category
+    - registration / Google sign-in / my-profile signals
     - service_interested / service_type / services
     - visa_type / interested_program
     - atlas_title / message / msg / website_page_title / website_page_url / enquired_for
     """
     explicit = str(doc.get("lead_category") or doc.get("category") or "").strip().upper()
+    if explicit in ("REGISTERED", "REGISTERED USERS") or is_registered_user_lead(doc):
+        return CATEGORY_REGISTERED
     if explicit == "ATLAS":
         return CATEGORY_ATLAS
     if is_atlas_lead(doc):
@@ -368,10 +412,13 @@ def classify_lead_category(doc: Dict[str, Any]) -> str:
 def get_lead_categories(doc: Dict[str, Any]) -> Set[str]:
     """
     Returns all categories a lead belongs to:
-    (PR, TR, Work, Study, Tourist, Family, General, Atlas)
+    (PR, TR, Work, Study, Tourist, Family, General, Registered, Atlas)
     """
     categories: Set[str] = set()
     explicit = str(doc.get("lead_category") or doc.get("category") or "").strip().upper()
+
+    if is_registered_user_lead(doc):
+        categories.add(CATEGORY_REGISTERED)
 
     if explicit in (CATEGORY_PR.upper(), "PR"):
         categories.add(CATEGORY_PR)
@@ -385,6 +432,8 @@ def get_lead_categories(doc: Dict[str, Any]) -> Set[str]:
         categories.add(CATEGORY_TOURIST)
     elif explicit in (CATEGORY_FAMILY.upper(), "FAMILY"):
         categories.add(CATEGORY_FAMILY)
+    elif explicit in (CATEGORY_REGISTERED.upper(), "REGISTERED USERS"):
+        categories.add(CATEGORY_REGISTERED)
     elif explicit in (CATEGORY_ATLAS.upper(), "ATLAS"):
         categories.add(CATEGORY_ATLAS)
     elif explicit in ("GENERAL", CATEGORY_GENERAL.upper(), "OTHER"):
@@ -3892,6 +3941,10 @@ def _project_website_lead(doc: Dict[str, Any]) -> Dict[str, Any]:
         "phone": doc.get("phone") or doc.get("mobile", ""),
         "alternate_phone": doc.get("alternate_phone", ""),
         "whatsapp_number": doc.get("whatsapp_number") or doc.get("phone", ""),
+        "gender": doc.get("gender", ""),
+        "date_of_birth": doc.get("date_of_birth") or doc.get("dob") or "",
+        "google_id": doc.get("google_id"),
+        "oauth_provider": doc.get("oauth_provider"),
         "country": norm_country,
         "country_raw": doc.get("country") or doc.get("country_of_interest", ""),
         "qualification": doc.get("qualification") or doc.get("latest_qualification") or doc.get("highest_qualification") or doc.get("education") or "",
@@ -4353,6 +4406,7 @@ async def sync_url_endpoint(
         from services.website_mysql_sync import import_enquiry_rows_batch
         gen_rows = data.get("general") if isinstance(data, dict) else (data if isinstance(data, list) else [])
         pop_rows = data.get("popups", []) if isinstance(data, dict) else []
+        user_rows = (data.get("users") or data.get("registered_users") or data.get("logins") or []) if isinstance(data, dict) else []
         atlas_rows = (data.get("atlas") or data.get("atlas_leads") or []) if isinstance(data, dict) else []
         # Also fetch live Atlas leads from app.leamss.com if syncing main website
         if "leamss.com" in url and "public-atlas" not in url:
@@ -4369,6 +4423,7 @@ async def sync_url_endpoint(
 
         gen_res = await import_enquiry_rows_batch(gen_rows, "general_enquiries") if gen_rows else {"new_leads_inserted": 0}
         pop_res = await import_enquiry_rows_batch(pop_rows, "popup_enquiries") if pop_rows else {"new_leads_inserted": 0}
+        user_res = await import_enquiry_rows_batch(user_rows, "users") if user_rows else {"new_leads_inserted": 0}
 
         # Also sync consultation registrations from connected Google Sheets
         sheet_inserted = 0
@@ -4393,11 +4448,12 @@ async def sync_url_endpoint(
         except Exception:
             pass
 
-        total = gen_res["new_leads_inserted"] + pop_res["new_leads_inserted"] + sheet_inserted
+        total = gen_res["new_leads_inserted"] + pop_res["new_leads_inserted"] + user_res["new_leads_inserted"] + sheet_inserted
         return {
             "success": True,
             "general_inserted": gen_res["new_leads_inserted"],
             "popup_inserted": pop_res["new_leads_inserted"],
+            "users_inserted": user_res["new_leads_inserted"],
             "consultation_inserted": sheet_inserted,
             "consultation_updated": sheet_updated,
             "total_new_leads": total,

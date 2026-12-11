@@ -4917,6 +4917,28 @@ _Forwarded via LEAMSS CRM_`;
                     <button
                       onClick={() => {
                         setView('website_leads');
+                        setSelectedWebsiteCategory('Registered');
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs transition-colors ${
+                        view === 'website_leads' && selectedWebsiteCategory === 'Registered'
+                          ? 'bg-violet-50 text-violet-800 font-semibold border-l-2 border-violet-500'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-violet-600 font-bold">↳</span>
+                        <span>Registered Users</span>
+                      </div>
+                      {websiteCategoriesData?.Registered?.count !== undefined && (
+                        <Badge variant="secondary" className="text-[10px] px-1 py-0 bg-white text-violet-700 border border-violet-100">
+                          {websiteCategoriesData.Registered.count}
+                        </Badge>
+                      )}
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setView('website_leads');
                         setSelectedWebsiteCategory('Atlas');
                       }}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs transition-colors ${
@@ -9405,6 +9427,12 @@ _Forwarded via LEAMSS CRM_`;
                       <div className="space-y-1.5 text-slate-600">
                         <p><span className="font-semibold text-slate-800">Phone:</span> <strong className="text-slate-900">{formatPhoneNumber(selectedLead.phone) || '—'}</strong></p>
                         <p><span className="font-semibold text-slate-800">Email:</span> {selectedLead.email || '—'}</p>
+                        {selectedLead.gender && (
+                          <p><span className="font-semibold text-slate-800">Gender:</span> <span className="capitalize">{selectedLead.gender}</span></p>
+                        )}
+                        {selectedLead.date_of_birth && (
+                          <p><span className="font-semibold text-slate-800">Date of Birth:</span> {selectedLead.date_of_birth}</p>
+                        )}
                         <p><span className="font-semibold text-slate-800">Occupation:</span> {selectedLead.occupation || '—'}</p>
                         <p><span className="font-semibold text-slate-800">Experience:</span> {selectedLead.total_work_experience || selectedLead.experience || '—'}</p>
                         <p><span className="font-semibold text-slate-800">Qualification:</span> {selectedLead.latest_qualification || selectedLead.qualification || '—'}</p>

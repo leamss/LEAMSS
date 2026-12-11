@@ -517,8 +517,8 @@ async def reconcile_navratri_leads() -> Dict[str, Any]:
         # 3. Query ONLY genuine Navratri registrations (must not contain website general/popup tags)
         query = {
             "tags": {
-                "$nin": ["general_enquiry", "popup_enquiry", "atlas", "public_atlas"],
-                "$not": {"$regex": "mysql_general|mysql_popup"}
+                "$nin": ["general_enquiry", "popup_enquiry", "atlas", "public_atlas", "registered_user"],
+                "$not": {"$regex": "mysql_general|mysql_popup|mysql_user_"}
             },
             "$or": [
                 {"unique_id": {"$regex": "^NN2427", "$options": "i"}},

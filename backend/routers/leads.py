@@ -367,23 +367,93 @@ async def process_capture_lead(
         if not page_url or page_url in ("https://leamss.com", "https://leamss.com/"):
             page_url = res_url
 
+    from routers.crm_website_leads import classify_lead_category, is_registered_user_lead
     lead_cat = str(data.get("lead_category") or data.get("category") or "").strip()
     if not lead_cat:
-        from routers.crm_website_leads import classify_lead_category
         lead_cat = classify_lead_category({
             **data,
             "service_interested": service,
             "message": data.get("message") or data.get("msg", "")
         })
 
+    is_registered_event = is_registered_user_lead({**data, "lead_category": lead_cat, "source": canonical_source, "website_page_url": page_url})
+    if is_registered_event:
+        lead_cat = "Registered"
+
+    base_tags = list(data.get("tags") or [])
+    if lead_cat == "Atlas" or data.get("atlas_code") or data.get("atlas_title"):
+        base_tags.extend(["atlas", "public_atlas"])
+    if is_registered_event:
+        base_tags.extend(["website", "registered_user"])
+        if data.get("google_id") or str(data.get("oauth_provider") or data.get("provider") or "").lower() == "google" or "google" in str(canonical_source).lower():
+            base_tags.append("google_login")
+    merged_tags = list(set(base_tags))
+
+    gender_val = str(data.get("gender") or "").strip()
+    dob_val = str(data.get("date_of_birth") or data.get("dob") or "").strip()
+    email_val = str(data.get("email", "")).strip()
+
+    # If website registered user / Google login / My Profile updates an existing registered_user lead, merge instead of duplicating
+    if is_registered_event and email_val:
+        existing_reg = await leads_col.find_one(
+            {"email": {"$regex": f"^{re.escape(email_val)}$", "$options": "i"}, "tags": "registered_user"}
+        )
+        if existing_reg:
+            upd: Dict[str, Any] = {
+                "lead_category": "Registered",
+                "updated_at": now,
+            }
+            if data.get("name") and str(data.get("name")).strip():
+                upd["name"] = str(data.get("name")).strip()
+            if data.get("phone") and str(data.get("phone")).strip():
+                upd["phone"] = str(data.get("phone")).strip()
+                upd["whatsapp_number"] = str(data.get("whatsapp_number") or data.get("phone")).strip()
+            if gender_val:
+                upd["gender"] = gender_val
+            if dob_val:
+                upd["date_of_birth"] = dob_val
+            qual_v = str(data.get("latest_qualification") or data.get("qualification") or data.get("education") or "").strip()
+            if qual_v:
+                upd["qualification"] = qual_v
+                upd["latest_qualification"] = qual_v
+            exp_v = str(data.get("total_work_experience") or data.get("experience") or data.get("work_experience") or data.get("work_exp") or "").strip()
+            if exp_v:
+                upd["work_experience"] = exp_v
+                upd["total_work_experience"] = exp_v
+            if service:
+                upd["service_interested"] = service
+                upd["service_type"] = service
+                upd["services"] = service
+                upd["visa_pathway"] = str(data.get("visa_pathway") or service).strip()
+            if country:
+                upd["country"] = country
+                upd["country_of_interest"] = country
+                upd["interested_country"] = country
+            if resume_fid:
+                upd["resume_file_id"] = resume_fid
+            if resume_fname:
+                upd["resume_filename"] = resume_fname
+            if resume_download_url:
+                upd["resume_url"] = resume_download_url
+                upd["resume_path"] = resume_download_url
+                upd["resume_uploaded"] = True
+                upd["resume_uploaded_at"] = now
+            await leads_col.update_one(
+                {"_id": existing_reg["_id"]},
+                {"$set": upd, "$addToSet": {"tags": {"$each": merged_tags}}}
+            )
+            updated_doc = await leads_col.find_one({"_id": existing_reg["_id"]}, {"_id": 0})
+            return updated_doc or {**existing_reg, **upd, "_id": str(existing_reg["_id"])}
+
     lead = {
         "id": str(uuid.uuid4()),
         "lead_number": lead_number,
         "name": str(data.get("name", "")).strip(),
-        "email": str(data.get("email", "")).strip(),
+        "email": email_val,
         "phone": str(data.get("phone", "")).strip(),
         "alternate_phone": str(data.get("alternate_phone", "")).strip(),
         "whatsapp_number": str(data.get("whatsapp_number") or data.get("phone", "")).strip(),
+        "gender": gender_val,
         "address": str(data.get("address", "")).strip(),
         "city": str(data.get("city", "")).strip(),
         "country": str(data.get("country") or data.get("country_of_interest") or "").strip(),
@@ -409,6 +479,8 @@ async def process_capture_lead(
         "utm_source": source_details.get("utm_source") or data.get("utm_source", ""),
         "utm_medium": source_details.get("utm_medium") or data.get("utm_medium", ""),
         "utm_campaign": source_details.get("utm_campaign") or data.get("utm_campaign", ""),
+        "google_id": str(data.get("google_id") or "").strip() or None,
+        "oauth_provider": str(data.get("oauth_provider") or data.get("provider") or "").strip() or None,
         "stage": data.get("stage", "new"),
         "status": data.get("status", data.get("stage", "new")),
         "priority": data.get("priority", "medium"),
@@ -425,7 +497,7 @@ async def process_capture_lead(
         "created_by_role": created_by_role,
         "partner_id": partner_id,
         "partner_name": partner_name,
-        "date_of_birth": str(data.get("date_of_birth", "")).strip(),
+        "date_of_birth": dob_val,
         "occupation": str(data.get("occupation") or data.get("job_title") or data.get("designation") or "").strip(),
         "total_work_experience": str(data.get("total_work_experience") or data.get("experience") or data.get("work_experience") or data.get("work_exp") or "").strip(),
         "work_experience": str(data.get("work_experience") or data.get("total_work_experience") or data.get("work_exp") or "").strip(),
@@ -438,7 +510,7 @@ async def process_capture_lead(
         "course": str(data.get("course", "")).strip(),
         "atlas_code": str(data.get("atlas_code") or "").strip() or None,
         "atlas_title": str(data.get("atlas_title") or "").strip() or None,
-        "tags": list(set(list(data.get("tags") or []) + (["atlas", "public_atlas"] if (lead_cat == "Atlas" or data.get("atlas_code") or data.get("atlas_title")) else []))),
+        "tags": merged_tags,
         "notes": data.get("notes", []),
         "call_count": 0,
         "created_at": now,
