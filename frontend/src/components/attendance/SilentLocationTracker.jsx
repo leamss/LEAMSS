@@ -132,7 +132,7 @@ export default function SilentLocationTracker() {
           }
         },
         () => {},
-        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+        { enableHighAccuracy: true, maximumAge: 30000, timeout: 15000 }
       );
     }
 

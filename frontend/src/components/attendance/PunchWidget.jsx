@@ -310,8 +310,9 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     setPunching(true);
     try {
       const token = localStorage.getItem('token');
-      // Fast live GPS acquisition (bounded timeout) with recent cache fallback so punch-out never freezes 15-20s
-      const freshLoc = await acquireQuickLocation({ gpsTimeout: 2500, maximumAge: 15000, reverseGeocodeTimeout: 1000, ipTimeout: 900 });
+      // Use <30s warm GPS immediately or bounded quick scan so punch-out never lags
+      const warmOutLoc = getCachedLocation(30000);
+      const freshLoc = warmOutLoc || await acquireQuickLocation({ gpsTimeout: 1800, maximumAge: 30000, reverseGeocodeTimeout: 900, ipTimeout: 700 });
       const fallbackLoc = getCachedLocation(120000) || (detectedLocation?.latitude ? detectedLocation : null);
       const bestLoc = freshLoc?.latitude ? freshLoc : fallbackLoc;
       const loc = bestLoc?.latitude ? bestLoc : { device_session_id: getDeviceSessionId() };
@@ -348,7 +349,23 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   };
 
   const handleSwitchActivity = async (activityId, note = null) => {
+    const prevSnapshot = dataRef.current;
+    const optimisticMeta = (prevSnapshot?.available_activities || []).find((a) => a.id === activityId) || { id: activityId, label: activityId };
+    const optimisticStartedAt = new Date().toISOString();
     setChangingActivity(true);
+    setData((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        current_activity: activityId,
+        current_activity_meta: optimisticMeta,
+        current_activity_started_at: optimisticStartedAt,
+        current_activity_notes: note ?? null,
+      };
+    });
+    setShowNoteModal(false);
+    setActivityNoteInput('');
+    setPendingActivity(null);
     try {
       const token = localStorage.getItem('token');
       // Never block activity switch waiting for slow hardware GPS / Nominatim / ipify calls
@@ -364,7 +381,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         maps_url: loc?.maps_url,
       }, { headers: { Authorization: `Bearer ${token}` } });
 
-      const meta = r.data.current_activity_meta || {};
+      const meta = r.data.current_activity_meta || optimisticMeta;
       setData((prev) => {
         if (!prev) return prev;
         return {
@@ -388,12 +405,10 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         sendLiveLocationPing({ source: 'activity_change', force: false }).catch(() => {});
       }
     } catch (e) {
+      if (prevSnapshot) setData(prevSnapshot);
       toast.error(e.response?.data?.detail || 'Failed to switch activity');
     } finally {
       setChangingActivity(false);
-      setShowNoteModal(false);
-      setActivityNoteInput('');
-      setPendingActivity(null);
     }
   };
 
