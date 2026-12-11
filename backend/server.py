@@ -192,7 +192,11 @@ from routers.support_tickets import router as support_tickets_router
 from routers.rbac_v2 import router as rbac_v2_router
 from routers.country_workflows import router as country_workflows_router  # Sweep B.1
 # Phase 19 — SEO SSG generator
-from routers.seo_ssg import router as seo_ssg_router, regenerate_all as ssg_regenerate_all
+from routers.seo_ssg import (
+    router as seo_ssg_router,
+    public_ssr_router as atlas_public_ssr_router,
+    regenerate_all as ssg_regenerate_all,
+)
 # Phase 18.7 — Notification channels + digest scheduler
 from routers.notification_channels import (
     router as notification_channels_router,
@@ -967,6 +971,9 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           crm_website_leads_router, salesperson_activity_router, integrations_router,
           case_workspace_router, case_mailbox_router]:
     app.include_router(r, prefix="/api")
+
+# Live /atlas SSR & /sitemap.xml routes (serves fresh HTML when Nginx proxies /atlas)
+app.include_router(atlas_public_ssr_router)
 
 
 @app.get("/api/health")

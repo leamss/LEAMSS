@@ -98,10 +98,13 @@ export default function BulkSEOExcelAdmin({ headers }) {
         headers: { ...headers, 'Content-Type': 'multipart/form-data' },
       });
       setCommitResult(resp.data);
-      toast.success(`✓ Updated SEO for ${resp.data.updated_count} occupations!`, {
-        description: publishLive
+      const rebuildMsg = resp.data.ssg_background_queued
+        ? `${resp.data.ssg_queued_count} live public atlas pages queued for background rebuild (live SSR pages update immediately).`
+        : publishLive
           ? `${resp.data.live_rebuilt_count} live public atlas pages rebuilt immediately.`
-          : 'Saved changes as updated draft in database.',
+          : 'Saved changes as updated draft in database.';
+      toast.success(`✓ Updated SEO for ${resp.data.updated_count} occupations!`, {
+        description: rebuildMsg,
       });
     } catch (e) {
       toast.error(formatApiError(e, 'Bulk commit failed'));
@@ -453,8 +456,12 @@ export default function BulkSEOExcelAdmin({ headers }) {
               <span className="text-lg font-black text-emerald-700 mt-0.5 block">{commitResult.updated_count}</span>
             </div>
             <div className="p-3 bg-white rounded-lg border border-emerald-200 text-center">
-              <span className="text-[10px] uppercase font-bold text-teal-700 block">Live Rebuilt</span>
-              <span className="text-lg font-black text-teal-800 mt-0.5 block">{commitResult.live_rebuilt_count}</span>
+              <span className="text-[10px] uppercase font-bold text-teal-700 block">
+                {commitResult.ssg_background_queued ? 'Queued Live Rebuild' : 'Live Rebuilt'}
+              </span>
+              <span className="text-lg font-black text-teal-800 mt-0.5 block">
+                {commitResult.ssg_background_queued ? commitResult.ssg_queued_count : commitResult.live_rebuilt_count}
+              </span>
             </div>
             <div className="p-3 bg-white rounded-lg border border-emerald-200 text-center">
               <span className="text-[10px] uppercase font-bold text-slate-400 block">Skipped / Missing</span>

@@ -11,14 +11,16 @@ Triggered by:
   • Manual admin endpoint POST /api/seo-ssg/regenerate-all
 """
 from __future__ import annotations
+import asyncio
 import os
 import json
 import shutil
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -27,17 +29,17 @@ from core.database import db
 from services.authority_resolver import resolve_authority_sync
 from pymongo import MongoClient
 router = APIRouter(prefix="/seo-ssg", tags=["SEO SSG"])
+public_ssr_router = APIRouter(tags=["SEO SSR Public"])
 SYNC_DB = MongoClient(
     os.environ.get("MONGO_URL", "mongodb://localhost:27017")
 )[os.environ.get("DB_NAME", "leamss")]
-# Paths
 # Paths
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = BACKEND_DIR.parent
 
 TEMPLATES_DIR = BACKEND_DIR / "templates"
-FRONTEND_PUBLIC = PROJECT_ROOT / "frontend" / "public"
-ATLAS_OUT = FRONTEND_PUBLIC / "atlas"
+FRONTEND_PUBLIC = Path(os.environ.get("FRONTEND_PUBLIC_DIR") or (PROJECT_ROOT / "frontend" / "public"))
+ATLAS_OUT = Path(os.environ.get("ATLAS_OUT_DIR") or (FRONTEND_PUBLIC / "atlas"))
 
 # Status memo (in-process — admin /status endpoint reads from here)
 _status: Dict[str, Any] = {
@@ -46,7 +48,9 @@ _status: Dict[str, Any] = {
     "file_count": None,
     "sitemap_url_count": None,
     "errors": [],
+    "bulk_job": None,
 }
+_bulk_tasks: set[asyncio.Task] = set()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -221,8 +225,13 @@ def _build_occupation_jsonld(occ: Dict[str, Any], country: Dict[str, str], base_
     typical_tasks = occ.get("typical_tasks") or []
     qual = occ.get("qualification_rules") or ""
 
+    custom_seo = occ.get("seo_meta") or {}
+    schema_type = str(custom_seo.get("schema_type") or "Occupation").strip()
+    if schema_type not in ("Occupation", "Course", "Article"):
+        schema_type = "Occupation"
+
     occupation_node: Dict[str, Any] = {
-        "@type": "Occupation",
+        "@type": schema_type,
         "name": title,
         "occupationLocation": {"@type": "Country", "name": country["name"]},
         "description": (desc or f"{title} — {country['classification']} code {code}.")[:600],
@@ -277,12 +286,11 @@ def _build_faqpage_jsonld(faqs: List[Dict[str, str]]) -> Optional[Dict[str, Any]
 
 
 def _build_seo_dict(occ: Dict[str, Any], country: Dict[str, str], page_url: str) -> Dict[str, Any]:
-    """Phase 19.5 — use the data-rich `_build_meta_description` from public_atlas.
+    """Phase 19.5 & Unified SEO — builds full SEO attributes incorporating custom seo_meta overrides.
 
     Both `meta_description` (SERP) and `og_description` (social cards) share the
     same dynamic, data-driven string so the SERP snippet and the social preview
-    stay in lockstep. The legacy raw `description` field is no longer used for
-    SEO; it remains on the rendered page body for human readers.
+    stay in lockstep unless overridden by admin.
     """
     from routers.public_atlas import _build_meta_description  # avoid circular
     title_short = occ.get("title") or "Occupation"
@@ -290,12 +298,36 @@ def _build_seo_dict(occ: Dict[str, Any], country: Dict[str, str], page_url: str)
     cc = (occ.get("country_code") or country.get("name", "")).upper()[:2]
     dynamic_desc = _build_meta_description(cc, occ, str(code), title_short, country["name"])
 
+    custom_seo = occ.get("seo_meta") or {}
+    page_title = str(custom_seo.get("meta_title") or custom_seo.get("page_title") or f"{title_short} ({country['classification']} {code}) — {country['name']} Migration Pathway | LEAMSS").strip()
+    meta_description = str(custom_seo.get("meta_description") or dynamic_desc).strip()
+    og_title = str(custom_seo.get("og_title") or page_title).strip()
+    og_description = str(custom_seo.get("og_description") or meta_description).strip()
+    canonical_url = str(custom_seo.get("canonical_url") or page_url).strip()
+    meta_robots = str(custom_seo.get("meta_robots") or custom_seo.get("robots") or "index, follow, max-image-preview:large, max-snippet:-1").strip()
+    og_image = str(custom_seo.get("og_image") or "/leamss-logo.png").strip()
+    twitter_card = str(custom_seo.get("twitter_card") or "summary_large_image").strip()
+    twitter_title = str(custom_seo.get("twitter_title") or og_title).strip()
+    twitter_description = str(custom_seo.get("twitter_description") or og_description).strip()
+    twitter_image = str(custom_seo.get("twitter_image") or og_image).strip()
+    og_locale = str(custom_seo.get("og_locale") or ("en_AU" if cc == "AU" else "en_CA" if cc == "CA" else "en_NZ" if cc == "NZ" else "en_IN")).strip()
+    keywords = str(custom_seo.get("keywords") or "").strip()
+
     return {
-        "page_title": f"{title_short} ({country['classification']} {code}) — {country['name']} Migration Pathway | LEAMSS",
-        "meta_description": dynamic_desc,
-        "og_title": f"{title_short} — {country['name']} Migration Pathway",
-        "og_description": dynamic_desc,
-        "canonical_url": page_url,
+        "page_title": page_title,
+        "meta_title": page_title,
+        "meta_description": meta_description,
+        "og_title": og_title,
+        "og_description": og_description,
+        "canonical_url": canonical_url,
+        "meta_robots": meta_robots,
+        "og_image": og_image,
+        "twitter_card": twitter_card,
+        "twitter_title": twitter_title,
+        "twitter_description": twitter_description,
+        "twitter_image": twitter_image,
+        "og_locale": og_locale,
+        "keywords": keywords,
     }
 
 
@@ -1204,3 +1236,214 @@ async def on_verified_hook(country_code: str, code: str) -> None:
             })
         except Exception:  # noqa: BLE001
             pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Bulk SSG Rebuild + Live On-Demand SSR Fallback (prevents bulk timeouts & stale builds)
+# ─────────────────────────────────────────────────────────────────────────────
+def _to_utc_ts(dt_val: Any) -> Optional[float]:
+    if dt_val is None:
+        return None
+    if isinstance(dt_val, str):
+        try:
+            dt_val = datetime.fromisoformat(dt_val.replace("Z", "+00:00"))
+        except Exception:
+            return None
+    if not isinstance(dt_val, datetime):
+        return None
+    if dt_val.tzinfo is None:
+        dt_val = dt_val.replace(tzinfo=timezone.utc)
+    return dt_val.timestamp()
+
+
+def _is_file_fresh(target: Path, db_updated_at: Any) -> bool:
+    """Return True if static file exists and is at least as new as db_updated_at."""
+    if not target.is_file():
+        return False
+    db_ts = _to_utc_ts(db_updated_at)
+    if db_ts is None:
+        return True
+    try:
+        return target.stat().st_mtime >= db_ts
+    except OSError:
+        return False
+
+
+async def regenerate_bulk(items: List[Tuple[str, str]], concurrency: int = 8) -> Dict[str, Any]:
+    """Rebuild multiple occupation SSG pages, then each affected country index and sitemap once."""
+    unique_items: List[Tuple[str, str]] = list(
+        dict.fromkeys((str(cc).strip().upper(), str(code).strip()) for cc, code in items if cc and code)
+    )
+    sem = asyncio.Semaphore(max(1, concurrency))
+    rebuilt_count = 0
+    errors: List[str] = []
+    countries_touched = {cc for cc, _ in unique_items if cc in {"AU", "CA", "NZ"}}
+
+    async def _rebuild_one(cc: str, code: str) -> None:
+        nonlocal rebuilt_count
+        async with sem:
+            try:
+                res = await regenerate_one(cc, code)
+                if res:
+                    rebuilt_count += 1
+            except Exception as exc:  # noqa: BLE001
+                if len(errors) < 30:
+                    errors.append(f"{cc}·{code} rebuild error: {str(exc)[:100]}")
+
+    await asyncio.gather(*(_rebuild_one(cc, code) for cc, code in unique_items))
+
+    for cc in sorted(countries_touched):
+        try:
+            await regenerate_country_index(cc)
+        except Exception as exc:  # noqa: BLE001
+            if len(errors) < 30:
+                errors.append(f"{cc} index rebuild error: {str(exc)[:100]}")
+
+    if unique_items:
+        try:
+            await regenerate_sitemap()
+        except Exception as exc:  # noqa: BLE001
+            if len(errors) < 30:
+                errors.append(f"sitemap rebuild error: {str(exc)[:100]}")
+
+    return {"rebuilt_count": rebuilt_count, "errors": errors}
+
+
+def queue_bulk_ssg_rebuild(items: List[Tuple[str, str]]) -> int:
+    """Schedule regenerate_bulk on the running event loop without blocking the HTTP request."""
+    unique_items: List[Tuple[str, str]] = list(
+        dict.fromkeys((str(cc).strip().upper(), str(code).strip()) for cc, code in items if cc and code)
+    )
+    started_at = datetime.now(timezone.utc)
+    _status["bulk_job"] = {
+        "state": "running",
+        "queued_count": len(unique_items),
+        "rebuilt_count": 0,
+        "started_at": started_at.isoformat(),
+        "finished_at": None,
+        "errors": [],
+    }
+
+    async def _runner() -> None:
+        try:
+            res = await regenerate_bulk(unique_items)
+            _status["bulk_job"] = {
+                "state": "completed",
+                "queued_count": len(unique_items),
+                "rebuilt_count": res["rebuilt_count"],
+                "started_at": started_at.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "errors": res["errors"],
+            }
+        except Exception as exc:  # noqa: BLE001
+            _status["bulk_job"] = {
+                "state": "failed",
+                "queued_count": len(unique_items),
+                "rebuilt_count": 0,
+                "started_at": started_at.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "errors": [str(exc)[:200]],
+            }
+
+    task = asyncio.create_task(_runner())
+    _bulk_tasks.add(task)
+    task.add_done_callback(_bulk_tasks.discard)
+    return len(unique_items)
+
+
+@public_ssr_router.get("/atlas")
+async def serve_atlas_hub_ssr():
+    target = ATLAS_OUT / "index.html"
+    latest = await db["occupation_master"].find_one(
+        {"status": "verified"}, {"_id": 0, "updated_at": 1}, sort=[("updated_at", -1)]
+    )
+    if _is_file_fresh(target, (latest or {}).get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_atlas_hub_html()
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/au/industry/{slug}")
+async def serve_atlas_industry_ssr(slug: str):
+    target = ATLAS_OUT / "au" / "industry" / slug / "index.html"
+    if target.is_file():
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_industry_hub_html(slug)
+    if not html:
+        raise HTTPException(status_code=404, detail="Industry not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/au/state/{slug}")
+async def serve_atlas_state_ssr(slug: str):
+    state = await db["au_states_master"].find_one(
+        {"$or": [{"slug": slug}, {"state_code": slug.upper()}]},
+        {"_id": 0, "state_code": 1, "slug": 1, "last_updated_at": 1},
+    )
+    if not state:
+        raise HTTPException(status_code=404, detail="State not found")
+    canonical_slug = state.get("slug") or slug.lower()
+    target = ATLAS_OUT / "au" / "state" / canonical_slug / "index.html"
+    if _is_file_fresh(target, state.get("last_updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_state_html(state["state_code"])
+    if not html:
+        raise HTTPException(status_code=404, detail="State not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/{country}")
+async def serve_atlas_country_or_asset(country: str):
+    static_asset = ATLAS_OUT / country
+    if "/" not in country and "." in country and static_asset.is_file():
+        return FileResponse(static_asset)
+    cc = (country or "").strip().upper()
+    if cc not in {"AU", "CA", "NZ"}:
+        raise HTTPException(status_code=404, detail="Unknown country")
+    target = ATLAS_OUT / cc.lower() / "index.html"
+    latest = await db["occupation_master"].find_one(
+        {"country_code": cc, "status": "verified"},
+        {"_id": 0, "updated_at": 1},
+        sort=[("updated_at", -1)],
+    )
+    if _is_file_fresh(target, (latest or {}).get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_country_index_html(cc)
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/{country}/{code}")
+async def serve_atlas_occupation_ssr(country: str, code: str):
+    cc = (country or "").strip().upper()
+    if cc not in {"AU", "CA", "NZ"}:
+        raise HTTPException(status_code=404, detail="Unknown country")
+    clean_code = (code or "").strip()
+    doc = await db["occupation_master"].find_one(
+        {"country_code": cc, "code": clean_code, "status": "verified"},
+        {"_id": 0, "updated_at": 1},
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Occupation not found")
+    target = ATLAS_OUT / cc.lower() / clean_code / "index.html"
+    if _is_file_fresh(target, doc.get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_occupation_html(cc, clean_code)
+    if not html:
+        raise HTTPException(status_code=404, detail="Occupation not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/sitemap.xml")
+async def serve_sitemap_ssr():
+    target = FRONTEND_PUBLIC / "sitemap.xml"
+    latest = await db["occupation_master"].find_one(
+        {"status": "verified"}, {"_id": 0, "updated_at": 1}, sort=[("updated_at", -1)]
+    )
+    if not _is_file_fresh(target, (latest or {}).get("updated_at")):
+        await regenerate_sitemap()
+    return Response(content=target.read_text(encoding="utf-8"), media_type="application/xml")

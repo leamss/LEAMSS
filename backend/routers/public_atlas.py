@@ -639,9 +639,32 @@ def _build_seo(country: str, doc: Dict[str, Any], faqs: Optional[List[Dict[str, 
     canonical = f"{base}/atlas/{country.lower()}/{code}"
     og_image = LOGO_IMG
 
+    # Apply overrides from doc.seo_meta if configured by admin
+    custom_seo = doc.get("seo_meta") or {}
+    if custom_seo.get("meta_title") or custom_seo.get("page_title"):
+        page_title = str(custom_seo.get("meta_title") or custom_seo.get("page_title")).strip()
+    if custom_seo.get("meta_description"):
+        meta_desc = str(custom_seo.get("meta_description")).strip()
+    if custom_seo.get("keywords"):
+        keywords = str(custom_seo.get("keywords")).strip()
+    if custom_seo.get("canonical_url"):
+        canonical = str(custom_seo.get("canonical_url")).strip()
+
+    og_title = str(custom_seo.get("og_title") or page_title).strip()
+    og_description = str(custom_seo.get("og_description") or meta_desc).strip()
+    og_image = str(custom_seo.get("og_image") or og_image).strip()
+    og_locale = str(custom_seo.get("og_locale") or ("en_AU" if country == "AU" else "en_CA" if country == "CA" else "en_NZ" if country == "NZ" else "en_IN")).strip()
+    meta_robots = str(custom_seo.get("meta_robots") or custom_seo.get("robots") or "index, follow, max-image-preview:large, max-snippet:-1").strip()
+    twitter_card = str(custom_seo.get("twitter_card") or "summary_large_image").strip()
+    twitter_title = str(custom_seo.get("twitter_title") or og_title).strip()
+    twitter_description = str(custom_seo.get("twitter_description") or og_description).strip()
+    twitter_image = str(custom_seo.get("twitter_image") or og_image).strip()
+    focus_keyword = str(custom_seo.get("focus_keyword") or "").strip()
+    schema_type = str(custom_seo.get("schema_type") or "Occupation").strip()
+
     # JSON-LD structured data — @graph with Occupation + BreadcrumbList + FAQPage + Organization
     occupation_node = {
-        "@type": "Occupation",
+        "@type": schema_type if schema_type in ("Occupation", "Course", "Article") else "Occupation",
         "@id": f"{canonical}#occupation",
         "name": title,
         "occupationLocation": {"@type": "Country", "name": cm["name"]},
@@ -676,17 +699,42 @@ def _build_seo(country: str, doc: Dict[str, Any], faqs: Optional[List[Dict[str, 
                 for f in faqs
             ],
         })
+    # Optional custom JSON-LD schema snippet injection
+    if custom_seo.get("custom_json_ld"):
+        c_ld = custom_seo.get("custom_json_ld")
+        if isinstance(c_ld, str) and c_ld.strip():
+            try:
+                import json
+                parsed_c_ld = json.loads(c_ld)
+                if isinstance(parsed_c_ld, dict):
+                    graph.append(parsed_c_ld)
+                elif isinstance(parsed_c_ld, list):
+                    graph.extend(parsed_c_ld)
+            except Exception:
+                pass
+        elif isinstance(c_ld, dict):
+            graph.append(c_ld)
+
     json_ld = {"@context": "https://schema.org", "@graph": graph}
 
     return {
         "page_title": page_title,
+        "meta_title": page_title,
         "meta_description": meta_desc,
         "keywords": keywords,
+        "focus_keyword": focus_keyword,
         "canonical_url": canonical,
-        "og_title": page_title,
-        "og_description": meta_desc,
+        "meta_robots": meta_robots,
+        "og_title": og_title,
+        "og_description": og_description,
         "og_image": og_image,
         "og_url": canonical,
+        "og_locale": og_locale,
+        "twitter_card": twitter_card,
+        "twitter_title": twitter_title,
+        "twitter_description": twitter_description,
+        "twitter_image": twitter_image,
+        "schema_type": schema_type,
         "json_ld": json_ld,
     }
 

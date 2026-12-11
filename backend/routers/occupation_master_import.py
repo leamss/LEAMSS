@@ -30,6 +30,7 @@ import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from pymongo import UpdateOne
 
 from core.auth import get_current_user
 from core.database import db
@@ -778,107 +779,121 @@ async def commit_seo_excel_upload(
     now = datetime.now(timezone.utc)
     updated_count = 0
     live_rebuilt_count = 0
+    ssg_background_queued = False
+    ssg_queued_count = 0
     skipped_count = 0
     errors: List[str] = []
 
-    # Optional SSG rebuild hook
-    on_verified_hook = None
-    if publish_live:
-        try:
-            from routers.seo_ssg import on_verified_hook as ssg_hook
-            on_verified_hook = ssg_hook
-        except Exception:
-            pass
+    def _parse_cc_and_code(row: pd.Series) -> Optional[tuple[str, str]]:
+        raw_code = str(row.get(mapping["code"]) or "").strip()
+        if not raw_code or raw_code == "nan":
+            return None
+        raw_cc = str(row.get(mapping.get("country_code")) or "").strip().upper() if mapping.get("country_code") else ""
+        if not raw_cc or raw_cc == "NAN":
+            raw_cc = default_cc
+        code = raw_code
+        if "-" in raw_code:
+            parts = raw_code.split("-", 1)
+            if parts[0].upper() in ("AU", "CA", "NZ"):
+                raw_cc = parts[0].upper()
+                code = parts[1].strip()
+        if code.endswith(".0"):
+            code = code[:-2]
+        return (raw_cc, code) if code else None
 
+    def _get_val(row: pd.Series, key: str) -> Optional[str]:
+        if not mapping.get(key):
+            return None
+        val = row.get(mapping[key])
+        if val is None or pd.isna(val):
+            return None
+        s = str(val).strip()
+        return s if s and s != "nan" else None
+
+    # 1. Parse rows upfront and batch-fetch matching occupation_master documents
+    parsed_rows: List[tuple[int, str, str, pd.Series]] = []
+    codes_by_cc: Dict[str, set[str]] = {}
     for idx, row in df.iterrows():
+        parsed = _parse_cc_and_code(row)
+        if not parsed:
+            skipped_count += 1
+            continue
+        raw_cc, code = parsed
+        parsed_rows.append((idx, raw_cc, code, row))
+        codes_by_cc.setdefault(raw_cc, set()).add(code)
+
+    existing_map: Dict[tuple[str, str], Dict[str, Any]] = {}
+    for cc, codes in codes_by_cc.items():
+        async for doc in OCCUPATION_MASTER.find(
+            {"country_code": cc, "code": {"$in": list(codes)}, "status": {"$ne": "superseded"}},
+            {"_id": 1, "country_code": 1, "code": 1, "seo_meta": 1},
+        ):
+            existing_map[(cc, str(doc.get("code") or "").strip())] = doc
+
+    # 2. Build bulk_write updates in memory
+    seo_field_map = [
+        ("meta_title", "meta_title"),
+        ("meta_description", "meta_description"),
+        ("keywords", "keywords"),
+        ("focus_keyword", "focus_keyword"),
+        ("canonical_url", "canonical_url"),
+        ("og_title", "og_title"),
+        ("og_description", "og_description"),
+        ("og_image", "og_image"),
+        ("twitter_title", "twitter_title"),
+        ("twitter_description", "twitter_description"),
+        ("twitter_image", "twitter_image"),
+        ("meta_robots", "meta_robots"),
+        ("schema_type", "schema_type"),
+    ]
+    bulk_ops: List[UpdateOne] = []
+    updated_targets: List[tuple[str, str]] = []
+
+    for idx, raw_cc, code, row in parsed_rows:
         try:
-            raw_code = str(row.get(mapping["code"]) or "").strip()
-            if not raw_code or raw_code == "nan":
-                skipped_count += 1
-                continue
-
-            raw_cc = str(row.get(mapping.get("country_code")) or "").strip().upper() if mapping.get("country_code") else ""
-            if not raw_cc or raw_cc == "NAN":
-                raw_cc = default_cc
-
-            code = raw_code
-            if "-" in raw_code:
-                parts = raw_code.split("-", 1)
-                if parts[0].upper() in ("AU", "CA", "NZ"):
-                    raw_cc = parts[0].upper()
-                    code = parts[1].strip()
-
-            if code.endswith(".0"):
-                code = code[:-2]
-
-            existing = await OCCUPATION_MASTER.find_one(
-                {"country_code": raw_cc, "code": code, "status": {"$ne": "superseded"}}
-            )
+            existing = existing_map.get((raw_cc, code))
             if not existing:
                 skipped_count += 1
                 continue
 
-            # Merge SEO attributes with existing
             cur_seo = dict(existing.get("seo_meta") or {})
+            for src_key, dst_key in seo_field_map:
+                val = _get_val(row, src_key)
+                if val:
+                    cur_seo[dst_key] = val
+                    if src_key == "meta_title":
+                        cur_seo["page_title"] = val
 
-            def _get_val(key):
-                if not mapping.get(key):
-                    return None
-                val = row.get(mapping[key])
-                if val is None or pd.isna(val):
-                    return None
-                s = str(val).strip()
-                return s if s and s != "nan" else None
-
-            meta_title = _get_val("meta_title")
-            meta_desc = _get_val("meta_description")
-            keywords = _get_val("keywords")
-            focus_kw = _get_val("focus_keyword")
-            canonical = _get_val("canonical_url")
-            og_title = _get_val("og_title")
-            og_desc = _get_val("og_description")
-            og_img = _get_val("og_image")
-            tw_title = _get_val("twitter_title")
-            tw_desc = _get_val("twitter_description")
-            tw_img = _get_val("twitter_image")
-            robots = _get_val("meta_robots")
-            schema = _get_val("schema_type")
-
-            if meta_title: cur_seo["meta_title"] = meta_title; cur_seo["page_title"] = meta_title
-            if meta_desc: cur_seo["meta_description"] = meta_desc
-            if keywords: cur_seo["keywords"] = keywords
-            if focus_kw: cur_seo["focus_keyword"] = focus_kw
-            if canonical: cur_seo["canonical_url"] = canonical
-            if og_title: cur_seo["og_title"] = og_title
-            if og_desc: cur_seo["og_description"] = og_desc
-            if og_img: cur_seo["og_image"] = og_img
-            if tw_title: cur_seo["twitter_title"] = tw_title
-            if tw_desc: cur_seo["twitter_description"] = tw_desc
-            if tw_img: cur_seo["twitter_image"] = tw_img
-            if robots: cur_seo["meta_robots"] = robots
-            if schema: cur_seo["schema_type"] = schema
-
-            update_dict: Dict[str, Any] = {
-                "seo_meta": cur_seo,
-                "updated_at": now,
-            }
-
-            await OCCUPATION_MASTER.update_one(
-                {"_id": existing["_id"]},
-                {"$set": update_dict}
+            existing["seo_meta"] = cur_seo
+            bulk_ops.append(
+                UpdateOne(
+                    {"_id": existing["_id"]},
+                    {"$set": {"seo_meta": cur_seo, "updated_at": now}},
+                )
             )
             updated_count += 1
-
-            # Trigger live public page rebuild if requested
-            if publish_live and on_verified_hook:
-                try:
-                    await on_verified_hook(raw_cc, code)
-                    live_rebuilt_count += 1
-                except Exception as ssg_err:  # noqa: BLE001
-                    errors.append(f"{raw_cc}·{code} live rebuild notice: {str(ssg_err)[:100]}")
-
+            updated_targets.append((raw_cc, code))
         except Exception as row_err:  # noqa: BLE001
             errors.append(f"Row {idx + 2}: {str(row_err)[:120]}")
+
+    for i in range(0, len(bulk_ops), 500):
+        await OCCUPATION_MASTER.bulk_write(bulk_ops[i:i + 500], ordered=False)
+
+    # 3. Rebuild static SSG pages without blocking large bulk HTTP requests
+    if publish_live and updated_targets:
+        unique_targets = list(dict.fromkeys(updated_targets))
+        try:
+            from routers.seo_ssg import queue_bulk_ssg_rebuild, regenerate_bulk
+
+            if len(unique_targets) <= 25:
+                ssg_res = await regenerate_bulk(unique_targets)
+                live_rebuilt_count = ssg_res["rebuilt_count"]
+                errors.extend(ssg_res["errors"])
+            else:
+                ssg_queued_count = queue_bulk_ssg_rebuild(unique_targets)
+                ssg_background_queued = True
+        except Exception as ssg_err:  # noqa: BLE001
+            errors.append(f"Live rebuild notice: {str(ssg_err)[:120]}")
 
     # Write audit event
     await db["audit_logs"].insert_one({
@@ -892,6 +907,8 @@ async def commit_seo_excel_upload(
             "total_rows": len(df),
             "updated_count": updated_count,
             "live_rebuilt_count": live_rebuilt_count,
+            "ssg_background_queued": ssg_background_queued,
+            "ssg_queued_count": ssg_queued_count,
             "skipped_count": skipped_count,
             "publish_live": publish_live,
         },
@@ -902,6 +919,8 @@ async def commit_seo_excel_upload(
         "total_rows": len(df),
         "updated_count": updated_count,
         "live_rebuilt_count": live_rebuilt_count,
+        "ssg_background_queued": ssg_background_queued,
+        "ssg_queued_count": ssg_queued_count,
         "skipped_count": skipped_count,
         "errors": errors[:30],
     }
