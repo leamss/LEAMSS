@@ -537,7 +537,7 @@ async def render_occupation_html(country_code: str, code: str) -> Optional[str]:
         if sub491 and sub491.get("total") is not None:
             total_491 = f"{sub491['total']:,}"
 
-        inv_data = migroto_live.get("invitations", {}).get("data", [])
+        inv_data = (migroto_live.get("invitations") or {}).get("data") or []
         for inv in inv_data:
             sc = str(inv.get("subclass"))
             if sc == "189" and is_189_eligible:
@@ -550,9 +550,19 @@ async def render_occupation_html(country_code: str, code: str) -> Optional[str]:
         as_month = eoi.get("as_at_month") or "July 2026"
         eoi_rows = eoi.get("data") or []
 
-    ste = occ.get("state_territory_eligibility") or {}
-    state_ratings = occ.get("state_ratings") or {}
-    state_demand = occ.get("state_demand") or {}
+    raw_ste = occ.get("state_territory_eligibility")
+    if isinstance(raw_ste, dict):
+        ste = raw_ste
+    elif isinstance(raw_ste, list):
+        ste = {
+            str(item.get("state") or item.get("state_code")).upper(): item
+            for item in raw_ste
+            if isinstance(item, dict) and (item.get("state") or item.get("state_code"))
+        }
+    else:
+        ste = {}
+    state_ratings = occ.get("state_ratings") if isinstance(occ.get("state_ratings"), dict) else {}
+    state_demand = occ.get("state_demand") if isinstance(occ.get("state_demand"), dict) else {}
     live_progs = (migroto_live or {}).get("state_programs") or []
 
     state_order = [
@@ -578,7 +588,8 @@ async def render_occupation_html(country_code: str, code: str) -> Optional[str]:
                 "subclass": live.get("subclass") or "190 & 491",
             })
         else:
-            s = ste.get(st["code"]) or {}
+            raw_s = ste.get(st["code"])
+            s = raw_s if isinstance(raw_s, dict) else {}
             el190 = s.get("eligible_190", True)
             el491 = s.get("eligible_491", True)
             rating = s.get("rating") or state_ratings.get(st["code"]) or "NS"
