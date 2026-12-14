@@ -113,6 +113,67 @@ export default function TeamAttendanceHistory() {
   const [selectedEmployeeForActivityAudit, setSelectedEmployeeForActivityAudit] = useState(null);
   const [accessError, setAccessError] = useState(null);
 
+  // HR / Manager direct offline activity adjustment (single or bulk Wi-Fi outage)
+  const [showAdjustModal, setShowAdjustModal] = useState(false);
+  const [adjustUserIds, setAdjustUserIds] = useState([]);
+  const [adjustDate, setAdjustDate] = useState(targetDate);
+  const [adjustActivity, setAdjustActivity] = useState('personal_work');
+  const [adjustStart, setAdjustStart] = useState('');
+  const [adjustEnd, setAdjustEnd] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustSubmitting, setAdjustSubmitting] = useState(false);
+
+  const openAdjustModal = (rec = null) => {
+    setAdjustDate(rec?.date || targetDate);
+    setAdjustUserIds(rec?.user_id ? [rec.user_id] : []);
+    setAdjustActivity('personal_work');
+    setAdjustStart('');
+    setAdjustEnd('');
+    setAdjustReason('');
+    setShowAdjustModal(true);
+  };
+
+  const handleSaveOfflineAdjustment = async () => {
+    if (!adjustUserIds.length) {
+      toast.error('Please select at least one employee');
+      return;
+    }
+    if (!adjustStart || !adjustEnd || adjustStart >= adjustEnd) {
+      toast.error('End time must be after start time');
+      return;
+    }
+    if (adjustReason.trim().length < 5) {
+      toast.error('Reason must be at least 5 characters');
+      return;
+    }
+    setAdjustSubmitting(true);
+    try {
+      const token = localStorage.getItem('token');
+      const r = await axios.post(
+        `${API}/attendance/activity/admin-adjust`,
+        {
+          user_ids: adjustUserIds,
+          date: adjustDate,
+          activity: adjustActivity,
+          start_time: adjustStart,
+          end_time: adjustEnd,
+          reason: adjustReason.trim(),
+        },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      toast.success(`✅ Recorded offline status for ${r.data.updated_count} employee${r.data.updated_count > 1 ? 's' : ''}`);
+      if (r.data.skipped_count > 0) {
+        toast.info(`Skipped ${r.data.skipped_count} employee(s) who had not punched in on ${adjustDate}.`);
+      }
+      setShowAdjustModal(false);
+      fetchHistory(true);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to record offline status');
+    } finally {
+      setAdjustSubmitting(false);
+    }
+  };
+
   const fetchHistory = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
     else setRefreshing(true);
@@ -530,6 +591,11 @@ export default function TeamAttendanceHistory() {
                     {rg.was_auto_punched_out && (
                       <span className="text-amber-800 font-medium mr-2">Auto Out was {fmtTimeDisplay(rg.system_punch_out_at) || '11:00 pm'}</span>
                     )}
+                    {rg.request_type === 'activity_correction' && (
+                      <span className="font-mono font-semibold text-rose-800 mr-2">
+                        Status: {rg.activity_label || rg.activity} ({rg.activity_start_time} – {rg.activity_end_time})
+                      </span>
+                    )}
                     {rg.correct_punch_in && <span className="font-mono font-semibold text-purple-800 mr-2">Requested Real In: {rg.correct_punch_in}</span>}
                     {rg.correct_punch_out && <span className="font-mono font-semibold text-sky-800 mr-2">Requested Real Out: {rg.correct_punch_out}</span>}
                     <span>· Reason: {rg.reason}</span>
@@ -569,9 +635,21 @@ export default function TeamAttendanceHistory() {
               Punch In & Work Hours History ({records.length} Record{records.length !== 1 ? 's' : ''})
             </h3>
           </div>
-          <span className="text-xs text-slate-500">
-            Date: <strong>{targetDate}</strong>
-          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openAdjustModal(null)}
+              className="h-7 text-[11px] border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 font-semibold"
+              title="Record missed status (e.g., Personal Work or Wi-Fi outage) without disrupting active punch-ins"
+              data-testid="record-offline-status-btn"
+            >
+              <Clock className="h-3 w-3 mr-1" /> Record Offline Status
+            </Button>
+            <span className="text-xs text-slate-500">
+              Date: <strong>{targetDate}</strong>
+            </span>
+          </div>
         </div>
 
         {loading ? (
@@ -1066,6 +1144,16 @@ export default function TeamAttendanceHistory() {
                           <Button
                             variant="outline"
                             size="sm"
+                            onClick={() => openAdjustModal(rec)}
+                            className="h-7 text-[11px] text-rose-800 hover:text-rose-900 bg-rose-50 hover:bg-rose-100 border-rose-300 px-2"
+                            title="Record missed status (e.g. Personal Work during Wi-Fi outage)"
+                            data-testid={`offline-status-btn-${rec.id}`}
+                          >
+                            <Clock className="h-3 w-3 mr-1 text-rose-600" /> Adjust
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
                             onClick={() => setSelectedEmployeeForActivityAudit({
                               userId: rec.user_id,
                               userName: rec.employee_name,
@@ -1475,6 +1563,143 @@ export default function TeamAttendanceHistory() {
           department={selectedEmployeeForActivityAudit.department}
           initialDate={selectedEmployeeForActivityAudit.date}
         />
+      )}
+
+      {/* ── HR / MANAGER OFFLINE STATUS ADJUSTMENT MODAL ── */}
+      {showAdjustModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={() => setShowAdjustModal(false)}>
+          <Card className="max-w-lg w-full p-5 bg-white space-y-4 shadow-2xl rounded-2xl" onClick={(e) => e.stopPropagation()} data-testid="hr-offline-adjust-modal">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-rose-600" /> Record Offline Status / Activity Adjustment
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Safely inserts a missed status block (e.g., Personal Work during Wi-Fi outage) without disrupting live punched-in sessions.
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowAdjustModal(false)} className="text-slate-400 hover:text-slate-600 text-sm">✕</button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-700 uppercase">Employees ({adjustUserIds.length} selected)</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allPunchedIds = records.map((r) => r.user_id).filter(Boolean);
+                      setAdjustUserIds(adjustUserIds.length === allPunchedIds.length ? [] : allPunchedIds);
+                    }}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    {adjustUserIds.length === records.length && records.length > 0 ? 'Clear all' : `Select all punched-in (${records.length})`}
+                  </button>
+                </div>
+                <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2 space-y-1 bg-slate-50">
+                  {records.length === 0 ? (
+                    <p className="text-slate-400 italic p-1">No punched-in records loaded for {adjustDate}.</p>
+                  ) : (
+                    records.map((r) => {
+                      const checked = adjustUserIds.includes(r.user_id);
+                      return (
+                        <label key={r.user_id} className="flex items-center gap-2 px-2 py-1 rounded hover:bg-white cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setAdjustUserIds((prev) =>
+                                checked ? prev.filter((id) => id !== r.user_id) : [...prev, r.user_id]
+                              )
+                            }
+                          />
+                          <span className="font-medium text-slate-800">{r.employee_name}</span>
+                          <span className="text-slate-400 font-mono text-[10px]">{r.employee_id}</span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 uppercase">Date</label>
+                  <input
+                    type="date"
+                    value={adjustDate}
+                    max={getTodayStr()}
+                    onChange={(e) => setAdjustDate(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 uppercase">Status / Activity</label>
+                  <select
+                    value={adjustActivity}
+                    onChange={(e) => setAdjustActivity(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="personal_work">Personal Work (Non-Working)</option>
+                    <option value="break">Tea / Short Break</option>
+                    <option value="long_break">Lunch / Long Break</option>
+                    <option value="meeting">In Meeting</option>
+                    <option value="discussion">Discussion / Collab</option>
+                    <option value="client_call">Client Call / Consultation</option>
+                    <option value="training">Training / Learning</option>
+                    <option value="working">Desk Work / General</option>
+                    <option value="other">Other Work</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 uppercase">From Time *</label>
+                  <input
+                    type="time"
+                    value={adjustStart}
+                    onChange={(e) => setAdjustStart(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 uppercase">To Time *</label>
+                  <input
+                    type="time"
+                    value={adjustEnd}
+                    onChange={(e) => setAdjustEnd(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700 uppercase">Reason / Audit Note *</label>
+                <textarea
+                  value={adjustReason}
+                  onChange={(e) => setAdjustReason(e.target.value)}
+                  rows={2}
+                  placeholder="e.g., Office Wi-Fi down; employee stepped out for personal work 10:30–11:15"
+                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <Button type="button" variant="outline" size="sm" onClick={() => setShowAdjustModal(false)}>Cancel</Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleSaveOfflineAdjustment}
+                  disabled={adjustSubmitting || !adjustUserIds.length || !adjustStart || !adjustEnd || adjustReason.trim().length < 5}
+                  className="bg-rose-600 hover:bg-rose-700 text-white"
+                >
+                  {adjustSubmitting ? 'Recording...' : 'Record Offline Status'}
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </div>
       )}
     </div>
   );

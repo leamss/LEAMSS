@@ -1136,6 +1136,9 @@ const RegularizeModal = ({ initialDate, initialType, onClose, onSuccess }) => {
   const [requestType, setRequestType] = useState(initialType || 'missed_punch');
   const [punchIn, setPunchIn] = useState('');
   const [punchOut, setPunchOut] = useState('');
+  const [activity, setActivity] = useState('personal_work');
+  const [actStart, setActStart] = useState('');
+  const [actEnd, setActEnd] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const showPunchInInput = ['missed_punch', 'wrong_time', 'system_error_punch_in', 'system_error'].includes(requestType);
@@ -1154,6 +1157,16 @@ const RegularizeModal = ({ initialDate, initialType, onClose, onSuccess }) => {
       toast.error('Please enter your real Punch In time');
       return;
     }
+    if (requestType === 'activity_correction') {
+      if (!actStart || !actEnd) {
+        toast.error('Please enter both From Time and To Time');
+        return;
+      }
+      if (actStart >= actEnd) {
+        toast.error('To Time must be after From Time');
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       const token = localStorage.getItem('token');
@@ -1163,6 +1176,9 @@ const RegularizeModal = ({ initialDate, initialType, onClose, onSuccess }) => {
         request_type: requestType,
         correct_punch_in: showPunchInInput && punchIn ? punchIn : null,
         correct_punch_out: showPunchOutInput && punchOut ? punchOut : null,
+        activity: requestType === 'activity_correction' ? activity : null,
+        activity_start_time: requestType === 'activity_correction' ? actStart : null,
+        activity_end_time: requestType === 'activity_correction' ? actEnd : null,
       }, { headers: { Authorization: `Bearer ${token}` } });
       toast.success('✅ Regularization submitted for manager / HR audit approval');
       onSuccess();
@@ -1185,6 +1201,7 @@ const RegularizeModal = ({ initialDate, initialType, onClose, onSuccess }) => {
           <div>
             <label className="text-xs font-semibold text-slate-700 uppercase">Type</label>
             <select value={requestType} onChange={(e) => setRequestType(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm" data-testid="reg-type">
+              <option value="activity_correction">Missed Status / Activity Update (e.g. Wi-Fi Down / Personal Work)</option>
               <option value="auto_punch_out_correction">Auto Punch-Out (11:00 PM) — Enter Real Out Time</option>
               <option value="system_error_punch_in">Technical / System Error on Punch In</option>
               <option value="system_error">Technical / System Error (In & Out)</option>
@@ -1193,6 +1210,34 @@ const RegularizeModal = ({ initialDate, initialType, onClose, onSuccess }) => {
               <option value="lwp_dispute">LWP dispute (was on duty)</option>
             </select>
           </div>
+          {requestType === 'activity_correction' && (
+            <div className="space-y-2 bg-rose-50/60 border border-rose-200 rounded-lg p-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 uppercase">Status / Activity *</label>
+                <select value={activity} onChange={(e) => setActivity(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm bg-white" data-testid="reg-activity">
+                  <option value="personal_work">Personal Work (Non-Working)</option>
+                  <option value="break">Tea / Short Break</option>
+                  <option value="long_break">Lunch / Long Break</option>
+                  <option value="meeting">In Meeting</option>
+                  <option value="discussion">Discussion / Collab</option>
+                  <option value="client_call">Client Call / Consultation</option>
+                  <option value="training">Training / Learning</option>
+                  <option value="working">Desk Work / General</option>
+                  <option value="other">Other Work</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 uppercase">From Time *</label>
+                  <input type="time" value={actStart} onChange={(e) => setActStart(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm bg-white" data-testid="reg-act-start" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 uppercase">To Time *</label>
+                  <input type="time" value={actEnd} onChange={(e) => setActEnd(e.target.value)} className="w-full mt-1 px-3 py-2 border rounded text-sm bg-white" data-testid="reg-act-end" />
+                </div>
+              </div>
+            </div>
+          )}
           {(showPunchInInput || showPunchOutInput) && (
             <div className="space-y-2">
               <div className={`grid ${showPunchInInput && showPunchOutInput ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>

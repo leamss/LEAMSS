@@ -62,6 +62,33 @@ const getCurrentIstHour = () => {
   }
 };
 
+const OFFLINE_QUEUE_KEY = 'leamss_offline_activity_queue';
+
+const readOfflineQueue = () => {
+  try {
+    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+};
+
+const writeOfflineQueue = (items) => {
+  try {
+    if (!items || items.length === 0) {
+      localStorage.removeItem(OFFLINE_QUEUE_KEY);
+    } else {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(items));
+    }
+  } catch (_) {}
+};
+
+const isNetworkFailure = (err) => {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  return !err?.response && Boolean(err?.request || err?.code === 'ERR_NETWORK' || err?.message === 'Network Error');
+};
+
 // High-precision street/building level reverse geocoding via OpenStreetMap Nominatim zoom=18
 const reverseGeocode = async (lat, lng) => {
   try {
@@ -127,14 +154,25 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
   const [regType, setRegType] = useState('auto_punch_out_correction');
   const [regPunchIn, setRegPunchIn] = useState('');
   const [regPunchOut, setRegPunchOut] = useState('');
+  const [regActivity, setRegActivity] = useState('personal_work');
+  const [regActStart, setRegActStart] = useState('');
+  const [regActEnd, setRegActEnd] = useState('');
   const [regReason, setRegReason] = useState('');
   const [regSubmitting, setRegSubmitting] = useState(false);
+  const [offlineQueueCount, setOfflineQueueCount] = useState(() => {
+    const today = getTodayIstStr();
+    return readOfflineQueue().filter((q) => q.date === today).length;
+  });
+  const flushingQueueRef = useRef(false);
 
   const openRegModal = (dateStr, typeStr) => {
     setRegDate(dateStr || data?.last_auto_punch_out_date || data?.today || getTodayIstStr());
-    setRegType(typeStr || (data?.last_auto_punch_out_date ? 'auto_punch_out_correction' : 'system_error_punch_in'));
+    setRegType(typeStr || (data?.last_auto_punch_out_date ? 'auto_punch_out_correction' : 'activity_correction'));
     setRegPunchIn('');
     setRegPunchOut('');
+    setRegActivity('personal_work');
+    setRegActStart('');
+    setRegActEnd('');
     setRegReason('');
     setShowRegModal(true);
   };
@@ -152,6 +190,16 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       toast.error('Please enter your real Punch In time');
       return;
     }
+    if (regType === 'activity_correction') {
+      if (!regActStart || !regActEnd) {
+        toast.error('Please enter both From Time and To Time for the missed status');
+        return;
+      }
+      if (regActStart >= regActEnd) {
+        toast.error('To Time must be after From Time');
+        return;
+      }
+    }
     setRegSubmitting(true);
     try {
       const token = localStorage.getItem('token');
@@ -161,6 +209,9 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         request_type: regType,
         correct_punch_in: ['missed_punch', 'wrong_time', 'system_error_punch_in', 'system_error'].includes(regType) && regPunchIn ? regPunchIn : null,
         correct_punch_out: ['missed_punch', 'wrong_time', 'auto_punch_out_correction', 'system_error'].includes(regType) && regPunchOut ? regPunchOut : null,
+        activity: regType === 'activity_correction' ? regActivity : null,
+        activity_start_time: regType === 'activity_correction' ? regActStart : null,
+        activity_end_time: regType === 'activity_correction' ? regActEnd : null,
       }, { headers: { Authorization: `Bearer ${token}` } });
       toast.success('✅ Regularization submitted to your Manager / HR Head for approval');
       setShowRegModal(false);
@@ -179,6 +230,68 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     dataRef.current = data;
   }, [data]);
 
+  const flushOfflineActivityQueue = useCallback(async (userIdOverride = null) => {
+    if (flushingQueueRef.current) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const today = getTodayIstStr();
+    const allItems = readOfflineQueue().filter((item) => item.date === today);
+    const activeUserId = userIdOverride || dataRef.current?.log?.user_id || null;
+    const targetItems = activeUserId
+      ? allItems.filter((item) => !item.user_id || item.user_id === activeUserId)
+      : allItems;
+    if (targetItems.length === 0) {
+      writeOfflineQueue(allItems);
+      setOfflineQueueCount(allItems.length);
+      return false;
+    }
+
+    flushingQueueRef.current = true;
+    const token = localStorage.getItem('token');
+    let syncedCount = 0;
+    const failedIds = new Set();
+
+    try {
+      const sorted = [...targetItems].sort((a, b) => String(a.occurred_at).localeCompare(String(b.occurred_at)));
+      for (const item of sorted) {
+        try {
+          await axios.post(`${API}/attendance/activity/change`, {
+            activity: item.activity,
+            notes: item.notes ?? null,
+            occurred_at: item.occurred_at,
+            offline_queued: true,
+            ip_address: item.loc?.ip_address,
+            latitude: item.loc?.latitude,
+            longitude: item.loc?.longitude,
+            accuracy: item.loc?.accuracy,
+            location_label: item.loc?.location_label,
+            maps_url: item.loc?.maps_url,
+          }, { headers: { Authorization: `Bearer ${token}` } });
+          syncedCount += 1;
+        } catch (err) {
+          if (isNetworkFailure(err)) {
+            failedIds.add(item.id);
+            break;
+          }
+          // Server rejected permanently (e.g. already punched out) — drop stale item
+        }
+      }
+      const remaining = readOfflineQueue().filter((item) => {
+        if (item.date !== today) return false;
+        if (failedIds.has(item.id)) return true;
+        return !targetItems.some((t) => t.id === item.id);
+      });
+      writeOfflineQueue(remaining);
+      setOfflineQueueCount(remaining.length);
+      if (syncedCount > 0) {
+        toast.success(`🔄 Synced ${syncedCount} offline status update${syncedCount > 1 ? 's' : ''} to attendance log!`);
+        return true;
+      }
+      return false;
+    } finally {
+      flushingQueueRef.current = false;
+    }
+  }, []);
+
   const fetchStatus = useCallback(async () => {
     lastFetchRef.current = Date.now();
     try {
@@ -187,6 +300,15 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         headers: { Authorization: `Bearer ${token}` },
       });
       setData(r.data);
+      if (r.data?.log?.user_id) {
+        const synced = await flushOfflineActivityQueue(r.data.log.user_id);
+        if (synced) {
+          const r2 = await axios.get(`${API}/attendance/current-status`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          setData(r2.data);
+        }
+      }
       if (r.data?.next_week_shift?.id) {
         setSelectedShiftId(r.data.next_week_shift.id);
       }
@@ -203,7 +325,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
     } finally {
       setLoading(false);
     }
-  }, [onOpenShiftSchedule]);
+  }, [onOpenShiftSchedule, flushOfflineActivityQueue]);
 
   const getLocation = useCallback(() => acquireFreshLocation({ forceIpRefresh: false }), []);
 
@@ -237,9 +359,14 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         fetchStatus();
       }
     };
+    const onOnlineSync = async () => {
+      const synced = await flushOfflineActivityQueue();
+      if (synced) fetchStatus();
+    };
     window.addEventListener('shift_updated', onShiftUpdate);
     window.addEventListener('live_location_ping_sent', onLivePing);
     window.addEventListener('focus', onResumeRefresh);
+    window.addEventListener('online', onOnlineSync);
     document.addEventListener('visibilitychange', onResumeRefresh);
 
     // Pre-warm location on load
@@ -257,10 +384,11 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       window.removeEventListener('shift_updated', onShiftUpdate);
       window.removeEventListener('live_location_ping_sent', onLivePing);
       window.removeEventListener('focus', onResumeRefresh);
+      window.removeEventListener('online', onOnlineSync);
       document.removeEventListener('visibilitychange', onResumeRefresh);
       mounted = false;
     };
-  }, [fetchStatus, getLocation]);
+  }, [fetchStatus, getLocation, flushOfflineActivityQueue]);
 
   const handlePunchIn = async (workMode = 'office') => {
     setPunching(true);
@@ -405,8 +533,28 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         sendLiveLocationPing({ source: 'activity_change', force: false }).catch(() => {});
       }
     } catch (e) {
-      if (prevSnapshot) setData(prevSnapshot);
-      toast.error(e.response?.data?.detail || 'Failed to switch activity');
+      if (isNetworkFailure(e)) {
+        const today = getTodayIstStr();
+        const queued = {
+          id: `oq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          user_id: prevSnapshot?.log?.user_id || null,
+          date: today,
+          activity: activityId,
+          notes: note ?? null,
+          occurred_at: optimisticStartedAt,
+          loc: getCachedLocation(300000) || (detectedLocation?.latitude ? detectedLocation : {}) || {},
+        };
+        const nextQueue = [...readOfflineQueue().filter((q) => q.date === today), queued];
+        writeOfflineQueue(nextQueue);
+        setOfflineQueueCount(nextQueue.length);
+        toast.warning(`Wi-Fi offline — "${optimisticMeta.label || activityId}" saved locally`, {
+          description: 'It will auto-sync to your attendance log as soon as internet reconnects.',
+          duration: 6000,
+        });
+      } else {
+        if (prevSnapshot) setData(prevSnapshot);
+        toast.error(e.response?.data?.detail || 'Failed to switch activity');
+      }
     } finally {
       setChangingActivity(false);
     }
@@ -954,6 +1102,20 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                             <span className="text-[11px] text-slate-500 italic max-w-xs truncate" title={data.current_activity_notes}>
                               “{data.current_activity_notes}”
                             </span>
+                          )}
+                          {offlineQueueCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const synced = await flushOfflineActivityQueue();
+                                if (synced) await fetchStatus();
+                                else toast.info('Waiting for internet connection to sync offline status updates.');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-semibold hover:bg-amber-200 cursor-pointer"
+                              title="Offline status updates saved locally; click to sync now"
+                            >
+                              ⏳ {offlineQueueCount} offline update{offlineQueueCount > 1 ? 's' : ''} pending sync
+                            </button>
                           )}
                         </div>
 
@@ -1843,6 +2005,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                   onChange={(e) => setRegType(e.target.value)}
                   className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
                 >
+                  <option value="activity_correction">Missed Status / Activity Update (e.g. Wi-Fi Down / Personal Work)</option>
                   <option value="auto_punch_out_correction">Auto Punch-Out (11:00 PM) — Enter Real Out Time</option>
                   <option value="system_error_punch_in">Technical / System Error on Punch In</option>
                   <option value="system_error">Technical / System Error (In &amp; Out)</option>
@@ -1851,6 +2014,51 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                   <option value="lwp_dispute">LWP dispute (was on duty)</option>
                 </select>
               </div>
+              {regType === 'activity_correction' && (
+                <div className="space-y-2 bg-rose-50/50 border border-rose-200 rounded-xl p-3">
+                  <div>
+                    <label className="font-semibold text-slate-700 uppercase">Status / Activity *</label>
+                    <select
+                      value={regActivity}
+                      onChange={(e) => setRegActivity(e.target.value)}
+                      className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                    >
+                      <option value="personal_work">Personal Work (Non-Working)</option>
+                      <option value="break">Tea / Short Break</option>
+                      <option value="long_break">Lunch / Long Break</option>
+                      <option value="meeting">In Meeting</option>
+                      <option value="discussion">Discussion / Collab</option>
+                      <option value="client_call">Client Call / Consultation</option>
+                      <option value="training">Training / Learning</option>
+                      <option value="working">Desk Work / General</option>
+                      <option value="other">Other Work</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="font-semibold text-slate-700 uppercase">From Time *</label>
+                      <input
+                        type="time"
+                        value={regActStart}
+                        onChange={(e) => setRegActStart(e.target.value)}
+                        className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 uppercase">To Time *</label>
+                      <input
+                        type="time"
+                        value={regActEnd}
+                        onChange={(e) => setRegActEnd(e.target.value)}
+                        className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-rose-900">
+                    Your live punch-in session will not be interrupted. Once approved, Personal Work or excess breaks automatically adjust your shift requirement.
+                  </p>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 {['missed_punch', 'wrong_time', 'system_error_punch_in', 'system_error'].includes(regType) && (
                   <div className={regType === 'system_error_punch_in' ? 'col-span-2' : ''}>

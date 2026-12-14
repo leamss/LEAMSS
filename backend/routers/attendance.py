@@ -17,7 +17,7 @@ import time
 import uuid
 from datetime import datetime, timezone, timedelta, date
 from io import BytesIO
-from typing import Optional
+from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -32,7 +32,7 @@ from core.database import (
     overtime_requests_col, wfh_requests_col, wfh_acknowledgements_col, flexi_time_requests_col,
 )
 from core.attendance_activity_service import (
-    ACTIVITIES, get_activity_meta, compute_activity_summary,
+    ACTIVITIES, get_activity_meta, compute_activity_summary, splice_activity_interval,
     generate_ai_efficiency_advisor, fmt_mins_to_str,
     generate_rule_based_ai_insights,
     generate_company_business_ai_report,
@@ -114,6 +114,9 @@ class RegularizeRequest(BaseModel):
     request_type: str = Field(default="missed_punch")
     correct_punch_in: Optional[str] = None
     correct_punch_out: Optional[str] = None
+    activity: Optional[str] = None
+    activity_start_time: Optional[str] = None  # HH:MM
+    activity_end_time: Optional[str] = None    # HH:MM
 
 
 class RegularizationDecide(BaseModel):
@@ -128,7 +131,7 @@ class ShiftSelectPayload(BaseModel):
 
 
 class ActivityChangeRequest(BaseModel):
-    activity: str = Field(default="working")  # working | meeting | break | long_break | discussion | client_call | training | other
+    activity: str = Field(default="working")  # working | meeting | break | long_break | discussion | client_call | training | personal_work | other
     notes: Optional[str] = None
     ip_address: Optional[str] = None
     custom_label: Optional[str] = None
@@ -137,6 +140,17 @@ class ActivityChangeRequest(BaseModel):
     accuracy: Optional[float] = None
     location_label: Optional[str] = None
     maps_url: Optional[str] = None
+    occurred_at: Optional[str] = None  # ISO timestamp captured offline
+    offline_queued: bool = False
+
+
+class AdminActivityAdjustRequest(BaseModel):
+    user_ids: List[str] = Field(min_length=1)
+    date: Optional[str] = None  # YYYY-MM-DD, defaults to today IST
+    activity: str = Field(default="personal_work")
+    start_time: str  # HH:MM
+    end_time: str    # HH:MM
+    reason: str = Field(min_length=5)
 
 
 class LocationPingRequest(BaseModel):
@@ -1294,6 +1308,50 @@ async def change_activity(
     timeline = list(log.get("activity_timeline") or [])
     prev_duration_mins = 0
 
+    # Resolve effective switch timestamp (supports offline-queued clicks replayed on reconnect)
+    effective_dt = now_local
+    act_source = "portal_web"
+    if payload.offline_queued and payload.occurred_at:
+        try:
+            parsed_occ = datetime.fromisoformat(str(payload.occurred_at))
+            if parsed_occ.tzinfo is None:
+                parsed_occ = parsed_occ.replace(tzinfo=IST_TIMEZONE)
+            else:
+                parsed_occ = parsed_occ.astimezone(IST_TIMEZONE)
+            pin_dt = datetime.fromisoformat(log["punch_in_at"])
+            if pin_dt.tzinfo is None:
+                pin_dt = pin_dt.replace(tzinfo=IST_TIMEZONE)
+            if parsed_occ.strftime("%Y-%m-%d") == today_str and parsed_occ >= pin_dt and parsed_occ <= now_local + timedelta(seconds=90):
+                effective_dt = min(parsed_occ, now_local)
+                act_source = "offline_queued"
+        except Exception:
+            effective_dt = now_local
+
+    # If an offline switch happened strictly earlier than an already-synced online switch,
+    # do not overwrite the newer live status; let the client drop the stale queued item cleanly.
+    if act_source == "offline_queued" and curr_started:
+        try:
+            curr_started_chk = datetime.fromisoformat(curr_started)
+            if curr_started_chk.tzinfo is None:
+                curr_started_chk = curr_started_chk.replace(tzinfo=IST_TIMEZONE)
+            if effective_dt < curr_started_chk:
+                summary_existing = compute_activity_summary(timeline, curr_act, curr_started, now_local)
+                return {
+                    "success": True,
+                    "skipped_out_of_order": True,
+                    "current_activity": curr_act,
+                    "current_activity_meta": get_activity_meta(curr_act),
+                    "current_activity_started_at": curr_started,
+                    "activity_summary": summary_existing,
+                    "activity_timeline": timeline,
+                    "excess_break_minutes": summary_existing.get("excess_break_minutes", 0),
+                    "personal_work_minutes": summary_existing.get("personal_work_minutes", 0),
+                    "extra_required_minutes": summary_existing.get("extra_work_required_minutes", 0),
+                    "expected_clock_out_at": log.get("expected_clock_out_at"),
+                }
+        except Exception:
+            pass
+
     settings = await get_settings()
     act_loc, active_shift = await asyncio.gather(
         _resolve_location_snapshot(
@@ -1317,25 +1375,29 @@ async def change_activity(
             started_dt = datetime.fromisoformat(curr_started)
             if started_dt.tzinfo is None:
                 started_dt = started_dt.replace(tzinfo=IST_TIMEZONE)
-            prev_duration_mins = max(0, int((now_local - started_dt).total_seconds() // 60))
-            timeline.append({
+            prev_duration_mins = max(0, int((effective_dt - started_dt).total_seconds() // 60))
+            seg = {
                 "activity": curr_act,
                 "label": get_activity_meta(curr_act).get("label", curr_act),
                 "started_at": curr_started,
-                "ended_at": now_local.isoformat(),
+                "ended_at": effective_dt.isoformat(),
                 "duration_minutes": prev_duration_mins,
                 "duration_str": fmt_mins_to_str(prev_duration_mins),
                 "notes": log.get("current_activity_notes") or "",
                 "ip_address": in_ip,
-            })
+            }
+            if act_source == "offline_queued":
+                seg["offline_queued"] = True
+                seg["source"] = "offline_queued"
+            timeline.append(seg)
         except Exception as e:
             logger.warning(f"Error closing previous activity: {e}")
 
-    summary = compute_activity_summary(timeline, new_act, now_local.isoformat(), now_local)
+    summary = compute_activity_summary(timeline, new_act, effective_dt.isoformat(), now_local)
 
     update_activity_fields = {
         "current_activity": new_act,
-        "current_activity_started_at": now_local.isoformat(),
+        "current_activity_started_at": effective_dt.isoformat(),
         "current_activity_notes": payload.notes,
         "activity_timeline": timeline,
         "activity_summary": summary,
@@ -1368,9 +1430,9 @@ async def change_activity(
         "department": current_user.get("department"),
         "designation": current_user.get("designation") or current_user.get("role"),
         "date": today_str,
-        "timestamp": now_local.isoformat(),
-        "readable_time": now_local.strftime("%I:%M %p"),
-        "readable_date_time": now_local.strftime("%d %b %Y, %I:%M %p"),
+        "timestamp": effective_dt.isoformat(),
+        "readable_time": effective_dt.strftime("%I:%M %p"),
+        "readable_date_time": effective_dt.strftime("%d %b %Y, %I:%M %p"),
         "previous_activity": curr_act,
         "previous_activity_label": get_activity_meta(curr_act).get("label", curr_act),
         "previous_duration_minutes": prev_duration_mins,
@@ -1381,7 +1443,9 @@ async def change_activity(
         "notes": payload.notes,
         "custom_label": payload.custom_label,
         "ip_address": in_ip,
-        "source": "portal_web",
+        "source": act_source,
+        "offline_queued": act_source == "offline_queued",
+        "synced_at": now_local.isoformat() if act_source == "offline_queued" else None,
         "created_at": datetime.now(timezone.utc),
     }
 
@@ -1416,7 +1480,7 @@ async def change_activity(
         "success": True,
         "current_activity": new_act,
         "current_activity_meta": get_activity_meta(new_act),
-        "current_activity_started_at": now_local.isoformat(),
+        "current_activity_started_at": effective_dt.isoformat(),
         "previous_activity": curr_act,
         "previous_duration_str": fmt_mins_to_str(prev_duration_mins),
         "activity_summary": summary,
@@ -1427,6 +1491,331 @@ async def change_activity(
         "expected_clock_out_at": update_activity_fields.get("expected_clock_out_at"),
         "mid_shift_checkpoint": ping_result.get("checkpoint") if ping_result else None,
         "audit_entry": {k: v for k, v in audit_entry.items() if k != "_id"},
+    }
+
+
+def _parse_hhmm_on_date(d: date, hhmm: str) -> datetime:
+    """Parse HH:MM string on a specific date in IST timezone."""
+    try:
+        parts = str(hhmm or "").strip().split(":")
+        if len(parts) < 2:
+            raise ValueError("Invalid HH:MM")
+        h, m = int(parts[0]), int(parts[1])
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            raise ValueError("Hour/minute out of range")
+        return datetime(d.year, d.month, d.day, h, m, tzinfo=IST_TIMEZONE)
+    except Exception:
+        raise HTTPException(status_code=400, detail=f"Invalid time format '{hhmm}' (expected HH:MM)")
+
+
+async def _apply_activity_adjustment(
+    *,
+    target_user_id: str,
+    target_date_str: str,
+    activity: str,
+    start_time_str: str,
+    end_time_str: str,
+    reason: str,
+    approved_by: dict,
+    source: str,
+    reg_id: Optional[str] = None,
+    decision_note: Optional[str] = None,
+) -> dict:
+    """Shared non-destructive helper for retroactive activity regularization and HR/Manager overrides.
+
+    Never resets or disrupts an active punched-in employee's punch_in_at or running session.
+    """
+    if activity not in ACTIVITIES and activity != "other":
+        raise HTTPException(status_code=400, detail=f"Unsupported activity '{activity}'")
+
+    d = parse_date(target_date_str)
+    interval_start = _parse_hhmm_on_date(d, start_time_str)
+    interval_end = _parse_hhmm_on_date(d, end_time_str)
+    if interval_start >= interval_end:
+        raise HTTPException(status_code=400, detail="End time must be after start time.")
+
+    existing_log = await attendance_logs_col.find_one(
+        {"user_id": target_user_id, "date": target_date_str}, {"_id": 0}
+    )
+    if not existing_log or not existing_log.get("punch_in_at"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Employee has not punched in on {target_date_str}. Use Missed Punch regularization instead.",
+        )
+
+    now_local = now_ist()
+    try:
+        spliced = splice_activity_interval(
+            timeline=list(existing_log.get("activity_timeline") or []),
+            current_activity=existing_log.get("current_activity"),
+            current_activity_started_at=existing_log.get("current_activity_started_at"),
+            punch_in_at=existing_log.get("punch_in_at"),
+            punch_out_at=existing_log.get("punch_out_at"),
+            new_activity=activity,
+            interval_start=interval_start,
+            interval_end=interval_end,
+            notes=reason,
+            source=source,
+            ip_address=existing_log.get("punch_in_ip"),
+            current_activity_notes=existing_log.get("current_activity_notes"),
+            now_dt=now_local,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    settings = await get_settings()
+    active_shift = await get_employee_active_shift(target_user_id, d)
+    exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+    configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
+    daily_target = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+
+    summary = spliced["activity_summary"]
+    extra_req = int(summary.get("extra_work_required_minutes", 0) or 0)
+    personal_mins = int(summary.get("personal_work_minutes", 0) or 0)
+    excess_break_mins = int(summary.get("excess_break_minutes", 0) or 0)
+    actual_break_mins = int(summary.get("total_break_minutes", 0) or 0)
+
+    set_fields = {
+        "activity_timeline": spliced["activity_timeline"],
+        "current_activity": spliced["current_activity"],
+        "current_activity_started_at": spliced["current_activity_started_at"],
+        "activity_summary": summary,
+        "actual_break_minutes": actual_break_mins,
+        "excess_break_minutes": excess_break_mins,
+        "personal_work_minutes": personal_mins,
+        "extra_required_minutes": extra_req,
+        "has_activity_regularization": True,
+        "updated_at": datetime.now(timezone.utc),
+    }
+
+    try:
+        p_in = datetime.fromisoformat(existing_log["punch_in_at"])
+        if p_in.tzinfo is None:
+            p_in = p_in.replace(tzinfo=IST_TIMEZONE)
+        set_fields["expected_clock_out_at"] = (
+            p_in + timedelta(minutes=int(round(daily_target * 60)) + configured_meal + extra_req)
+        ).isoformat()
+    except Exception:
+        pass
+
+    # If the day already has a completed manual punch-out, recompute net hours & overtime cleanly
+    if existing_log.get("punch_out_at") and not existing_log.get("auto_punched_out"):
+        try:
+            p_in = datetime.fromisoformat(existing_log["punch_in_at"])
+            if p_in.tzinfo is None:
+                p_in = p_in.replace(tzinfo=IST_TIMEZONE)
+            p_out = datetime.fromisoformat(existing_log["punch_out_at"])
+            if p_out.tzinfo is None:
+                p_out = p_out.replace(tzinfo=IST_TIMEZONE)
+            gross_min = max(0, int((p_out - p_in).total_seconds() // 60))
+            net_info = compute_net_working_minutes(
+                gross_min,
+                int(settings.get("meal_break_minutes", 60) or 60),
+                exclude_meal,
+                actual_break_minutes=actual_break_mins,
+                personal_work_minutes=personal_mins,
+            )
+            ot_info = compute_daily_overtime(
+                net_info["net_minutes"],
+                daily_target_hours=daily_target,
+                grace_minutes=int(settings.get("overtime_grace_minutes", 0) or 0),
+                overtime_enabled=settings.get("overtime_enabled", True) is not False,
+            )
+            emp_doc = await users_col.find_one({"id": target_user_id}, {"_id": 0}) or {"id": target_user_id}
+            ot_approval = await evaluate_approved_overtime_for_date(
+                emp_doc,
+                target_date_str,
+                ot_info["overtime_minutes"],
+                settings=settings,
+            )
+            set_fields.update({
+                "gross_minutes": gross_min,
+                "meal_break_minutes": net_info["meal_break_minutes"],
+                "total_minutes": net_info["net_minutes"],
+                "daily_target_minutes": ot_info["daily_target_minutes"],
+                "short_hours": ot_info["short_hours"],
+                "overtime_minutes": ot_info["overtime_minutes"],
+                "overtime_hours": ot_info["overtime_hours"],
+                "overtime_str": ot_info["overtime_str"],
+                "is_overtime": ot_info["is_overtime"],
+                "has_approved_overtime": ot_approval["has_prior_approval"],
+                "approved_overtime_request_id": ot_approval["approved_request_id"],
+                "approved_overtime_minutes": ot_approval["approved_overtime_minutes"],
+                "payable_overtime_minutes": ot_approval["payable_overtime_minutes"],
+                "payable_overtime_hours": ot_approval["payable_overtime_hours"],
+                "unapproved_overtime_minutes": ot_approval["unapproved_overtime_minutes"],
+                "overtime_compensation_type": ot_approval["compensation_type"],
+                "overtime_amount_inr": ot_approval["overtime_amount_inr"],
+            })
+        except Exception as exc:
+            logger.warning(f"Error recalculating closed-day totals during activity adjustment: {exc}")
+
+    act_meta = get_activity_meta(activity)
+    history_entry = {
+        "regularization_id": reg_id or str(uuid.uuid4()),
+        "request_type": "activity_correction",
+        "activity": activity,
+        "activity_label": act_meta.get("label", activity),
+        "start_time": start_time_str,
+        "end_time": end_time_str,
+        "duration_minutes": spliced["spliced_duration_minutes"],
+        "reason": reason,
+        "decision_note": decision_note,
+        "source": source,
+        "approved_by_id": approved_by.get("id"),
+        "approved_by_name": approved_by.get("name"),
+        "approved_at": now_local.isoformat(),
+    }
+
+    await attendance_logs_col.update_one(
+        {"user_id": target_user_id, "date": target_date_str},
+        {
+            "$set": set_fields,
+            "$push": {"regularization_history": history_entry},
+        },
+    )
+
+    try:
+        await attendance_activity_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": target_user_id,
+            "user_name": existing_log.get("user_name"),
+            "employee_id": existing_log.get("employee_id"),
+            "department": existing_log.get("department"),
+            "date": target_date_str,
+            "timestamp": now_local.isoformat(),
+            "readable_time": now_local.strftime("%I:%M %p"),
+            "readable_date_time": now_local.strftime("%d %b %Y, %I:%M %p"),
+            "previous_activity": existing_log.get("current_activity") or "working",
+            "new_activity": activity,
+            "new_activity_label": f"{act_meta.get('label', activity)} ({start_time_str}–{end_time_str})",
+            "previous_duration_minutes": spliced["spliced_duration_minutes"],
+            "previous_duration_str": spliced["spliced_duration_str"],
+            "action": "activity_adjusted",
+            "notes": f"[{start_time_str}–{end_time_str}] {reason} · Approved by {approved_by.get('name')}",
+            "source": source,
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception as exc:
+        logger.warning(f"Error logging activity adjustment audit: {exc}")
+
+    return {
+        "spliced_duration_minutes": spliced["spliced_duration_minutes"],
+        "spliced_duration_str": spliced["spliced_duration_str"],
+        "activity_summary": summary,
+        "expected_clock_out_at": set_fields.get("expected_clock_out_at"),
+        "personal_work_minutes": personal_mins,
+        "excess_break_minutes": excess_break_mins,
+        "extra_required_minutes": extra_req,
+    }
+
+
+@router.post("/activity/admin-adjust")
+async def admin_adjust_activity(
+    payload: AdminActivityAdjustRequest,
+    current_user: dict = Depends(require_any_permission(
+        "attendance.update.team", "attendance.update.all"
+    )),
+):
+    """HR / Admin / Reporting Manager direct offline activity entry (single or bulk Wi-Fi outage)."""
+    now_local = now_ist()
+    target_date_str = payload.date or now_local.strftime("%Y-%m-%d")
+    try:
+        d = parse_date(target_date_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format (YYYY-MM-DD)")
+    if d > now_local.date():
+        raise HTTPException(status_code=400, detail="Cannot adjust activity for a future date")
+
+    role_lower = str(current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    perms = set(current_user.get("permissions") or [])
+    is_admin_or_hr = (
+        role_lower in ("admin", "admin_owner", "superadmin", "hr_head", "hr_admin", "hr")
+        or "attendance.update.all" in perms
+        or "*" in perms
+    )
+
+    allowed_ids = None
+    if not is_admin_or_hr:
+        caller_id = current_user["id"]
+        caller_identifiers = [x for x in (caller_id, current_user.get("employee_id"), current_user.get("email")) if x]
+        subs = await users_col.find(
+            {
+                "user_type": "internal",
+                "$or": [
+                    {"reports_to": {"$in": caller_identifiers}},
+                    {"reporting_manager_id": {"$in": caller_identifiers}},
+                ],
+            },
+            {"_id": 0, "id": 1},
+        ).to_list(300)
+        allowed_ids = {s["id"] for s in subs} | {caller_id}
+
+    act_meta = get_activity_meta(payload.activity)
+    updated = []
+    skipped = []
+
+    for uid in dict.fromkeys(payload.user_ids):
+        if allowed_ids is not None and uid not in allowed_ids:
+            skipped.append({"user_id": uid, "reason": "Not in your reporting team"})
+            continue
+        try:
+            res = await _apply_activity_adjustment(
+                target_user_id=uid,
+                target_date_str=target_date_str,
+                activity=payload.activity,
+                start_time_str=payload.start_time,
+                end_time_str=payload.end_time,
+                reason=payload.reason,
+                approved_by=current_user,
+                source="hr_manual_override",
+            )
+            updated.append({"user_id": uid, **res})
+            await notifications_col.insert_one({
+                "id": str(uuid.uuid4()),
+                "user_id": uid,
+                "title": f"Attendance Status Updated ({act_meta.get('label', payload.activity)})",
+                "message": (
+                    f"{current_user.get('name')} recorded {act_meta.get('label', payload.activity)} "
+                    f"({payload.start_time}–{payload.end_time}) on {target_date_str}. Reason: {payload.reason}"
+                ),
+                "type": "attendance_activity_override",
+                "read": False,
+                "created_at": datetime.now(timezone.utc),
+            })
+        except HTTPException as exc:
+            skipped.append({"user_id": uid, "reason": exc.detail})
+
+    try:
+        await audit_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": current_user["id"],
+            "action": "attendance_activity_admin_adjust",
+            "entity_type": "attendance_log",
+            "entity_id": target_date_str,
+            "details": {
+                "date": target_date_str,
+                "activity": payload.activity,
+                "start_time": payload.start_time,
+                "end_time": payload.end_time,
+                "reason": payload.reason,
+                "updated_count": len(updated),
+                "skipped": skipped,
+            },
+            "created_at": datetime.now(timezone.utc),
+        })
+    except Exception:
+        pass
+
+    if not updated and skipped:
+        raise HTTPException(status_code=400, detail=skipped[0]["reason"])
+
+    return {
+        "success": True,
+        "updated_count": len(updated),
+        "skipped_count": len(skipped),
+        "updated": updated,
+        "skipped": skipped,
     }
 
 
@@ -2669,6 +3058,21 @@ async def regularize_attendance(
         {"user_id": current_user["id"], "date": payload.date}, {"_id": 0}
     )
 
+    act_id = payload.activity
+    act_label = None
+    if payload.request_type == "activity_correction":
+        if not act_id or (act_id not in ACTIVITIES and act_id != "other"):
+            raise HTTPException(status_code=400, detail="Valid activity is required for activity regularization")
+        if not payload.activity_start_time or not payload.activity_end_time:
+            raise HTTPException(status_code=400, detail="Start time and end time are required for activity regularization")
+        if not existing_log or not existing_log.get("punch_in_at"):
+            raise HTTPException(status_code=400, detail=f"No Punch-In record found for {payload.date}.")
+        s_dt = _parse_hhmm_on_date(d, payload.activity_start_time)
+        e_dt = _parse_hhmm_on_date(d, payload.activity_end_time)
+        if s_dt >= e_dt:
+            raise HTTPException(status_code=400, detail="Activity end time must be after start time")
+        act_label = get_activity_meta(act_id).get("label", act_id)
+
     req = {
         "id": str(uuid.uuid4()),
         "user_id": current_user["id"],
@@ -2680,6 +3084,10 @@ async def regularize_attendance(
         "request_type": payload.request_type,
         "correct_punch_in": payload.correct_punch_in,
         "correct_punch_out": payload.correct_punch_out,
+        "activity": act_id,
+        "activity_label": act_label,
+        "activity_start_time": payload.activity_start_time,
+        "activity_end_time": payload.activity_end_time,
         "system_punch_in_at": existing_log.get("punch_in_at") if existing_log else None,
         "system_punch_out_at": existing_log.get("punch_out_at") if existing_log else None,
         "was_auto_punched_out": bool(existing_log.get("auto_punched_out")) if existing_log else False,
@@ -2985,6 +3393,20 @@ async def decide_regularization(
                 })
             except Exception:
                 pass
+
+        if reg["request_type"] == "activity_correction":
+            await _apply_activity_adjustment(
+                target_user_id=reg["user_id"],
+                target_date_str=date_str,
+                activity=reg.get("activity") or "personal_work",
+                start_time_str=reg.get("activity_start_time") or "",
+                end_time_str=reg.get("activity_end_time") or "",
+                reason=reg.get("reason") or "Activity regularization",
+                approved_by=current_user,
+                source="regularized_activity",
+                reg_id=reg_id,
+                decision_note=payload.note,
+            )
 
         if reg["request_type"] == "lwp_dispute":
             await lwp_records_col.update_one(

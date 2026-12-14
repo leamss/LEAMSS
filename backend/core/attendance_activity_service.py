@@ -9,7 +9,7 @@ Provides:
 import json
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple, Union
 
 from core.attendance_logic import now_ist, IST_TIMEZONE, today_ist_str
 from core.perplexity_client import call_perplexity
@@ -188,6 +188,166 @@ def compute_activity_summary(
     }
 
     return summary
+
+
+def splice_activity_interval(
+    *,
+    timeline: List[Dict[str, Any]],
+    current_activity: Optional[str],
+    current_activity_started_at: Optional[str],
+    punch_in_at: Optional[str],
+    punch_out_at: Optional[str],
+    new_activity: str,
+    interval_start: datetime,
+    interval_end: datetime,
+    notes: Optional[str] = None,
+    source: str = "regularized_activity",
+    ip_address: Optional[str] = None,
+    current_activity_notes: Optional[str] = None,
+    now_dt: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Non-destructively insert/splice a retrospective activity interval into a day's timeline.
+
+    Preserves any active running session for punched-in employees:
+    - Existing timeline segments outside [interval_start, interval_end] are kept intact.
+    - Overlapping segments are cleanly split around [interval_start, interval_end].
+    - If the employee is still punched in and [interval_start, interval_end] overlaps the
+      currently running segment, the portion before interval_start is closed into timeline
+      and current_activity continues seamlessly from interval_end onward.
+    """
+    if now_dt is None:
+        now_dt = now_ist()
+
+    def _to_ist(val: Union[datetime, str, None]) -> Optional[datetime]:
+        if not val:
+            return None
+        if isinstance(val, datetime):
+            return val.astimezone(IST_TIMEZONE) if val.tzinfo else val.replace(tzinfo=IST_TIMEZONE)
+        dt = datetime.fromisoformat(str(val))
+        return dt.astimezone(IST_TIMEZONE) if dt.tzinfo else dt.replace(tzinfo=IST_TIMEZONE)
+
+    start_dt = _to_ist(interval_start)
+    end_dt = _to_ist(interval_end)
+    if not start_dt or not end_dt or start_dt >= end_dt:
+        raise ValueError("Activity end time must be after start time.")
+
+    pin_dt = _to_ist(punch_in_at)
+    pout_dt = _to_ist(punch_out_at)
+    curr_started_dt = _to_ist(current_activity_started_at) or pin_dt
+
+    if pin_dt and start_dt < pin_dt:
+        raise ValueError(f"Start time cannot be earlier than Punch In ({pin_dt.strftime('%I:%M %p')}).")
+
+    upper_bound = pout_dt if pout_dt else now_dt
+    if end_dt > upper_bound + timedelta(seconds=59):
+        label = "Punch Out" if pout_dt else "current time"
+        raise ValueError(f"End time cannot be later than {label} ({upper_bound.strftime('%I:%M %p')}).")
+    if end_dt > upper_bound:
+        end_dt = upper_bound
+    if start_dt >= end_dt:
+        raise ValueError("Activity interval must have a positive duration within the shift.")
+
+    if new_activity not in ACTIVITIES and new_activity != "other":
+        new_activity = "other"
+
+    def _make_seg(
+        act_id: str,
+        s_dt: datetime,
+        e_dt: datetime,
+        seg_notes: Optional[str] = None,
+        seg_ip: Optional[str] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        dur = max(0, int((e_dt - s_dt).total_seconds() // 60))
+        seg = {
+            "activity": act_id,
+            "label": get_activity_meta(act_id).get("label", act_id),
+            "started_at": s_dt.isoformat(),
+            "ended_at": e_dt.isoformat(),
+            "duration_minutes": dur,
+            "duration_str": fmt_mins_to_str(dur),
+            "notes": seg_notes or "",
+            "ip_address": seg_ip,
+        }
+        if extra:
+            seg.update(extra)
+        return seg
+
+    new_timeline: List[Dict[str, Any]] = []
+    for item in timeline or []:
+        s_dt = _to_ist(item.get("started_at"))
+        e_dt = _to_ist(item.get("ended_at"))
+        if not s_dt or not e_dt or s_dt >= e_dt:
+            continue
+        act_id = item.get("activity") or "working"
+        base_extra = {}
+        if item.get("regularized"):
+            base_extra["regularized"] = True
+        if item.get("source"):
+            base_extra["source"] = item["source"]
+        if item.get("offline_queued"):
+            base_extra["offline_queued"] = True
+
+        # No overlap
+        if e_dt <= start_dt or s_dt >= end_dt:
+            new_timeline.append(dict(item))
+            continue
+
+        # Left remainder before spliced interval
+        if s_dt < start_dt:
+            new_timeline.append(
+                _make_seg(act_id, s_dt, start_dt, item.get("notes"), item.get("ip_address"), base_extra or None)
+            )
+        # Right remainder after spliced interval
+        if e_dt > end_dt:
+            new_timeline.append(
+                _make_seg(act_id, end_dt, e_dt, item.get("notes"), item.get("ip_address"), base_extra or None)
+            )
+
+    # Handle live running activity segment if employee is still punched in
+    updated_curr_act = current_activity
+    updated_curr_started = current_activity_started_at
+    is_live_open = bool(not pout_dt and current_activity and current_activity != "punched_out" and curr_started_dt)
+
+    if is_live_open and end_dt > curr_started_dt:
+        if start_dt > curr_started_dt:
+            new_timeline.append(
+                _make_seg(
+                    current_activity,
+                    curr_started_dt,
+                    start_dt,
+                    current_activity_notes or "",
+                    ip_address,
+                )
+            )
+        updated_curr_started = end_dt.isoformat()
+
+    # Insert the spliced retrospective segment
+    new_timeline.append(
+        _make_seg(
+            new_activity,
+            start_dt,
+            end_dt,
+            notes or "",
+            ip_address,
+            {"regularized": True, "source": source},
+        )
+    )
+
+    new_timeline.sort(key=lambda seg: seg.get("started_at") or "")
+    spliced_dur = max(0, int((end_dt - start_dt).total_seconds() // 60))
+    summary = compute_activity_summary(new_timeline, updated_curr_act, updated_curr_started, now_dt)
+
+    return {
+        "activity_timeline": new_timeline,
+        "current_activity": updated_curr_act,
+        "current_activity_started_at": updated_curr_started,
+        "activity_summary": summary,
+        "spliced_duration_minutes": spliced_dur,
+        "spliced_duration_str": fmt_mins_to_str(spliced_dur),
+        "interval_start_iso": start_dt.isoformat(),
+        "interval_end_iso": end_dt.isoformat(),
+    }
 
 
 def generate_rule_based_ai_insights(
