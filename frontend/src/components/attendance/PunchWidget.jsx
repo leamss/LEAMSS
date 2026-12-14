@@ -1198,6 +1198,17 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                         >
                           <Plus className="h-3 w-3 text-slate-400" /> Note
                         </Button>
+
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openRegModal(data?.today || getTodayIstStr(), 'activity_correction')}
+                          className="h-7 px-2.5 text-[10px] font-semibold text-rose-800 bg-rose-50/80 hover:bg-rose-100 border-rose-300 flex items-center gap-1 rounded-lg"
+                          title="Request approval for a missed status (e.g. Personal Work while Wi-Fi was down)"
+                          data-testid="missed-status-btn"
+                        >
+                          <FileText className="h-3 w-3 text-rose-600" /> Missed Status
+                        </Button>
                       </div>
 
                       {/* Time breakdown summary */}
