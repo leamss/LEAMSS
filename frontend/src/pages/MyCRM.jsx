@@ -8947,6 +8947,14 @@ _Forwarded via LEAMSS CRM_`;
                     setSelectedLead(lead);
                   }}
                   refreshTrigger={websiteLeadsRefreshKey}
+                  onOverviewUpdated={(ovData) => {
+                    if (!ovData) return;
+                    setWebsiteLeadsCount(ovData.total_website_leads || 0);
+                    setWebsiteLeadsUnassignedCount(ovData.unassigned_count || 0);
+                    if (ovData.categories) {
+                      setWebsiteCategoriesData(ovData.categories);
+                    }
+                  }}
                 />
               ) : (
                 <div className="p-8 text-center bg-white rounded-xl border border-slate-200">

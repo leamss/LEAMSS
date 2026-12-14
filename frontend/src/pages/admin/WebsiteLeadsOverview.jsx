@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Card } from '@/components/ui/card';
@@ -165,13 +165,22 @@ const getCountryBadgeColor = (country) => {
   return 'bg-slate-50 text-slate-700 border-slate-200';
 };
 
+const isAdminOnlyRole = (role) => {
+  const r = String(role || '').toLowerCase().trim();
+  return r === 'admin' || r === 'admin_owner' || r === 'super_admin';
+};
+
 export default function WebsiteLeadsOverview({
   salesReps = [],
   activeCategoryProp = 'all',
   onCategoryChangeProp,
   onOpenLeadWorkspace,
-  refreshTrigger
+  refreshTrigger,
+  onOverviewUpdated
 }) {
+  const onOverviewUpdatedRef = useRef(onOverviewUpdated);
+  onOverviewUpdatedRef.current = onOverviewUpdated;
+
   const [activeCategory, setActiveCategory] = useState(activeCategoryProp || 'all');
   const [activeCountry, setActiveCountry] = useState('all');
   const [assignmentFilter, setAssignmentFilter] = useState('all'); // 'all', 'unassigned', 'assigned'
@@ -189,6 +198,16 @@ export default function WebsiteLeadsOverview({
   const [viewingLead, setViewingLead] = useState(null);
   const [deletingLead, setDeletingLead] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // Multi-Select & Bulk / Round-Robin Assignment State
+  const [selectedLeadIds, setSelectedLeadIds] = useState(new Set());
+  const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
+  const [assignScope, setAssignScope] = useState('selected'); // 'selected' | 'unassigned' | 'all_filtered'
+  const [bulkAssignMethod, setBulkAssignMethod] = useState('specific'); // 'specific' | 'round_robin'
+  const [bulkSalesPersonId, setBulkSalesPersonId] = useState('');
+  const [roundRobinRepIds, setRoundRobinRepIds] = useState(new Set());
+  const [roundRobinCursor, setRoundRobinCursor] = useState(0);
+  const [isBulkAssigning, setIsBulkAssigning] = useState(false);
 
   // Database Sync Modal States
   const [showSyncModal, setShowSyncModal] = useState(false);
@@ -331,6 +350,9 @@ export default function WebsiteLeadsOverview({
     try {
       const res = await axios.get(`${API}/crm/website-leads/overview`, getAuthHeader());
       setOverview(res.data);
+      if (onOverviewUpdatedRef.current) {
+        onOverviewUpdatedRef.current(res.data);
+      }
     } catch (err) {
       console.error('Error fetching website leads overview:', err);
       toast.error('Failed to load website leads overview');
@@ -349,7 +371,14 @@ export default function WebsiteLeadsOverview({
       params.append('limit', '500'); // fetch batch for client-side pagination / export
 
       const res = await axios.get(`${API}/crm/website-leads/list?${params.toString()}`, getAuthHeader());
-      setLeads(res.data?.leads || []);
+      const nextLeads = res.data?.leads || [];
+      setLeads(nextLeads);
+      const validIds = new Set(nextLeads.map((l) => l.id).filter(Boolean));
+      setSelectedLeadIds((prev) => {
+        if (prev.size === 0) return prev;
+        const pruned = new Set([...prev].filter((id) => validIds.has(id)));
+        return pruned.size === prev.size ? prev : pruned;
+      });
     } catch (err) {
       console.error('Error fetching website leads list:', err);
       toast.error('Failed to load website leads list');
@@ -377,10 +406,14 @@ export default function WebsiteLeadsOverview({
     fetchLeads();
   }, [fetchLeads]);
 
-  // Reset page when entriesPerPage or filters change
+  // Reset page and multi-selection when category/country/assignment changes
   useEffect(() => {
     setCurrentPage(1);
   }, [entriesPerPage, activeCategory, activeCountry, searchQuery, assignmentFilter]);
+
+  useEffect(() => {
+    setSelectedLeadIds(new Set());
+  }, [activeCategory, activeCountry, assignmentFilter]);
 
   // Switch category
   const handleSelectCategory = (catKey) => {
@@ -409,6 +442,7 @@ export default function WebsiteLeadsOverview({
           ...prev,
           assigned_to: salesPersonId,
           assigned_to_name: rep?.name || 'Assigned',
+          assignment_method: 'specific',
           is_unassigned: false
         }));
       }
@@ -417,6 +451,164 @@ export default function WebsiteLeadsOverview({
       toast.error(err.response?.data?.detail || 'Failed to assign lead');
     } finally {
       setAssigningLeadId(null);
+    }
+  };
+
+  // Multi-select helpers
+  const unassignedLeadsInView = useMemo(
+    () => leads.filter((l) => l.is_unassigned),
+    [leads]
+  );
+
+  const toggleSelectLead = (leadId) => {
+    if (!leadId) return;
+    setSelectedLeadIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(leadId)) next.delete(leadId);
+      else next.add(leadId);
+      return next;
+    });
+  };
+
+  const getDefaultRoundRobinRepIds = useCallback((reps) => {
+    const nonAdminReps = (reps || []).filter((r) => !isAdminOnlyRole(r.role));
+    const pool = nonAdminReps.length > 0 ? nonAdminReps : (reps || []);
+    return new Set(pool.map((r) => r.id).filter(Boolean));
+  }, []);
+
+  const openBulkAssignModal = async () => {
+    if (selectedLeadIds.size > 0) {
+      setAssignScope('selected');
+    } else if (unassignedLeadsInView.length > 0) {
+      setAssignScope('unassigned');
+    } else {
+      setAssignScope('all_filtered');
+    }
+
+    setRoundRobinRepIds((prev) => {
+      const validIds = new Set(allSalesReps.map((r) => r.id));
+      const kept = new Set([...prev].filter((id) => validIds.has(id)));
+      return kept.size > 0 ? kept : getDefaultRoundRobinRepIds(allSalesReps);
+    });
+
+    setShowBulkAssignModal(true);
+    try {
+      const stateRes = await axios.get(`${API}/crm/website-leads/round-robin-state`, getAuthHeader());
+      if (typeof stateRes.data?.cursor === 'number') {
+        setRoundRobinCursor(stateRes.data.cursor);
+      }
+    } catch (err) {
+      // Non-fatal; preview starts from local cursor fallback
+    }
+  };
+
+  const toggleRoundRobinRep = (repId) => {
+    setRoundRobinRepIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(repId)) next.delete(repId);
+      else next.add(repId);
+      return next;
+    });
+  };
+
+  const targetLeadIdsForModal = useMemo(() => {
+    if (assignScope === 'selected') {
+      return leads.filter((l) => selectedLeadIds.has(l.id)).map((l) => l.id).filter(Boolean);
+    }
+    if (assignScope === 'unassigned') {
+      return unassignedLeadsInView.map((l) => l.id).filter(Boolean);
+    }
+    return leads.map((l) => l.id).filter(Boolean);
+  }, [assignScope, leads, selectedLeadIds, unassignedLeadsInView]);
+
+  const selectedRoundRobinReps = useMemo(
+    () => allSalesReps.filter((r) => roundRobinRepIds.has(r.id)),
+    [allSalesReps, roundRobinRepIds]
+  );
+
+  const roundRobinPreview = useMemo(() => {
+    const total = targetLeadIdsForModal.length;
+    const k = selectedRoundRobinReps.length;
+    if (k === 0) return [];
+    const startIdx = ((roundRobinCursor % k) + k) % k;
+    const base = Math.floor(total / k);
+    const rem = total % k;
+    return selectedRoundRobinReps.map((rep, idx) => {
+      const offset = (idx - startIdx + k) % k;
+      return {
+        id: rep.id,
+        name: rep.name || rep.email || 'Salesperson',
+        count: total === 0 ? 0 : base + (offset < rem ? 1 : 0),
+        isNext: offset === 0,
+      };
+    });
+  }, [targetLeadIdsForModal.length, selectedRoundRobinReps, roundRobinCursor]);
+
+  const handleConfirmBulkAssign = async () => {
+    if (targetLeadIdsForModal.length === 0) {
+      toast.error('No enquiries selected to assign');
+      return;
+    }
+
+    if (bulkAssignMethod === 'specific') {
+      if (!bulkSalesPersonId) {
+        toast.error('Please select a sales person');
+        return;
+      }
+      setIsBulkAssigning(true);
+      try {
+        const res = await axios.post(
+          `${API}/crm/website-leads/bulk-assign`,
+          {
+            lead_ids: targetLeadIdsForModal,
+            sales_person_id: bulkSalesPersonId,
+          },
+          getAuthHeader()
+        );
+        toast.success(res.data?.message || `Assigned ${targetLeadIdsForModal.length} lead(s) successfully`);
+        setShowBulkAssignModal(false);
+        setSelectedLeadIds(new Set());
+        fetchOverview();
+        fetchLeads();
+      } catch (err) {
+        console.error('Error bulk assigning website leads:', err);
+        toast.error(err.response?.data?.detail || 'Failed to assign selected leads');
+      } finally {
+        setIsBulkAssigning(false);
+      }
+      return;
+    }
+
+    // Round-Robin Distribution
+    const repIdsList = selectedRoundRobinReps.map((r) => r.id);
+    if (repIdsList.length === 0) {
+      toast.error('Please select at least one salesperson for Round-Robin distribution');
+      return;
+    }
+
+    setIsBulkAssigning(true);
+    try {
+      const res = await axios.post(
+        `${API}/crm/website-leads/round-robin-assign`,
+        {
+          lead_ids: targetLeadIdsForModal,
+          sales_person_ids: repIdsList,
+        },
+        getAuthHeader()
+      );
+      if (typeof res.data?.next_cursor === 'number') {
+        setRoundRobinCursor(res.data.next_cursor);
+      }
+      toast.success(res.data?.message || `Distributed ${targetLeadIdsForModal.length} lead(s) via Round-Robin`);
+      setShowBulkAssignModal(false);
+      setSelectedLeadIds(new Set());
+      fetchOverview();
+      fetchLeads();
+    } catch (err) {
+      console.error('Error distributing website leads via Round-Robin:', err);
+      toast.error(err.response?.data?.detail || 'Failed to distribute selected leads');
+    } finally {
+      setIsBulkAssigning(false);
     }
   };
 
@@ -644,6 +836,25 @@ export default function WebsiteLeadsOverview({
     return leads.slice(start, start + entriesPerPage);
   }, [leads, currentPage, entriesPerPage]);
 
+  const paginatedAllSelected = useMemo(
+    () => paginatedLeads.length > 0 && paginatedLeads.every((l) => selectedLeadIds.has(l.id)),
+    [paginatedLeads, selectedLeadIds]
+  );
+
+  const toggleSelectCurrentPage = () => {
+    const pageIds = paginatedLeads.map((l) => l.id).filter(Boolean);
+    if (pageIds.length === 0) return;
+    setSelectedLeadIds((prev) => {
+      const next = new Set(prev);
+      if (paginatedAllSelected) {
+        pageIds.forEach((id) => next.delete(id));
+      } else {
+        pageIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-4">
       {/* ──────────────────────────────────────────────────────────── */}
@@ -777,8 +988,8 @@ export default function WebsiteLeadsOverview({
       {/* 4. TOOLBAR: SHOW ENTRIES, EXCEL EXPORT & SEARCH (REF IMAGE 3) */}
       {/* ──────────────────────────────────────────────────────────── */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
-        {/* Left: Show Entries & Excel Export (Ref Image 3) */}
-        <div className="flex items-center gap-3">
+        {/* Left: Show Entries, Excel Export & Bulk Assignment */}
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2 text-xs text-slate-600">
             <span>Show</span>
             <Select
@@ -820,8 +1031,26 @@ export default function WebsiteLeadsOverview({
             Sync Website DB
           </Button>
 
+          {/* Bulk Assign / Round-Robin Button */}
+          <Button
+            size="sm"
+            onClick={openBulkAssignModal}
+            disabled={leads.length === 0}
+            className={`h-8 text-white text-xs font-semibold shadow-xs px-3 ${
+              selectedLeadIds.size > 0
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : 'bg-indigo-600 hover:bg-indigo-700'
+            }`}
+            title="Assign selected enquiries to one salesperson or distribute via Round-Robin"
+          >
+            <Users className="w-3.5 h-3.5 mr-1.5" />
+            {selectedLeadIds.size > 0
+              ? `Assign Selected (${selectedLeadIds.size})`
+              : 'Assign / Round-Robin'}
+          </Button>
+
           {/* Assignment Filter */}
-          <div className="hidden sm:flex items-center gap-1 border border-slate-200 p-0.5 rounded-lg bg-slate-50 text-xs ml-2">
+          <div className="hidden sm:flex items-center gap-1 border border-slate-200 p-0.5 rounded-lg bg-slate-50 text-xs ml-1">
             <button
               type="button"
               onClick={() => setAssignmentFilter('all')}
@@ -881,6 +1110,55 @@ export default function WebsiteLeadsOverview({
         </div>
       </div>
 
+      {/* Multi-Select Action Bar */}
+      {selectedLeadIds.size > 0 && (
+        <div className="bg-emerald-50 border border-emerald-200 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-emerald-900">
+              {selectedLeadIds.size} {selectedLeadIds.size === 1 ? 'enquiry' : 'enquiries'} selected
+            </span>
+            {unassignedLeadsInView.length > 0 && selectedLeadIds.size < unassignedLeadsInView.length && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSelectedLeadIds(new Set(unassignedLeadsInView.map((l) => l.id).filter(Boolean)))}
+                className="h-7 text-[11px] bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+              >
+                Select All Unassigned ({unassignedLeadsInView.length})
+              </Button>
+            )}
+            {selectedLeadIds.size < leads.length && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSelectedLeadIds(new Set(leads.map((l) => l.id).filter(Boolean)))}
+                className="h-7 text-[11px] bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+              >
+                Select All Filtered ({leads.length})
+              </Button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              onClick={openBulkAssignModal}
+              className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+            >
+              <Users className="w-3.5 h-3.5 mr-1.5" />
+              Assign / Round-Robin ({selectedLeadIds.size})
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setSelectedLeadIds(new Set())}
+              className="h-7 text-xs text-slate-600 hover:text-slate-900"
+            >
+              Clear
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* ──────────────────────────────────────────────────────────── */}
       {/* 5. ENQUIRY TABLE (MATCHING REF IMAGE 3) */}
       {/* ──────────────────────────────────────────────────────────── */}
@@ -889,6 +1167,15 @@ export default function WebsiteLeadsOverview({
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold uppercase tracking-wider text-[11px]">
               <tr>
+                <th className="py-3 px-2.5 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    checked={paginatedAllSelected}
+                    onChange={toggleSelectCurrentPage}
+                    title="Select / Deselect all enquiries on this page"
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 w-3.5 h-3.5 cursor-pointer"
+                  />
+                </th>
                 <th className="py-3 px-3 w-12 text-center text-slate-500 font-mono">#</th>
                 <th className="py-3 px-3 font-semibold">Name</th>
                 <th className="py-3 px-3 font-semibold">Email</th>
@@ -904,14 +1191,14 @@ export default function WebsiteLeadsOverview({
             <tbody className="divide-y divide-slate-100">
               {listLoading ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={11} className="py-12 text-center text-slate-400">
                     <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-slate-400" />
                     Loading enquiries...
                   </td>
                 </tr>
               ) : paginatedLeads.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center">
+                  <td colSpan={11} className="py-12 text-center">
                     <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
                       <Globe className="w-6 h-6" />
                     </div>
@@ -927,12 +1214,25 @@ export default function WebsiteLeadsOverview({
                 paginatedLeads.map((lead, index) => {
                   const globalIndex = (currentPage - 1) * entriesPerPage + index + 1;
                   const isUnassigned = lead.is_unassigned;
+                  const isRowSelected = selectedLeadIds.has(lead.id);
 
                   return (
                     <tr
                       key={lead.id}
-                      className="hover:bg-slate-50/70 transition-colors"
+                      className={`transition-colors ${
+                        isRowSelected ? 'bg-emerald-50/50 hover:bg-emerald-50/80' : 'hover:bg-slate-50/70'
+                      }`}
                     >
+                      <td className="py-3 px-2.5 text-center align-middle">
+                        <input
+                          type="checkbox"
+                          checked={isRowSelected}
+                          onChange={() => toggleSelectLead(lead.id)}
+                          title={`Select ${lead.name || 'enquiry'}`}
+                          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 w-3.5 h-3.5 cursor-pointer"
+                        />
+                      </td>
+
                       {/* # (Ref Image 3) */}
                       <td className="py-3 px-3 text-center align-middle font-mono text-slate-500 font-medium">
                         {globalIndex}
@@ -1091,6 +1391,14 @@ export default function WebsiteLeadsOverview({
                             <div className="flex items-center gap-1 text-slate-800 font-semibold text-xs">
                               <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
                               <span className="truncate">{lead.assigned_to_name}</span>
+                              {lead.assignment_method === 'round_robin' && (
+                                <span
+                                  className="text-[9px] text-indigo-700 bg-indigo-50 border border-indigo-200 px-1 rounded font-semibold shrink-0"
+                                  title="Assigned via Round-Robin Distribution"
+                                >
+                                  RR
+                                </span>
+                              )}
                             </div>
                             <Select
                               disabled={assigningLeadId === lead.id}
@@ -1814,6 +2122,294 @@ try {
               className="text-xs"
             >
               Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ──────────────────────────────────────────────────────────── */}
+      {/* 9. BULK ASSIGN & ROUND-ROBIN DISTRIBUTION MODAL */}
+      {/* ──────────────────────────────────────────────────────────── */}
+      <Dialog open={showBulkAssignModal} onOpenChange={(open) => { if (!isBulkAssigning) setShowBulkAssignModal(open); }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <Users className="w-5 h-5 text-emerald-600" />
+              <span>Assign Website Enquiries</span>
+              <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-xs font-semibold">
+                {targetLeadIdsForModal.length} {targetLeadIdsForModal.length === 1 ? 'Enquiry' : 'Enquiries'}
+              </Badge>
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500 mt-1">
+              Assign selected website enquiries to a single salesperson or distribute them automatically via Round-Robin.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-1">
+            {/* 1. Target Enquiries Scope */}
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  1. Which Enquiries to Assign
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Category: <strong>{currentCategoryMeta.label}</strong>
+                  {activeCountry !== 'all' ? ` · ${activeCountry}` : ''}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={selectedLeadIds.size === 0}
+                  onClick={() => setAssignScope('selected')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                    assignScope === 'selected'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                  } ${selectedLeadIds.size === 0 ? 'opacity-45 cursor-not-allowed' : ''}`}
+                >
+                  Selected Checkboxes ({selectedLeadIds.size})
+                </button>
+                <button
+                  type="button"
+                  disabled={unassignedLeadsInView.length === 0}
+                  onClick={() => setAssignScope('unassigned')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                    assignScope === 'unassigned'
+                      ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                  } ${unassignedLeadsInView.length === 0 ? 'opacity-45 cursor-not-allowed' : ''}`}
+                >
+                  All Unassigned ({unassignedLeadsInView.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={leads.length === 0}
+                  onClick={() => setAssignScope('all_filtered')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                    assignScope === 'all_filtered'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                  } ${leads.length === 0 ? 'opacity-45 cursor-not-allowed' : ''}`}
+                >
+                  All in Current View ({leads.length})
+                </button>
+              </div>
+            </div>
+
+            {/* 2. Assignment Method Selection */}
+            <div className="space-y-2">
+              <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block">
+                2. How to Assign
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* Option 1: Assign to One Person */}
+                <div
+                  onClick={() => setBulkAssignMethod('specific')}
+                  className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                    bulkAssignMethod === 'specific'
+                      ? 'bg-emerald-50/40 border-emerald-500 ring-2 ring-emerald-200 shadow-xs'
+                      : 'bg-white border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="websiteBulkAssignMethod"
+                      checked={bulkAssignMethod === 'specific'}
+                      onChange={() => setBulkAssignMethod('specific')}
+                      className="text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span className="font-bold text-slate-900 text-xs">Assign to One Person</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 pl-5">
+                    All {targetLeadIdsForModal.length} selected enquiry(s) will be assigned to a single sales representative.
+                  </p>
+                </div>
+
+                {/* Option 2: Round-Robin Distribution */}
+                <div
+                  onClick={() => setBulkAssignMethod('round_robin')}
+                  className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                    bulkAssignMethod === 'round_robin'
+                      ? 'bg-indigo-50/50 border-indigo-500 ring-2 ring-indigo-200 shadow-xs'
+                      : 'bg-white border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="websiteBulkAssignMethod"
+                      checked={bulkAssignMethod === 'round_robin'}
+                      onChange={() => setBulkAssignMethod('round_robin')}
+                      className="text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span className="font-bold text-slate-900 text-xs">Round-Robin Distribution</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 pl-5">
+                    Cycles through selected enquiries and distributes them evenly across your salespersons.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 3A. Specific Salesperson Picker */}
+            {bulkAssignMethod === 'specific' && (
+              <div className="p-3.5 bg-white rounded-xl border border-slate-200 space-y-2">
+                <label className="font-semibold text-slate-800 block text-xs">
+                  Select Target Sales Person <span className="text-rose-500">*</span>
+                </label>
+                <Select value={bulkSalesPersonId} onValueChange={setBulkSalesPersonId}>
+                  <SelectTrigger className="bg-white border-slate-300 h-9 text-xs">
+                    <SelectValue placeholder="-- Select Sales Person --" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {allSalesReps.length > 0 ? (
+                      allSalesReps.map((rep) => (
+                        <SelectItem key={rep.id} value={rep.id} className="text-xs">
+                          {rep.name} {rep.role ? `(${rep.role})` : ''} {rep.email ? `· ${rep.email}` : ''}
+                        </SelectItem>
+                      ))
+                    ) : (
+                      <SelectItem value="none" disabled>
+                        No active salespersons found
+                      </SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            {/* 3B. Round-Robin Participating Salespersons & Preview */}
+            {bulkAssignMethod === 'round_robin' && (
+              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-slate-800">
+                      Participating Salespersons ({selectedRoundRobinReps.length} selected)
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Preview shows how many enquiries each salesperson will receive.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRoundRobinRepIds(getDefaultRoundRobinRepIds(allSalesReps))}
+                      className="text-[11px] font-medium px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                    >
+                      Sales Team Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRoundRobinRepIds(new Set(allSalesReps.map((r) => r.id).filter(Boolean)))}
+                      className="text-[11px] font-medium px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRoundRobinRepIds(new Set())}
+                      className="text-[11px] font-medium px-2 py-0.5 rounded bg-white border border-slate-200 text-rose-600 hover:bg-rose-50"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {allSalesReps.length === 0 ? (
+                  <div className="text-xs text-slate-500 italic py-4 text-center">
+                    No salespersons available to assign.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
+                    {allSalesReps.map((rep) => {
+                      const isChecked = roundRobinRepIds.has(rep.id);
+                      const previewItem = roundRobinPreview.find((p) => p.id === rep.id);
+                      return (
+                        <label
+                          key={rep.id}
+                          className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                            isChecked
+                              ? 'bg-white border-indigo-300 shadow-2xs'
+                              : 'bg-slate-100/60 border-slate-200 text-slate-500'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleRoundRobinRep(rep.id)}
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 w-3.5 h-3.5 cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-800 truncate flex items-center gap-1">
+                                <span className="truncate">{rep.name}</span>
+                                {previewItem?.isNext && (
+                                  <span className="text-[9px] px-1 py-0 rounded bg-sky-100 text-sky-700 border border-sky-200 font-bold shrink-0">
+                                    Next
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {rep.role || rep.email || 'Salesperson'}
+                              </div>
+                            </div>
+                          </div>
+                          {isChecked && previewItem && (
+                            <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[10px] font-bold shrink-0">
+                              +{previewItem.count}
+                            </Badge>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="border-t border-slate-100 pt-3 gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowBulkAssignModal(false)}
+              disabled={isBulkAssigning}
+              className="text-xs"
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleConfirmBulkAssign}
+              disabled={
+                isBulkAssigning ||
+                targetLeadIdsForModal.length === 0 ||
+                (bulkAssignMethod === 'specific' ? !bulkSalesPersonId : selectedRoundRobinReps.length === 0)
+              }
+              className={`text-xs font-semibold text-white ${
+                bulkAssignMethod === 'round_robin'
+                  ? 'bg-indigo-600 hover:bg-indigo-700'
+                  : 'bg-emerald-600 hover:bg-emerald-700'
+              }`}
+            >
+              {isBulkAssigning ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                  Assigning...
+                </>
+              ) : bulkAssignMethod === 'round_robin' ? (
+                <>
+                  <ArrowRightLeft className="w-3.5 h-3.5 mr-1.5" />
+                  Distribute {targetLeadIdsForModal.length} via Round-Robin
+                </>
+              ) : (
+                <>
+                  <UserCheck className="w-3.5 h-3.5 mr-1.5" />
+                  Assign {targetLeadIdsForModal.length} Enquiry(s)
+                </>
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

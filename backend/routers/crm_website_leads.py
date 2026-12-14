@@ -3,6 +3,7 @@ import uuid
 import re
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Set
+from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Depends, Query, Body, Request
 from core.database import db
 from core.auth import get_current_user
@@ -3967,6 +3968,8 @@ def _project_website_lead(doc: Dict[str, Any]) -> Dict[str, Any]:
         "created_at": created_at_str,
         "assigned_to": assigned_to,
         "assigned_to_name": assigned_name or "Unassigned",
+        "assigned_by_name": doc.get("assigned_by_name"),
+        "assignment_method": doc.get("assignment_method"),
         "is_unassigned": assigned_to is None,
         "source": doc.get("source", "Website"),
         "message": doc.get("message") or doc.get("msg") or "",
@@ -4159,6 +4162,272 @@ async def list_website_leads(
     }
 
 
+ROUND_ROBIN_SETTINGS_ID = "website_leads_round_robin"
+ROUND_ROBIN_SALES_ROLES = [
+    "sales_executive",
+    "sr_sales_executive",
+    "senior_sales_executive",
+    "sales_manager",
+    "sales_head",
+    "sales_specialist",
+    "sales_rep",
+    "sales_person",
+    "salesperson",
+    "sales",
+    "partner",
+    "external_partner",
+    "external_salesperson",
+]
+
+
+def _build_lead_id_filter(lead_ids: List[str]) -> Dict[str, Any]:
+    """Builds a MongoDB filter matching leads by UUID `id` or fallback `_id`."""
+    clean_ids = []
+    seen = set()
+    for raw_id in lead_ids:
+        val = str(raw_id or "").strip()
+        if val and val not in seen:
+            seen.add(val)
+            clean_ids.append(val)
+
+    oid_list = [ObjectId(val) for val in clean_ids if ObjectId.is_valid(val)]
+    if oid_list:
+        return {"$or": [{"id": {"$in": clean_ids}}, {"_id": {"$in": oid_list}}]}
+    return {"id": {"$in": clean_ids}}
+
+
+async def _resolve_round_robin_reps(sales_person_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Resolves ordered active salespersons eligible for Round-Robin website lead assignment."""
+    if sales_person_ids:
+        clean_rep_ids = [str(rid).strip() for rid in sales_person_ids if str(rid or "").strip()]
+        if not clean_rep_ids:
+            raise HTTPException(status_code=400, detail="Select at least one salesperson for Round-Robin distribution.")
+
+        found = await users_col.find(
+            {
+                "id": {"$in": clean_rep_ids},
+                "role": {"$ne": "client"},
+                "user_type": {"$ne": "client"},
+                "status": {"$ne": "inactive"},
+            },
+            {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1},
+        ).to_list(200)
+        by_id = {u["id"]: u for u in found if u.get("id")}
+        ordered = [by_id[rid] for rid in clean_rep_ids if rid in by_id]
+        if not ordered:
+            raise HTTPException(status_code=404, detail="Selected salespersons not found or inactive.")
+        return ordered
+
+    reps = await users_col.find(
+        {
+            "$and": [
+                {"role": {"$ne": "client"}},
+                {"user_type": {"$ne": "client"}},
+                {"status": "active"},
+                {
+                    "$or": [
+                        {"role": {"$in": ROUND_ROBIN_SALES_ROLES}},
+                        {"rbac_role": {"$in": ROUND_ROBIN_SALES_ROLES}},
+                        {"department": "sales"},
+                    ]
+                },
+            ]
+        },
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1},
+    ).to_list(200)
+
+    if not reps:
+        raise HTTPException(status_code=400, detail="No active salespersons found for Round-Robin assignment.")
+    return sorted(reps, key=lambda r: (r.get("name") or r.get("email") or "").lower())
+
+
+@router.get("/round-robin-state")
+async def get_round_robin_state(current_user: dict = Depends(get_current_user)):
+    """Returns the current persistent Round-Robin cursor for website lead assignment preview."""
+    if not _is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Access denied. Only administrators can view Round-Robin state.")
+    state_doc = await db["crm_settings"].find_one({"id": ROUND_ROBIN_SETTINGS_ID}, {"_id": 0, "cursor": 1})
+    return {"cursor": int((state_doc or {}).get("cursor") or 0)}
+
+
+@router.post("/bulk-assign")
+async def bulk_assign_website_leads(
+    payload: Dict[str, Any] = Body(...),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Admin assigns multiple website leads to a single Sales Person in a single operation.
+    """
+    if not _is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Access denied. Only administrators can assign website leads.")
+
+    lead_ids = payload.get("lead_ids") or []
+    sales_person_id = (payload.get("sales_person_id") or "").strip()
+
+    if not lead_ids or not isinstance(lead_ids, list):
+        raise HTTPException(status_code=400, detail="lead_ids array is required")
+    if not sales_person_id:
+        raise HTTPException(status_code=400, detail="sales_person_id is required")
+
+    sales_rep = await users_col.find_one(
+        {"id": sales_person_id, "role": {"$ne": "client"}, "user_type": {"$ne": "client"}},
+        {"_id": 0, "id": 1, "name": 1, "email": 1}
+    )
+    if not sales_rep:
+        raise HTTPException(status_code=404, detail="Selected Sales Person not found")
+
+    lead_filter = _build_lead_id_filter(lead_ids)
+    matched_leads = await leads_col.find(lead_filter, {"_id": 1}).to_list(2000)
+    if not matched_leads:
+        raise HTTPException(status_code=404, detail="No matching website leads found")
+
+    matched_oids = [doc["_id"] for doc in matched_leads]
+    now = datetime.now(timezone.utc)
+
+    await leads_col.update_many(
+        {"_id": {"$in": matched_oids}},
+        {"$set": {
+            "assigned_to": sales_rep["id"],
+            "assigned_to_name": sales_rep["name"],
+            "assigned_at": now,
+            "assigned_by": current_user.get("id"),
+            "assigned_by_name": current_user.get("name", "Admin"),
+            "assignment_method": "specific",
+            "updated_at": now,
+        }}
+    )
+
+    assigned_count = len(matched_oids)
+    await create_notification(
+        user_id=sales_rep["id"],
+        title="Multiple Website Leads Assigned",
+        message=f"{assigned_count} website leads assigned to you by Admin {current_user.get('name', 'Admin')}",
+        notification_type="lead_assigned"
+    )
+
+    await log_activity(
+        user_id=current_user.get("id", "admin"),
+        user_name=current_user.get("name", "Admin"),
+        action="bulk_website_leads_assigned",
+        entity_type="lead",
+        details=f"Assigned {assigned_count} website leads to {sales_rep['name']}"
+    )
+
+    return {
+        "success": True,
+        "assigned_count": assigned_count,
+        "sales_person_id": sales_rep["id"],
+        "sales_person_name": sales_rep["name"],
+        "message": f"Successfully assigned {assigned_count} lead(s) to {sales_rep['name']}."
+    }
+
+
+@router.post("/round-robin-assign")
+async def round_robin_assign_website_leads(
+    payload: Dict[str, Any] = Body(...),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Admin distributes selected website leads sequentially via Round-Robin across participating salespersons.
+    Maintains a persistent cursor so subsequent batches continue rotating fairly.
+    """
+    if not _is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Access denied. Only administrators can assign website leads.")
+
+    lead_ids = payload.get("lead_ids") or []
+    sales_person_ids = payload.get("sales_person_ids")
+
+    if not lead_ids or not isinstance(lead_ids, list):
+        raise HTTPException(status_code=400, detail="lead_ids array is required")
+    if sales_person_ids is not None and not isinstance(sales_person_ids, list):
+        raise HTTPException(status_code=400, detail="sales_person_ids must be an array")
+
+    reps = await _resolve_round_robin_reps(sales_person_ids)
+
+    clean_lead_ids = [str(lid).strip() for lid in lead_ids if str(lid or "").strip()]
+    matched_leads = await leads_col.find(_build_lead_id_filter(clean_lead_ids), {"_id": 1, "id": 1, "name": 1}).to_list(2000)
+    if not matched_leads:
+        raise HTTPException(status_code=404, detail="No matching website leads found")
+
+    # Preserve table / requested order so rotation matches visual top-to-bottom order.
+    order_index = {lid: idx for idx, lid in enumerate(clean_lead_ids)}
+    ordered_leads = sorted(
+        matched_leads,
+        key=lambda doc: min(
+            order_index.get(str(doc.get("id") or ""), len(clean_lead_ids)),
+            order_index.get(str(doc.get("_id") or ""), len(clean_lead_ids)),
+        )
+    )
+
+    settings_col = db["crm_settings"]
+    rr_doc = await settings_col.find_one({"id": ROUND_ROBIN_SETTINGS_ID}, {"_id": 0, "cursor": 1})
+    start_cursor = int((rr_doc or {}).get("cursor") or 0)
+    rep_count = len(reps)
+
+    rep_buckets: Dict[str, List[Any]] = {r["id"]: [] for r in reps}
+    for idx, lead_doc in enumerate(ordered_leads):
+        chosen = reps[(start_cursor + idx) % rep_count]
+        rep_buckets[chosen["id"]].append(lead_doc["_id"])
+
+    now = datetime.now(timezone.utc)
+    admin_id = current_user.get("id", "admin")
+    admin_name = current_user.get("name", "Admin")
+    distribution: List[Dict[str, Any]] = []
+
+    for rep in reps:
+        doc_oids = rep_buckets[rep["id"]]
+        if not doc_oids:
+            continue
+        rep_name = rep.get("name") or rep.get("email") or "Sales Representative"
+        await leads_col.update_many(
+            {"_id": {"$in": doc_oids}},
+            {"$set": {
+                "assigned_to": rep["id"],
+                "assigned_to_name": rep_name,
+                "assigned_at": now,
+                "assigned_by": admin_id,
+                "assigned_by_name": admin_name,
+                "assignment_method": "round_robin",
+                "updated_at": now,
+            }}
+        )
+        await create_notification(
+            user_id=rep["id"],
+            title="Website Leads Assigned (Round-Robin)",
+            message=f"{len(doc_oids)} website lead(s) assigned to you via Round-Robin by Admin {admin_name}.",
+            notification_type="lead_assigned"
+        )
+        distribution.append({
+            "sales_person_id": rep["id"],
+            "sales_person_name": rep_name,
+            "count": len(doc_oids),
+        })
+
+    next_cursor = (start_cursor + len(ordered_leads)) % rep_count
+    await settings_col.update_one(
+        {"id": ROUND_ROBIN_SETTINGS_ID},
+        {"$set": {"id": ROUND_ROBIN_SETTINGS_ID, "cursor": next_cursor, "updated_at": now}},
+        upsert=True
+    )
+
+    summary_parts = [f"{d['sales_person_name']}: {d['count']}" for d in distribution]
+    await log_activity(
+        user_id=admin_id,
+        user_name=admin_name,
+        action="website_leads_round_robin_assigned",
+        entity_type="lead",
+        details=f"Distributed {len(ordered_leads)} website leads via Round-Robin ({', '.join(summary_parts)})"
+    )
+
+    return {
+        "success": True,
+        "assigned_count": len(ordered_leads),
+        "next_cursor": next_cursor,
+        "distribution": distribution,
+        "message": f"Distributed {len(ordered_leads)} lead(s) via Round-Robin ({', '.join(summary_parts)})."
+    }
+
+
 @router.post("/{lead_id}/assign")
 async def assign_website_lead(
     lead_id: str,
@@ -4180,20 +4449,22 @@ async def assign_website_lead(
     if not sales_rep:
         raise HTTPException(status_code=404, detail="Selected Sales Person not found")
 
-    lead = await leads_col.find_one({"id": lead_id}, {"_id": 0, "id": 1, "name": 1, "phone": 1, "email": 1, "lead_number": 1})
+    lead_filter = _build_lead_id_filter([lead_id])
+    lead = await leads_col.find_one(lead_filter, {"_id": 1, "id": 1, "name": 1, "phone": 1, "email": 1, "lead_number": 1})
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
     now = datetime.now(timezone.utc)
 
     await leads_col.update_one(
-        {"id": lead_id},
+        {"_id": lead["_id"]},
         {"$set": {
             "assigned_to": sales_rep["id"],
             "assigned_to_name": sales_rep["name"],
             "assigned_at": now,
             "assigned_by": current_user.get("id"),
             "assigned_by_name": current_user.get("name", "Admin"),
+            "assignment_method": "specific",
             "updated_at": now,
         }}
     )
@@ -4203,7 +4474,7 @@ async def assign_website_lead(
         title="Website Lead Assigned",
         message=f"Admin {current_user.get('name', 'Admin')} assigned website enquiry: {lead.get('name')} ({lead.get('phone')}) to you.",
         notification_type="lead_assigned",
-        related_id=lead_id
+        related_id=lead.get("id") or lead_id
     )
 
     await log_activity(
@@ -4211,77 +4482,16 @@ async def assign_website_lead(
         user_name=current_user.get("name", "Admin"),
         action="website_lead_assigned",
         entity_type="lead",
-        entity_id=lead_id,
+        entity_id=lead.get("id") or lead_id,
         details=f"Assigned website lead {lead.get('name')} to {sales_rep['name']} ({sales_rep['id']})"
     )
 
     return {
         "success": True,
         "message": f"Lead '{lead.get('name')}' successfully assigned to {sales_rep['name']}.",
-        "lead_id": lead_id,
+        "lead_id": lead.get("id") or lead_id,
         "assigned_to": sales_rep["id"],
         "assigned_to_name": sales_rep["name"]
-    }
-
-
-@router.post("/bulk-assign")
-async def bulk_assign_website_leads(
-    payload: Dict[str, Any] = Body(...),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Admin assigns multiple website leads to a Sales Person in a single operation.
-    """
-    if not _is_admin(current_user):
-        raise HTTPException(status_code=403, detail="Access denied. Only administrators can assign website leads.")
-
-    lead_ids = payload.get("lead_ids") or []
-    sales_person_id = (payload.get("sales_person_id") or "").strip()
-
-    if not lead_ids or not isinstance(lead_ids, list):
-        raise HTTPException(status_code=400, detail="lead_ids array is required")
-    if not sales_person_id:
-        raise HTTPException(status_code=400, detail="sales_person_id is required")
-
-    sales_rep = await users_col.find_one({"id": sales_person_id}, {"_id": 0, "id": 1, "name": 1, "email": 1})
-    if not sales_rep:
-        raise HTTPException(status_code=404, detail="Selected Sales Person not found")
-
-    now = datetime.now(timezone.utc)
-
-    result = await leads_col.update_many(
-        {"id": {"$in": lead_ids}},
-        {"$set": {
-            "assigned_to": sales_rep["id"],
-            "assigned_to_name": sales_rep["name"],
-            "assigned_at": now,
-            "assigned_by": current_user.get("id"),
-            "assigned_by_name": current_user.get("name", "Admin"),
-            "updated_at": now,
-        }}
-    )
-
-    await create_notification(
-        user_id=sales_rep["id"],
-        title="Multiple Website Leads Assigned",
-        message=f"{result.modified_count} website leads assigned to you by Admin {current_user.get('name', 'Admin')}",
-        notification_type="lead_assigned"
-    )
-
-    await log_activity(
-        user_id=current_user.get("id", "admin"),
-        user_name=current_user.get("name", "Admin"),
-        action="bulk_website_leads_assigned",
-        entity_type="lead",
-        details=f"Assigned {result.modified_count} website leads to {sales_rep['name']}"
-    )
-
-    return {
-        "success": True,
-        "assigned_count": result.modified_count,
-        "sales_person_id": sales_rep["id"],
-        "sales_person_name": sales_rep["name"],
-        "message": f"Successfully assigned {result.modified_count} leads to {sales_rep['name']}."
     }
 
 
