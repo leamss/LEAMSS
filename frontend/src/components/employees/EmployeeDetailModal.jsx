@@ -177,6 +177,10 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
 
   const deptRoles = useMemo(() => {
     if (!editForm.department) return roles;
+    if (editForm.department === '__none__') {
+      const filtered = roles.filter(r => !r.department || r.key === editForm.rbac_role);
+      return filtered.length > 0 ? filtered : roles;
+    }
     const filtered = roles.filter(r => r.department === editForm.department || r.key === editForm.rbac_role);
     return filtered.length > 0 ? filtered : roles;
   }, [roles, editForm.department, editForm.rbac_role]);
@@ -191,7 +195,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
       const payload = {
         name: editForm.name.trim(),
         mobile: editForm.mobile || '',
-        department: editForm.department || undefined,
+        department: editForm.department === '__none__' ? '' : (editForm.department || undefined),
         rbac_role: editForm.rbac_role || undefined,
         level_grade: editForm.level_grade || undefined,
         designation: editForm.designation || '',
@@ -410,9 +414,11 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                   <div>
                     <Label>Department</Label>
                     <Select
-                      value={editForm.department || ''}
+                      value={editForm.department || '__none__'}
                       onValueChange={v => {
-                        const rolesInDept = roles.filter(r => r.department === v);
+                        const rolesInDept = v === '__none__'
+                          ? roles.filter(r => !r.department)
+                          : roles.filter(r => r.department === v);
                         const keepCurrent = rolesInDept.find(r => r.key === editForm.rbac_role);
                         const nextRole = keepCurrent || rolesInDept[0];
                         setEditForm({
@@ -427,6 +433,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                     >
                       <SelectTrigger data-testid="edit-department"><SelectValue placeholder="Select department" /></SelectTrigger>
                       <SelectContent>
+                        <SelectItem value="__none__">No Department (Cross-Dept)</SelectItem>
                         {departments.map(d => (
                           <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>
                         ))}

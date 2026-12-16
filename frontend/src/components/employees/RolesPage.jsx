@@ -85,6 +85,8 @@ export default function RolesPage() {
     copy_permissions_from: '__auto__',
     reports_to_roles: [],
     permissions: [],
+    all_departments: false,
+    requires_location: false,
   });
 
   // View role details modal state
@@ -160,6 +162,8 @@ export default function RolesPage() {
       copy_permissions_from: '__auto__',
       reports_to_roles: [],
       permissions: [],
+      all_departments: defaultDept === '__none__',
+      requires_location: false,
     });
     setPermSearch('');
     setRoleDialog({ open: true, mode: 'create', roleKey: null, isSystem: false });
@@ -170,13 +174,15 @@ export default function RolesPage() {
     setPermSearch('');
     setForm({
       name: role.name || '',
-      department: role.department || 'it',
+      department: role.department || '__none__',
       hierarchy_level: String(role.hierarchy_level ?? 1),
       growth_pool_level: role.growth_pool_level || defaultLevelForHierarchy(role.hierarchy_level),
       description: role.description || '',
       copy_permissions_from: '__auto__',
       reports_to_roles: Array.isArray(role.reports_to_roles) ? [...role.reports_to_roles] : [],
       permissions: Array.isArray(role.permissions) ? [...role.permissions] : [],
+      all_departments: Boolean(role.all_departments),
+      requires_location: Boolean(role.requires_location),
     });
     setRoleDialog({
       open: true,
@@ -247,12 +253,14 @@ export default function RolesPage() {
         const gpLevel = form.growth_pool_level || 'L1';
         const payload = {
           name: form.name.trim(),
-          department: form.department,
+          department: form.department === '__none__' ? null : form.department,
           hierarchy_level: hierarchyFromGrowthLevel(gpLevel, levelOptions),
           growth_pool_level: gpLevel,
           description: form.description.trim() || undefined,
           copy_permissions_from: form.copy_permissions_from !== '__auto__' ? form.copy_permissions_from : undefined,
           reports_to_roles: form.reports_to_roles.length > 0 ? form.reports_to_roles : undefined,
+          all_departments: Boolean(form.all_departments),
+          requires_location: Boolean(form.requires_location),
         };
         const res = await axios.post(`${API}/roles`, payload, authHeader);
         const createdName = res.data?.role?.name || form.name.trim();
@@ -262,12 +270,14 @@ export default function RolesPage() {
         const gpLevel = form.growth_pool_level || 'L1';
         const payload = {
           name: form.name.trim(),
-          department: isOwner ? undefined : form.department,
+          department: isOwner ? undefined : (form.department === '__none__' ? '__none__' : form.department),
           hierarchy_level: isOwner ? Number(form.hierarchy_level) || 6 : hierarchyFromGrowthLevel(gpLevel, levelOptions),
           growth_pool_level: gpLevel,
           description: form.description.trim(),
           reports_to_roles: isOwner ? undefined : form.reports_to_roles,
           permissions: isOwner ? undefined : form.permissions,
+          all_departments: isOwner ? undefined : Boolean(form.all_departments),
+          requires_location: isOwner ? undefined : Boolean(form.requires_location),
         };
         const res = await axios.patch(`${API}/roles/${encodeURIComponent(roleDialog.roleKey)}`, payload, authHeader);
         toast.success(res.data?.message || `Role '${form.name.trim()}' updated!`);
@@ -301,7 +311,9 @@ export default function RolesPage() {
 
   const filteredRoles = useMemo(() => {
     return roles.filter((r) => {
-      const matchDept = selectedDept === 'all' || r.department === selectedDept;
+      const matchDept =
+        selectedDept === 'all' ||
+        (selectedDept === '__none__' ? !r.department : r.department === selectedDept);
       const q = search.trim().toLowerCase();
       const matchSearch = !q ||
         r.name?.toLowerCase().includes(q) ||
@@ -371,6 +383,16 @@ export default function RolesPage() {
             >
               All Departments ({roles.length})
             </button>
+            <button
+              onClick={() => setSelectedDept('__none__')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                selectedDept === '__none__'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              No Dept / Cross-Dept ({roles.filter((r) => !r.department).length})
+            </button>
             {departments.map((d) => {
               const count = roles.filter((r) => r.department === d.key).length;
               return (
@@ -415,8 +437,10 @@ export default function RolesPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredRoles.map((role) => {
             const levelInfo = LEVEL_LABELS[role.hierarchy_level] || { label: `L${role.hierarchy_level}`, color: 'bg-slate-100 text-slate-700' };
-            const deptClass = DEPT_BADGES[role.department] || 'bg-slate-50 text-slate-700 border-slate-200';
-            const deptName = departments.find((d) => d.key === role.department)?.name || role.department || 'General';
+            const deptClass = DEPT_BADGES[role.department] || 'bg-violet-50 text-violet-700 border-violet-200';
+            const deptName = role.department
+              ? (departments.find((d) => d.key === role.department)?.name || role.department)
+              : (role.all_departments ? 'All Departments (Cross-Dept)' : 'No Department');
             const isProtected = Boolean(role.is_system || role.key === 'admin_owner');
 
             return (
@@ -559,14 +583,19 @@ export default function RolesPage() {
               </div>
 
               <div>
-                <Label>Department *</Label>
+                <Label>Department</Label>
                 <Select
                   value={form.department}
-                  onValueChange={(v) => setForm({ ...form, department: v })}
+                  onValueChange={(v) => setForm((prev) => ({
+                    ...prev,
+                    department: v,
+                    all_departments: v === '__none__' ? true : prev.all_departments,
+                  }))}
                   disabled={roleDialog.roleKey === 'admin_owner'}
                 >
                   <SelectTrigger data-testid="role-form-dept"><SelectValue /></SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="__none__">No Department (Cross-Dept / Executive)</SelectItem>
                     {departments.map((d) => (
                       <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>
                     ))}
@@ -607,16 +636,49 @@ export default function RolesPage() {
               </div>
             </div>
 
+            {roleDialog.roleKey !== 'admin_owner' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <label className="flex items-start gap-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.all_departments)}
+                    onChange={(e) => setForm({ ...form, all_departments: e.target.checked })}
+                    className="mt-0.5 rounded border-slate-300 text-teal-700"
+                    data-testid="role-form-all-depts"
+                  />
+                  <span>
+                    <strong className="block text-slate-800">All-Department Access</strong>
+                    <span className="text-slate-500">Grants cross-department permissions & capability packs (e.g. Branch Manager, VP).</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.requires_location)}
+                    onChange={(e) => setForm({ ...form, requires_location: e.target.checked })}
+                    className="mt-0.5 rounded border-slate-300 text-teal-700"
+                    data-testid="role-form-requires-location"
+                  />
+                  <span>
+                    <strong className="block text-slate-800">Requires Branch / Location</strong>
+                    <span className="text-slate-500">Requires Work/Branch Location when onboarding (e.g. Branch Manager).</span>
+                  </span>
+                </label>
+              </div>
+            )}
+
             {roleDialog.mode === 'create' && (
               <div>
                 <Label>Copy Base Permissions From (Optional)</Label>
                 <Select value={form.copy_permissions_from} onValueChange={(v) => setForm({ ...form, copy_permissions_from: v })}>
                   <SelectTrigger data-testid="role-form-copy-from"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__auto__">Auto-inherit nearest role in department</SelectItem>
+                    <SelectItem value="__auto__">
+                      {form.all_departments ? 'Auto-grant all-department permissions' : 'Auto-inherit nearest role in department'}
+                    </SelectItem>
                     {roles.filter((r) => r.key !== 'admin_owner').map((r) => (
                       <SelectItem key={r.key} value={r.key}>
-                        {r.name} ({r.department})
+                        {r.name} ({r.department || 'Cross-Dept'})
                       </SelectItem>
                     ))}
                   </SelectContent>

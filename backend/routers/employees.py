@@ -80,7 +80,7 @@ class EmployeeCreate(BaseModel):
     mobile: Optional[str] = ""
     date_of_birth: Optional[str] = None
     # Employment
-    department: str
+    department: Optional[str] = None
     role: str  # rbac_role key
     designation: Optional[str] = None
     level_grade: Optional[str] = None
@@ -521,8 +521,28 @@ async def managers_for_role(
             if r_rank > effective_target_rank:
                 higher_dept_roles.append(r_key)
 
+    # Also include cross-department / all-department leadership roles (e.g., Branch Manager, VP)
+    higher_cross_dept_roles: list = []
+    async for cr in roles_col.find(
+        {
+            "$or": [
+                {"department": None},
+                {"department": ""},
+                {"department": {"$exists": False}},
+                {"all_departments": True},
+            ],
+            "is_active": {"$ne": False},
+        },
+        {"_id": 0, "key": 1, "hierarchy_level": 1, "growth_pool_level": 1},
+    ):
+        c_key = cr.get("key")
+        if not c_key or c_key == role_key:
+            continue
+        if _role_hierarchy_rank(cr) > effective_target_rank:
+            higher_cross_dept_roles.append(c_key)
+
     parent_roles = list(role.get("reports_to_roles") or [])
-    staff_roles = list(dict.fromkeys([*parent_roles, *higher_dept_roles]))
+    staff_roles = list(dict.fromkeys([*parent_roles, *higher_dept_roles, *higher_cross_dept_roles]))
     eligible_role_set = set([*staff_roles, *_GLOBAL_ADMIN_ROLE_QUERY])
 
     admin_match_clause = {
@@ -863,10 +883,13 @@ async def create_employee(
     payload: EmployeeCreate,
     current_user: dict = Depends(require_any_permission("employee.create.any", "user.create.any")),
 ):
-    # Validate department + role exist
-    dept = await departments_col.find_one({"key": payload.department}, {"_id": 0})
-    if not dept:
-        raise HTTPException(status_code=400, detail=f"Department '{payload.department}' not found")
+    # Validate department (optional for cross-department roles like Branch Manager / VP) + role
+    raw_dept = (payload.department or "").strip()
+    dept_key = None if raw_dept.lower() in ("", "__none__", "none", "unassigned", "null") else raw_dept
+    if dept_key:
+        dept = await departments_col.find_one({"key": dept_key}, {"_id": 0})
+        if not dept:
+            raise HTTPException(status_code=400, detail=f"Department '{dept_key}' not found")
 
     role_doc = await roles_col.find_one({"key": payload.role}, {"_id": 0})
     if not role_doc:
@@ -874,6 +897,9 @@ async def create_employee(
 
     if role_doc.get("user_type") not in ("internal", None):
         raise HTTPException(status_code=400, detail=f"Role '{payload.role}' is not an internal employee role")
+
+    if role_doc.get("requires_location") and not (payload.work_location or "").strip():
+        raise HTTPException(status_code=400, detail=f"Branch / Work Location is required for role '{role_doc.get('name', payload.role)}'")
 
     # Email uniqueness
     if await users_col.find_one({"email": payload.email}, {"_id": 0, "id": 1}):
@@ -913,6 +939,11 @@ async def create_employee(
         except Exception:
             pass
 
+    from core.rbac.capability_service import CapabilityService
+    role_packs = role_doc.get("capability_packs") or CapabilityService.smart_default_packs(
+        dept_key, payload.role, all_departments=bool(role_doc.get("all_departments"))
+    )
+
     user = {
         "id": str(uuid.uuid4()),
         "email": payload.email,
@@ -922,7 +953,7 @@ async def create_employee(
         "role": legacy_role,                # legacy preserved
         "rbac_role": payload.role,          # new RBAC key
         "user_type": "internal",
-        "department": payload.department,
+        "department": dept_key,
         "designation": payload.designation or role_doc.get("name"),
         "level_grade": final_level_grade,
         "level_grade_manual_override": is_manual_level,
@@ -939,6 +970,7 @@ async def create_employee(
         "commission_rate": 0.0,
         "permissions": role_doc.get("permissions", []),
         "ui_modules": role_doc.get("ui_modules", []),
+        "capability_packs": role_packs,
         "custom_permissions_granted": [],
         "custom_permissions_revoked": [],
         "two_fa_enabled": False,
@@ -1025,7 +1057,7 @@ async def create_employee(
         "entity_type": "employee",
         "entity_id": user["id"],
         "action": "employee_created",
-        "details": {"name": payload.name, "email": payload.email, "role": payload.role, "department": payload.department},
+        "details": {"name": payload.name, "email": payload.email, "role": payload.role, "department": dept_key},
         "created_at": now,
     })
 
@@ -1089,11 +1121,16 @@ async def update_employee(
     if not updates:
         return {"message": "No changes"}
 
-    # Validate department if being changed
+    # Validate department if being changed (allow clearing for cross-department roles)
     if "department" in updates:
-        dept = await departments_col.find_one({"key": updates["department"]}, {"_id": 0})
-        if not dept:
-            raise HTTPException(status_code=400, detail=f"Department '{updates['department']}' not found")
+        raw_d = str(updates["department"] or "").strip()
+        if raw_d.lower() in ("", "__none__", "none", "unassigned", "null"):
+            updates["department"] = None
+        else:
+            dept = await departments_col.find_one({"key": raw_d}, {"_id": 0})
+            if not dept:
+                raise HTTPException(status_code=400, detail=f"Department '{raw_d}' not found")
+            updates["department"] = raw_d
 
     # Handle Role change (rbac_role / role) cleanly right from employee CRUD update
     requested_role = updates.pop("rbac_role", None) or updates.pop("role", None)
@@ -1110,8 +1147,13 @@ async def update_employee(
                 updates["role"] = legacy_role_map.get(requested_role, requested_role)
                 updates["permissions"] = new_role_doc.get("permissions", [])
                 updates["ui_modules"] = new_role_doc.get("ui_modules", [])
-                if "department" not in updates and new_role_doc.get("department"):
-                    updates["department"] = new_role_doc["department"]
+                if new_role_doc.get("capability_packs"):
+                    updates["capability_packs"] = list(new_role_doc["capability_packs"])
+                if "department" not in updates:
+                    if new_role_doc.get("department"):
+                        updates["department"] = new_role_doc["department"]
+                    elif new_role_doc.get("all_departments"):
+                        updates["department"] = None
 
     # Handle Growth Pool Level override / sync
     if "level_grade" in updates:

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from core.database import db, users_col, growth_pool_policy_col
 from core.auth import get_current_user
 from core.rbac.dependencies import require_any_permission
+from core.rbac.capability_packs_data import ALL_DEPARTMENT_PACKS
 from core.growth_pool_engine import resolve_employee_level, NOT_ELIGIBLE_LEVEL_CODE
 
 router = APIRouter(tags=["RBAC Admin"])
@@ -80,9 +81,41 @@ def _normalize_level_code(raw: Optional[str]) -> str:
     return str(raw).strip()
 
 
+_NO_DEPT_SENTINELS = {"", "__none__", "none", "unassigned", "null"}
+
+
+def _normalize_dept_key(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()
+    if cleaned.lower() in _NO_DEPT_SENTINELS:
+        return None
+    return cleaned
+
+
+async def _build_all_dept_access():
+    """Collect cross-department permissions and ui_modules for all-department roles."""
+    perms = []
+    async for p in permissions_col.find(
+        {"key": {"$ne": "*"}, "category": {"$ne": "system"}},
+        {"_id": 0, "key": 1},
+    ):
+        if p.get("key"):
+            perms.append(p["key"])
+    ui_mods = set()
+    async for dr in roles_col.find(
+        {"is_active": True, "key": {"$ne": "admin_owner"}},
+        {"_id": 0, "ui_modules": 1},
+    ):
+        for m in dr.get("ui_modules") or []:
+            if m and m != "everything":
+                ui_mods.add(m)
+    return sorted(set(perms)), sorted(ui_mods)
+
+
 class RoleCreatePayload(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
-    department: str = Field(..., min_length=1)
+    department: Optional[str] = None
     growth_pool_level: str = Field(default="L1")  # "L1" | "L2" | "L3" | "Not Eligible"
     key: Optional[str] = None
     description: Optional[str] = ""
@@ -90,6 +123,8 @@ class RoleCreatePayload(BaseModel):
     copy_permissions_from: Optional[str] = None
     reports_to_roles: Optional[List[str]] = None
     permissions: Optional[List[str]] = None
+    all_departments: bool = False
+    requires_location: bool = False
 
 
 class RoleUpdatePayload(BaseModel):
@@ -102,6 +137,8 @@ class RoleUpdatePayload(BaseModel):
     permissions: Optional[List[str]] = None
     ui_modules: Optional[List[str]] = None
     is_active: Optional[bool] = None
+    all_departments: Optional[bool] = None
+    requires_location: Optional[bool] = None
 
 
 def _serialize_role(r: dict) -> dict:
@@ -146,8 +183,12 @@ async def list_roles(
         return cached
 
     query = {"is_active": True}
-    if department:
-        query["department"] = department
+    if department is not None:
+        norm_dept = _normalize_dept_key(department)
+        if department.strip().lower() in _NO_DEPT_SENTINELS:
+            query["$or"] = [{"department": None}, {"department": ""}, {"department": {"$exists": False}}]
+        elif norm_dept:
+            query["department"] = norm_dept
     if user_type:
         query["user_type"] = user_type
     if is_system is not None:
@@ -168,22 +209,29 @@ async def roles_by_department(
     department_key: str,
     current_user: dict = Depends(require_any_permission("user.view.all", "employee.view.all", "system.update.any")),
 ):
-    """Roles filtered by department — used in cascading dropdowns."""
+    """Roles filtered by department — used in cascading dropdowns.
+
+    Pass '__none__' / 'unassigned' to list cross-department / no-department roles.
+    """
     cache_key = f"roles:dept:{department_key}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
 
-    # Verify dept exists
-    dept = await departments_col.find_one({"key": department_key}, {"_id": 0, "key": 1})
-    if not dept:
-        raise HTTPException(status_code=404, detail=f"Department '{department_key}' not found")
+    if department_key.strip().lower() in _NO_DEPT_SENTINELS:
+        role_filter = {
+            "$or": [{"department": None}, {"department": ""}, {"department": {"$exists": False}}],
+            "is_active": True,
+            "key": {"$ne": "admin_owner"},
+        }
+    else:
+        dept = await departments_col.find_one({"key": department_key}, {"_id": 0, "key": 1})
+        if not dept:
+            raise HTTPException(status_code=404, detail=f"Department '{department_key}' not found")
+        role_filter = {"department": department_key, "is_active": True, "key": {"$ne": "admin_owner"}}
 
     items = []
-    async for r in roles_col.find(
-        {"department": department_key, "is_active": True, "key": {"$ne": "admin_owner"}},
-        {"_id": 0},
-    ).sort("hierarchy_level", -1):
+    async for r in roles_col.find(role_filter, {"_id": 0}).sort("hierarchy_level", -1):
         items.append(_serialize_role(r))
 
     _cache_set(cache_key, items)
@@ -237,10 +285,12 @@ async def create_role(
     payload: RoleCreatePayload,
     current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
 ):
-    """Creates a new department role with an assigned Growth Pool level (L1, L2, L3, Not Eligible)."""
-    dept = await departments_col.find_one({"key": payload.department}, {"_id": 0})
-    if not dept:
-        raise HTTPException(status_code=404, detail=f"Department '{payload.department}' not found")
+    """Creates a new department or cross-department role with an assigned Growth Pool level."""
+    dept_key = _normalize_dept_key(payload.department)
+    if dept_key:
+        dept = await departments_col.find_one({"key": dept_key}, {"_id": 0})
+        if not dept:
+            raise HTTPException(status_code=404, detail=f"Department '{dept_key}' not found")
 
     raw_level = payload.growth_pool_level
     if "growth_pool_level" not in getattr(payload, "model_fields_set", set()) and payload.hierarchy_level is not None:
@@ -259,11 +309,12 @@ async def create_role(
         raise HTTPException(status_code=400, detail="Role key could not be generated from name")
 
     existing = await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1, "is_active": 1})
+    prefixed_existing = None
     if existing and existing.get("is_active") is not False:
         # Try department-prefixed key if caller didn't supply explicit key
-        if payload.key:
+        if payload.key or not dept_key:
             raise HTTPException(status_code=400, detail=f"Role key '{role_key}' already exists")
-        role_key = f"{payload.department}_{role_key}"
+        role_key = f"{dept_key}_{role_key}"
         prefixed_existing = await roles_col.find_one({"key": role_key}, {"_id": 0, "key": 1, "is_active": 1})
         if prefixed_existing and prefixed_existing.get("is_active") is not False:
             raise HTTPException(status_code=400, detail=f"Role '{payload.name}' already exists in this department")
@@ -275,24 +326,43 @@ async def create_role(
     h_level = payload.hierarchy_level if payload.hierarchy_level is not None else _hierarchy_from_level(level_code)
 
     dept_roles = []
-    async for dr in roles_col.find({"department": payload.department, "is_active": True}, {"_id": 0}):
-        dept_roles.append(dr)
+    if dept_key:
+        async for dr in roles_col.find({"department": dept_key, "is_active": True}, {"_id": 0}):
+            dept_roles.append(dr)
+    else:
+        async for dr in roles_col.find(
+            {"$or": [{"department": None}, {"department": ""}, {"department": {"$exists": False}}], "is_active": True},
+            {"_id": 0},
+        ):
+            dept_roles.append(dr)
 
-    # Inherit base permissions & ui_modules from a template role in the same department
+    # Inherit base permissions & ui_modules from a template role or grant all-department access
     template_role = None
     if payload.copy_permissions_from:
         template_role = await roles_col.find_one({"key": payload.copy_permissions_from}, {"_id": 0})
     if not template_role and dept_roles:
         template_role = min(dept_roles, key=lambda r: abs(int(r.get("hierarchy_level", 1)) - h_level))
 
+    all_depts_flag = bool(payload.all_departments or (dept_key is None and payload.permissions is None and not payload.copy_permissions_from))
     if payload.permissions is not None:
         permissions = list(dict.fromkeys([p.strip() for p in payload.permissions if p and p.strip()]))
+        ui_modules = list(template_role.get("ui_modules", [])) if template_role else [
+            "my_profile", "my_tasks", "my_attendance", "my_leaves", "my_payslips",
+            "my_documents", "my_assets", "my_onboarding", "my_reimbursements", "announcements", "policies",
+        ]
+    elif all_depts_flag:
+        permissions, all_ui = await _build_all_dept_access()
+        ui_modules = all_ui or [
+            "my_profile", "my_tasks", "my_attendance", "my_leaves", "my_payslips",
+            "my_documents", "my_assets", "my_onboarding", "my_reimbursements", "announcements", "policies",
+        ]
     else:
         permissions = list(template_role.get("permissions", [])) if template_role else []
-    ui_modules = list(template_role.get("ui_modules", [])) if template_role else [
-        "my_profile", "my_tasks", "my_attendance", "my_leaves", "my_payslips",
-        "my_documents", "my_assets", "my_onboarding", "my_reimbursements", "announcements", "policies",
-    ]
+        ui_modules = list(template_role.get("ui_modules", [])) if template_role else [
+            "my_profile", "my_tasks", "my_attendance", "my_leaves", "my_payslips",
+            "my_documents", "my_assets", "my_onboarding", "my_reimbursements", "announcements", "policies",
+        ]
+
     if payload.reports_to_roles is not None:
         reports_to_roles = payload.reports_to_roles
     else:
@@ -301,13 +371,27 @@ async def create_role(
             key=lambda r: int(r.get("hierarchy_level", 1)),
         )
         higher_keys = [r["key"] for r in higher_roles if r.get("key")]
+        # Also include higher cross-department roles (e.g., Branch Manager, VP)
+        async for cr in roles_col.find(
+            {
+                "$or": [{"department": None}, {"department": ""}, {"department": {"$exists": False}}, {"all_departments": True}],
+                "is_active": True,
+                "key": {"$ne": role_key},
+            },
+            {"_id": 0, "key": 1, "hierarchy_level": 1},
+        ):
+            if int(cr.get("hierarchy_level", 1)) > h_level and cr.get("key"):
+                higher_keys.append(cr["key"])
         reports_to_roles = list(dict.fromkeys([*higher_keys, "admin_owner"]))
 
     now = datetime.now(timezone.utc)
     doc = {
         "key": role_key,
         "name": payload.name.strip(),
-        "department": payload.department,
+        "department": dept_key,
+        "all_departments": bool(payload.all_departments),
+        "requires_location": bool(payload.requires_location),
+        "capability_packs": list(ALL_DEPARTMENT_PACKS) if payload.all_departments else None,
         "user_type": "internal",
         "hierarchy_level": h_level,
         "growth_pool_level": level_code,
@@ -344,10 +428,23 @@ async def update_role(
     if payload.description is not None:
         updates["description"] = payload.description.strip()
     if payload.department is not None:
-        dept = await departments_col.find_one({"key": payload.department}, {"_id": 0, "key": 1})
-        if not dept:
-            raise HTTPException(status_code=404, detail=f"Department '{payload.department}' not found")
-        updates["department"] = payload.department
+        dept_key = _normalize_dept_key(payload.department)
+        if dept_key:
+            dept = await departments_col.find_one({"key": dept_key}, {"_id": 0, "key": 1})
+            if not dept:
+                raise HTTPException(status_code=404, detail=f"Department '{dept_key}' not found")
+        updates["department"] = dept_key
+    if payload.all_departments is not None:
+        updates["all_departments"] = bool(payload.all_departments)
+        updates["capability_packs"] = list(ALL_DEPARTMENT_PACKS) if payload.all_departments else None
+        if payload.all_departments and payload.permissions is None:
+            all_perms, all_ui = await _build_all_dept_access()
+            if all_perms:
+                updates["permissions"] = all_perms
+            if all_ui and payload.ui_modules is None:
+                updates["ui_modules"] = all_ui
+    if payload.requires_location is not None:
+        updates["requires_location"] = bool(payload.requires_location)
     if payload.growth_pool_level is not None:
         lvl = _normalize_level_code(payload.growth_pool_level)
         policy_doc = await growth_pool_policy_col.find_one({"is_active": True}, {"_id": 0, "level_factors": 1}) or {}

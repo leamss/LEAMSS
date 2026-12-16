@@ -328,9 +328,21 @@ DEPT_TO_PACKS: Dict[str, List[str]] = {
 # Legacy role → pack mapping for migration
 # ════════════════════════════════════════════════════════════════════
 
+ALL_DEPARTMENT_PACKS: List[str] = [
+    "baseline_employee",
+    "operations",
+    "marketing",
+    "hr",
+    "accounts",
+    "it",
+    "manager_elevation",
+]
+
 LEGACY_ROLE_TO_PACKS: Dict[str, List[str]] = {
     "admin_owner": [p["pack_id"] for p in CAPABILITY_PACKS],  # ALL 9 packs — god-mode
     "admin": ["baseline_employee", "admin_elevation", "manager_elevation", "operations"],
+    "vp": ALL_DEPARTMENT_PACKS,
+    "branch_manager": ALL_DEPARTMENT_PACKS,
     "hr_head": ["baseline_employee", "hr", "manager_elevation"],
     "hr": ["baseline_employee", "hr"],
     "marketing_head": ["baseline_employee", "marketing", "manager_elevation"],

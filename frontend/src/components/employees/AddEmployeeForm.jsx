@@ -132,14 +132,17 @@ export default function AddEmployeeForm({ onNavigate }) {
   }, [selectedRoleObj]);  // eslint-disable-line
 
   const handleCreateQuickRole = async () => {
-    if (!form.department) return toast.error('Pick a department first');
+    if (!form.department) return toast.error('Pick a department (or No Department) first');
     if (!quickRole.name.trim() || quickRole.name.trim().length < 2) return toast.error('Enter role name');
     setCreatingQuickRole(true);
     try {
+      const isNoDept = form.department === '__none__';
       const res = await axios.post(`${API}/roles`, {
         name: quickRole.name.trim(),
-        department: form.department,
+        department: isNoDept ? null : form.department,
         growth_pool_level: quickRole.growth_pool_level,
+        all_departments: isNoDept,
+        requires_location: isNoDept && quickRole.name.toLowerCase().includes('branch'),
       }, { headers: { Authorization: `Bearer ${token}` } });
       const created = res.data.role;
       const r = await axios.get(`${API}/roles/by-department/${form.department}`, { headers: { Authorization: `Bearer ${token}` } });
@@ -238,8 +241,12 @@ export default function AddEmployeeForm({ onNavigate }) {
       if (!form.email || !form.email.includes('@')) { toast.error('Valid email required'); return false; }
     }
     if (step === 2) {
-      if (!form.department) { toast.error('Select a department'); return false; }
+      if (!form.department) { toast.error('Select a department (or No Department for Cross-Dept roles)'); return false; }
       if (!form.role) { toast.error('Select a role'); return false; }
+      if (selectedRoleObj?.requires_location && !form.work_location?.trim()) {
+        toast.error('Branch / Work Location is required for this role');
+        return false;
+      }
     }
     return true;
   };
@@ -253,6 +260,7 @@ export default function AddEmployeeForm({ onNavigate }) {
     try {
       const payload = {
         ...form,
+        department: form.department === '__none__' ? null : form.department,
         reports_to: form.reports_to === 'none' ? null : form.reports_to,
         salary_structure: {
           effective_from: form.date_of_joining || new Date().toISOString().slice(0, 10),
@@ -383,6 +391,7 @@ export default function AddEmployeeForm({ onNavigate }) {
                 <Select value={form.department} onValueChange={(v) => setForm({ ...form, department: v, role: '', designation: '', level_grade: '' })}>
                   <SelectTrigger data-testid="form-department"><SelectValue placeholder="Select department" /></SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="__none__">No Department (Branch Manager / VP / Cross-Dept)</SelectItem>
                     {departments.map(d => <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
@@ -495,8 +504,18 @@ export default function AddEmployeeForm({ onNavigate }) {
                 </Select>
               </div>
               <div className="md:col-span-2">
-                <Label>Work Location</Label>
-                <Input value={form.work_location} onChange={(e) => setForm({ ...form, work_location: e.target.value })} placeholder="e.g. Mumbai HQ, Bangalore office" data-testid="form-location" />
+                <Label>
+                  {selectedRoleObj?.requires_location ? 'Branch / Work Location *' : 'Work Location'}
+                </Label>
+                <Input
+                  value={form.work_location}
+                  onChange={(e) => setForm({ ...form, work_location: e.target.value })}
+                  placeholder={selectedRoleObj?.requires_location ? 'Enter branch location (e.g. Mumbai Branch, Delhi HQ)' : 'e.g. Mumbai HQ, Bangalore office'}
+                  data-testid="form-location"
+                />
+                {selectedRoleObj?.requires_location && (
+                  <p className="text-[11px] text-amber-700 mt-1">Required for {selectedRoleObj.name} — specifies which branch this manager oversees.</p>
+                )}
               </div>
             </div>
 
@@ -648,7 +667,7 @@ export default function AddEmployeeForm({ onNavigate }) {
               <div className="grid grid-cols-2 gap-2 text-sm">
                 <div><span className="text-slate-500">Name:</span> <strong>{form.name}</strong></div>
                 <div><span className="text-slate-500">Email:</span> <strong>{form.email}</strong></div>
-                <div><span className="text-slate-500">Department:</span> <strong className="capitalize">{form.department}</strong></div>
+                <div><span className="text-slate-500">Department:</span> <strong className="capitalize">{form.department === '__none__' ? 'No Department (Cross-Dept)' : form.department}</strong></div>
                 <div><span className="text-slate-500">Role:</span> <strong>{selectedRoleObj?.name}</strong></div>
                 <div><span className="text-slate-500">Type:</span> <strong>{form.employment_type.replace('_', ' ')}</strong></div>
                 <div><span className="text-slate-500">Mode:</span> <strong>{form.work_mode}</strong></div>
