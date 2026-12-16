@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { toast } from 'sonner';
+import PolicyV11Hub from '@/components/growth_pool/PolicyV11Hub';
 import {
   TrendingUp, Award, Clock, Calendar, ShieldCheck, Scale, CheckCircle2,
   AlertTriangle, HeartPulse, Baby, FileText, Sparkles, ChevronRight,
@@ -1017,6 +1018,7 @@ export default function GrowthPoolIncentives({ adminView = true }) {
               { id: 'calculator', label: 'Employee-Wise Calculations (All Staff)', icon: Users },
               { id: 'reports', label: 'Department Reports', icon: Layers },
               { id: 'policy', label: 'Policy Configuration & RCW Matrix', icon: Sliders },
+              { id: 'policy_v11', label: 'Policy v1.1 (Parts E–J & Annexures)', icon: BookOpen },
               { id: 'audit', label: `Audit & History (${auditLogs.length})`, icon: History },
               { id: 'statement', label: 'Individual PDF Statement', icon: FileText },
             ].map(tab => {
@@ -2830,6 +2832,8 @@ export default function GrowthPoolIncentives({ adminView = true }) {
               </Card>
             </div>
           )}
+
+          {activeTab === 'policy_v11' && <PolicyV11Hub />}
 
           {/* ──────────────────────────────────────────────────────────
               TAB 5: INDIVIDUAL EMPLOYEE STATEMENT (PDF/PRINT VIEW)
