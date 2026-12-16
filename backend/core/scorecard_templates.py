@@ -978,3 +978,73 @@ async def resolve_employee_scorecard(
             "total_points": f"{int(round(w_role + common_max))} Points",
         },
     }
+
+
+def compute_annexure2_monthly_score(
+    *,
+    department: str,
+    role_kpi_inputs: Optional[Dict[str, Dict[str, float]]] = None,
+    tickets_total: int = 0,
+    tickets_in_sla: int = 0,
+    own_error_tickets: int = 0,
+    valid_client_complaints: int = 0,
+    peer_rating_1_to_5: float = 4.0,
+    collaboration_pct: float = 100.0,
+    late_marks_beyond_grace: int = 0,
+    same_day_update_pct: float = 100.0,
+    training_completed: bool = True,
+    is_l3_head: bool = False,
+) -> Dict[str, Any]:
+    """D5 + Annexure 2 exact monthly scorecard calculator (100 points: 50 Role + 20 Tickets/Quality + 15 Teamwork + 15 Discipline)."""
+    dept_key = normalize_department(department)
+    tmpl = ANNEXURE_2_DEPARTMENT_TEMPLATES.get(dept_key, ANNEXURE_2_DEPARTMENT_TEMPLATES["sales"])
+    inputs = role_kpi_inputs or {}
+
+    role_items = []
+    block_a = 0.0
+    for rk in tmpl["role_kpis"]:
+        k = rk["key"]
+        ov = inputs.get(k) or {}
+        tgt = float(ov.get("target", rk["default_target"]))
+        act = float(ov.get("actual", rk["default_actual"]))
+        pts = compute_kpi_score(rk["type"], rk["max_points"], tgt, act)
+        role_items.append({"key": k, "label": rk["label"], "max_points": rk["max_points"], "target": tgt, "actual": act, "points": pts})
+        block_a += pts
+    block_a = round(min(50.0, block_a), 1)
+
+    # Block B: Tickets & Quality (20)
+    tot_t = max(0, int(tickets_total or 0))
+    sla_t = max(0, min(tot_t, int(tickets_in_sla or 0)))
+    if tot_t == 0:
+        b1 = 10.0
+    else:
+        sla_ratio = sla_t / tot_t
+        b1 = round(10.0 * sla_ratio, 1) if sla_ratio >= 0.50 else 0.0
+    b2 = round(max(0.0, 10.0 - 2.0 * max(0, int(own_error_tickets or 0)) - 5.0 * max(0, int(valid_client_complaints or 0))), 1)
+    block_b = round(b1 + b2, 1)
+
+    # Block C: Teamwork (15)
+    c1 = round(min(10.0, max(0.0, float(peer_rating_1_to_5 or 0.0) * 2.0)), 1)
+    c2 = round(min(5.0, max(0.0, 5.0 * (float(collaboration_pct or 0.0) / 100.0))), 1)
+    block_c = round(c1 + c2, 1)
+
+    # Block D: Discipline (15)
+    d1 = round(max(0.0, 5.0 - max(0, int(late_marks_beyond_grace or 0))), 1)
+    d2 = round(min(5.0, max(0.0, 5.0 * (float(same_day_update_pct or 0.0) / 100.0))), 1)
+    d3 = 5.0 if training_completed else 0.0
+    block_d = round(d1 + d2 + d3, 1)
+
+    monthly_score = round(block_a + block_b + block_c + block_d, 1)
+    return {
+        "department": dept_key,
+        "block_a_role_kpis": block_a,
+        "block_b_tickets_quality": block_b,
+        "block_b_breakdown": {"b1_ticket_sla": b1, "b2_error_free": b2},
+        "block_c_teamwork": block_c,
+        "block_c_breakdown": {"c1_peer_rating": c1, "c2_collaboration": c2},
+        "block_d_discipline": block_d,
+        "block_d_breakdown": {"d1_punctuality": d1, "d2_same_day_updates": d2, "d3_training": d3},
+        "monthly_score": monthly_score,
+        "role_kpi_items": role_items,
+        "l3_repeat_issue_kpi_applicable": bool(is_l3_head),
+    }

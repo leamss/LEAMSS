@@ -1049,30 +1049,45 @@ export default function GrowthPoolIncentives({ adminView = true }) {
              ────────────────────────────────────────────────────────── */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
-              {/* Read-Only Company NRR Summary Strip (configured via Sidebar -> Company Target & NRR) */}
-              {poolDetail?.pool_budget_mode === 'nrr_surplus' && (() => {
+              {/* Read-Only Company NRR / Policy v1.1 Summary Strip (configured via Sidebar -> Company Target & NRR) */}
+              {(poolDetail?.pool_budget_mode === 'nrr_surplus' || poolDetail?.pool_budget_mode === 'policy_v1_1') && (() => {
                 const nrr = poolDetail?.nrr_summary || {};
+                const pc = nrr.policy_c || poolDetail?.policy_c;
+                const isPolicyV11 = poolDetail?.pool_budget_mode === 'policy_v1_1' && pc;
                 const targetNrr = Number(nrr.company_target_nrr ?? poolDetail?.company_target_nrr ?? 0);
                 const actualNrr = Number(nrr.actual_nrr ?? poolDetail?.effective_actual_nrr ?? 0);
                 const totalRevenue = Number(nrr.total_revenue ?? nrr.gross_collections ?? 0);
                 const totalExpenses = Number(nrr.total_expenses ?? poolDetail?.total_expenses ?? 0);
-                const gateMet = Boolean(nrr.nrr_gate_met);
+                const gateMet = isPolicyV11 ? Number(pc.distributable_profit || 0) > 0 : Boolean(nrr.nrr_gate_met);
                 return (
                   <Card className={`shadow-xs border ${gateMet ? 'border-emerald-200 bg-emerald-50/40' : 'border-amber-200 bg-amber-50/40'}`}>
                     <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div className="flex items-center gap-2 flex-wrap">
                         <Target className="h-4 w-4 text-emerald-700" />
-                        <span className="font-bold text-slate-900">NRR Surplus Auto-Pool</span>
+                        <span className="font-bold text-slate-900">
+                          {isPolicyV11 ? 'Policy v1.1 (C2–C5 Profit Pool)' : 'NRR Surplus Auto-Pool'}
+                        </span>
                         <Badge className={`text-[10px] ${gateMet ? 'bg-emerald-600 text-white' : 'bg-amber-600 text-white'}`}>
-                          {gateMet ? 'Target Surpassed' : 'Gated (Below Target)'}
+                          {isPolicyV11
+                            ? (gateMet ? `${pc.funding_rate_pct}% DP${pc.accelerator_active ? ' (110% Accel)' : ''}` : 'DP <= 0 (LCF)')
+                            : (gateMet ? 'Target Surpassed' : 'Gated (Below Target)')}
                         </Badge>
                       </div>
-                      <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-slate-700">
-                        <span>Target: <strong>₹{targetNrr.toLocaleString()}</strong></span>
-                        <span>Revenue: <strong>₹{totalRevenue.toLocaleString()}</strong></span>
-                        <span>Expenses: <strong>−₹{totalExpenses.toLocaleString()}</strong></span>
-                        <span>Achieved (Net): <strong className="text-teal-800">₹{actualNrr.toLocaleString()}</strong></span>
-                      </div>
+                      {isPolicyV11 ? (
+                        <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-slate-700">
+                          <span>NRR: <strong>₹{Number(pc.nrr || 0).toLocaleString()}</strong></span>
+                          <span>COP: <strong>₹{Number(pc.core_operating_profit || 0).toLocaleString()}</strong></span>
+                          <span>DP: <strong className="text-teal-800">₹{Number(pc.distributable_profit || 0).toLocaleString()}</strong></span>
+                          <span>Care Fund: <strong>₹{Number(pc.total_care_fund || 0).toLocaleString()}</strong></span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-slate-700">
+                          <span>Target: <strong>₹{targetNrr.toLocaleString()}</strong></span>
+                          <span>Revenue: <strong>₹{totalRevenue.toLocaleString()}</strong></span>
+                          <span>Expenses: <strong>−₹{totalExpenses.toLocaleString()}</strong></span>
+                          <span>Achieved (Net): <strong className="text-teal-800">₹{actualNrr.toLocaleString()}</strong></span>
+                        </div>
+                      )}
                     </CardContent>
                   </Card>
                 );
@@ -1085,9 +1100,9 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                   <CardContent className="p-4 space-y-1">
                     <div className="flex items-center justify-between text-xs text-slate-500">
                       <span className="font-semibold uppercase tracking-wider">Total Growth Pool</span>
-                      {poolDetail?.pool_budget_mode === 'nrr_surplus' ? (
+                      {(poolDetail?.pool_budget_mode === 'nrr_surplus' || poolDetail?.pool_budget_mode === 'policy_v1_1') ? (
                         <Badge variant="outline" className="text-[9px] border-emerald-300 text-emerald-700">
-                          NRR Auto-Pool
+                          {poolDetail?.pool_budget_mode === 'policy_v1_1' ? 'Policy v1.1 Auto' : 'NRR Auto-Pool'}
                         </Badge>
                       ) : isAdminOrHr && (
                         <button
@@ -1581,7 +1596,10 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                             <span className="font-bold font-mono text-slate-800">{emp.quarterly_kpi_score}</span>
                             <div className="text-[10px] text-emerald-700 font-semibold">Grade {emp.performance_grade}</div>
                           </td>
-                          <td className="p-3 text-center font-mono font-semibold text-slate-700">{emp.rcw}</td>
+                          <td className="p-3 text-center font-mono font-semibold text-slate-700">
+                            {emp.rcw}
+                            {emp.role_points ? <div className="text-[10px] text-slate-400">RP {emp.role_points}</div> : null}
+                          </td>
                           <td className="p-3 text-center font-mono text-slate-600">{emp.level_factor}</td>
                           <td className="p-3 text-center font-mono text-slate-600">{emp.performance_multiplier}x</td>
                           <td className="p-3 text-center font-mono text-slate-600">{emp.eligible_days_factor}</td>
@@ -1590,6 +1608,11 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                           <td className="p-3 text-right font-mono text-teal-800">₹{emp.contribution_share_amount?.toLocaleString()}</td>
                           <td className="p-3 text-right font-mono font-black text-emerald-700 text-sm">
                             ₹{emp.final_incentive_amount?.toLocaleString()}
+                            {emp.final_incentive_amount > 0 && (
+                              <div className="text-[9px] font-normal text-slate-500">
+                                80%: ₹{Math.round(emp.final_incentive_amount * 0.8).toLocaleString()} · Res: ₹{Math.round(emp.final_incentive_amount * 0.2).toLocaleString()}
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
@@ -3197,7 +3220,7 @@ export default function GrowthPoolIncentives({ adminView = true }) {
                   </div>
 
                   <div className="mt-4 p-3 bg-teal-50 border border-teal-200 rounded-xl text-center text-xs font-mono text-teal-900">
-                    CP = {myRecord.rcw} (RCW) × {myRecord.level_factor} (Level) × {myRecord.performance_multiplier} (Multiplier) × {myRecord.eligible_days_factor} (Days) = <strong>{myRecord.contribution_points} Contribution Points</strong>
+                    Points = {myRecord.role_points || Math.round((myRecord.rcw || 0) * (myRecord.level_factor || 0) * 100 / 5) * 5} (Role Points) × {myRecord.performance_multiplier} (Multiplier) × {myRecord.eligible_days_factor} (Days) = <strong>{myRecord.contribution_points} Points</strong>
                   </div>
                 </CardContent>
               </Card>

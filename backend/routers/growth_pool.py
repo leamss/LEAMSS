@@ -31,7 +31,7 @@ from core.growth_pool_engine import (
     DEFAULT_SCORECARD_STRUCTURE, DEFAULT_PERFORMANCE_MULTIPLIERS,
     DEFAULT_ELIGIBILITY_RULES, compute_weighted_score, compute_rcw,
     resolve_employee_level, calculate_growth_pool_distribution,
-    compute_nrr_pool_budget,
+    compute_nrr_pool_budget, compute_policy_c_pool_budget,
 )
 from core.scorecard_templates import resolve_employee_scorecard, normalize_department
 from routers.performance import _get_period_bounds, calculate_employee_performance
@@ -230,12 +230,15 @@ class CreateGrowthPoolPayload(BaseModel):
 class CompanyNrrTargetPayload(BaseModel):
     company_target_nrr: Optional[float] = Field(None, ge=0)
     nrr_pool_share_pct: Optional[float] = Field(None, ge=0, le=100)
-    pool_budget_mode: Optional[str] = None  # "nrr_surplus" | "manual"
+    pool_budget_mode: Optional[str] = None  # "nrr_surplus" | "policy_v1_1" | "manual"
     total_revenue_override: Optional[float] = Field(None, ge=0)
     clear_total_revenue_override: bool = False
     actual_nrr_override: Optional[float] = Field(None, ge=0)
     clear_actual_nrr_override: bool = False
     actual_nrr_override_note: Optional[str] = None
+    loss_carried_forward_override: Optional[float] = Field(None, ge=0)
+    clear_loss_carried_forward_override: bool = False
+    pass_through_deductions: Optional[float] = Field(None, ge=0)
     notes: Optional[str] = None
 
 
@@ -782,6 +785,42 @@ async def sync_pool_nrr_state(
     nrr_calc = compute_nrr_pool_budget(target_nrr, effective_actual, share_pct)
     locked = pool.get("status") in ("finance_verified", "approved", "paid")
 
+    # C2-C5 Official Policy v1.1 calculation
+    pass_through = round(max(0.0, float(pool.get("pass_through_deductions") or 0.0)), 2)
+    policy_nrr = round(max(0.0, float(override_val)), 2) if has_override else round(max(0.0, effective_total_revenue - live["refunds_deducted"] - pass_through), 2)
+    eff_b = expenses.get("effective") or {}
+    fixed_payroll = round(float(eff_b.get("salaries") or 0.0) + float(eff_b.get("pf_esi") or 0.0), 2)
+    operating_cost = round(fixed_payroll + float(eff_b.get("rent") or 0.0) + float(eff_b.get("other_expenses") or 0.0), 2)
+    direct_variable_cost = round(float(eff_b.get("incentives") or 0.0), 2)
+
+    # Loss Carried Forward (up to previous 2 quarters) & prior guardrail status
+    lcf_override = pool.get("loss_carried_forward_override")
+    auto_lcf = 0.0
+    prev_guardrail_exceeded = False
+    prev_q1_year, prev_q1 = (year - 1, 4) if quarter == 1 else (year, quarter - 1)
+    prev_q2_year, prev_q2 = (prev_q1_year - 1, 4) if prev_q1 == 1 else (prev_q1_year, prev_q1 - 1)
+    prev1 = await growth_pools_col.find_one({"financial_year": prev_q1_year, "quarter": prev_q1}, {"_id": 0, "policy_c": 1})
+    prev2 = await growth_pools_col.find_one({"financial_year": prev_q2_year, "quarter": prev_q2}, {"_id": 0, "policy_c": 1})
+    if prev1 and prev1.get("policy_c"):
+        prev_guardrail_exceeded = bool(prev1["policy_c"].get("guardrail_15pct_exceeded"))
+        auto_lcf += float(prev1["policy_c"].get("new_loss_to_carry_forward") or 0.0)
+    if prev2 and prev2.get("policy_c"):
+        # Unrecovered loss from 2 quarters ago (after Q-1)
+        prev1_dp = float((prev1 or {}).get("policy_c", {}).get("distributable_profit") or 0.0)
+        q2_loss = float(prev2["policy_c"].get("new_loss_to_carry_forward") or 0.0)
+        auto_lcf += max(0.0, q2_loss - max(0.0, prev1_dp))
+    effective_lcf = round(float(lcf_override), 2) if lcf_override is not None else round(auto_lcf, 2)
+
+    policy_c = compute_policy_c_pool_budget(
+        target_nrr=target_nrr,
+        actual_nrr=policy_nrr,
+        operating_cost=operating_cost,
+        direct_variable_cost=direct_variable_cost,
+        fixed_payroll=fixed_payroll,
+        loss_carried_forward=effective_lcf,
+        prev_quarter_guardrail_exceeded=prev_guardrail_exceeded,
+    )
+
     budget_changed = False
     enriched = dict(pool)
     enriched["pool_budget_mode"] = mode
@@ -792,9 +831,10 @@ async def sync_pool_nrr_state(
     enriched["effective_total_revenue"] = effective_total_revenue
     enriched["total_expenses"] = expenses["total_expenses"]
     enriched["net_achieved_amount"] = net_achieved_amount
+    enriched["policy_c"] = policy_c
 
-    if mode == "nrr_surplus" and not locked:
-        new_total = nrr_calc["calculated_pool_amount"]
+    if mode in ("nrr_surplus", "policy_v1_1") and not locked:
+        new_total = policy_c["net_distributable_pool"] if mode == "policy_v1_1" else nrr_calc["calculated_pool_amount"]
         new_eq, new_ct = _split_pool_amounts(new_total, cfg)
         prev_total = round(float(pool.get("total_pool_amount") or 0.0), 2)
         if abs(new_total - prev_total) > 0.005 or abs(float(pool.get("equal_share_pool") or 0.0) - new_eq) > 0.005:
@@ -809,6 +849,7 @@ async def sync_pool_nrr_state(
             or pool.get("effective_actual_nrr") != effective_actual
             or pool.get("effective_total_revenue") != effective_total_revenue
             or pool.get("total_expenses") != expenses["total_expenses"]
+            or pool.get("policy_c") != policy_c
         ):
             await growth_pools_col.update_one(
                 {"id": pool["id"]},
@@ -823,6 +864,7 @@ async def sync_pool_nrr_state(
                     "net_achieved_amount": net_achieved_amount,
                     "nrr_surplus": nrr_calc["surplus_nrr"],
                     "nrr_gate_met": nrr_calc["nrr_gate_met"],
+                    "policy_c": policy_c,
                     "updated_at": datetime.now(timezone.utc),
                 }},
             )
@@ -830,6 +872,7 @@ async def sync_pool_nrr_state(
     enriched["nrr_summary"] = {
         **nrr_calc,
         **live,
+        "policy_c": policy_c,
         "gross_collections": effective_total_revenue,
         "live_total_revenue": live["gross_collections"],
         "total_revenue": effective_total_revenue,
@@ -1420,6 +1463,14 @@ async def update_growth_pool(
         updates["contribution_share_pool"] = ct_amt
     if payload.title is not None:
         updates["title"] = payload.title
+    if payload.clear_loss_carried_forward_override:
+        unset_ops["loss_carried_forward_override"] = ""
+    elif payload.loss_carried_forward_override is not None:
+        updates["loss_carried_forward_override"] = round(float(payload.loss_carried_forward_override), 2)
+
+    if payload.pass_through_deductions is not None:
+        updates["pass_through_deductions"] = round(float(payload.pass_through_deductions), 2)
+
     if payload.notes is not None:
         updates["notes"] = payload.notes
 
@@ -1504,8 +1555,8 @@ async def set_company_nrr_target(
 
     if payload.pool_budget_mode is not None:
         mode = payload.pool_budget_mode.strip().lower()
-        if mode not in ("nrr_surplus", "manual"):
-            raise HTTPException(status_code=400, detail="pool_budget_mode must be 'nrr_surplus' or 'manual'.")
+        if mode not in ("nrr_surplus", "policy_v1_1", "manual"):
+            raise HTTPException(status_code=400, detail="pool_budget_mode must be 'nrr_surplus', 'policy_v1_1', or 'manual'.")
         updates["pool_budget_mode"] = mode
     elif payload.company_target_nrr is not None and before_mode != "nrr_surplus":
         # Setting a Quarterly Company Target NRR automatically activates NRR Surplus Auto-Calculation mode
@@ -1533,6 +1584,14 @@ async def set_company_nrr_target(
         updates["actual_nrr_override"] = round(float(payload.actual_nrr_override), 2)
         if payload.actual_nrr_override_note is not None:
             updates["actual_nrr_override_note"] = payload.actual_nrr_override_note
+
+    if payload.clear_loss_carried_forward_override:
+        unset_ops["loss_carried_forward_override"] = ""
+    elif payload.loss_carried_forward_override is not None:
+        updates["loss_carried_forward_override"] = round(float(payload.loss_carried_forward_override), 2)
+
+    if payload.pass_through_deductions is not None:
+        updates["pass_through_deductions"] = round(float(payload.pass_through_deductions), 2)
 
     if payload.notes is not None:
         updates["notes"] = payload.notes
@@ -1707,6 +1766,14 @@ async def update_pool_quarterly_expenses(
                 "amount": round(float(item.amount), 2),
             })
         updates["quarterly_expense_items"] = cleaned_items
+
+    if payload.clear_loss_carried_forward_override:
+        unset_ops["loss_carried_forward_override"] = ""
+    elif payload.loss_carried_forward_override is not None:
+        updates["loss_carried_forward_override"] = round(float(payload.loss_carried_forward_override), 2)
+
+    if payload.pass_through_deductions is not None:
+        updates["pass_through_deductions"] = round(float(payload.pass_through_deductions), 2)
 
     if payload.notes is not None:
         updates["expense_notes"] = payload.notes
@@ -2626,3 +2693,379 @@ async def get_growth_pool_audit_history(
         "count": len(logs),
         "logs": logs,
     }
+
+
+# ──────────────────────────────────────────────────────────────
+# Part E (E1–E12): Department Role Incentives, Product Map & Credit Splits
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/part-e/catalog")
+async def get_part_e_catalog(current_user: dict = Depends(get_current_user)):
+    """Returns Part E1 common rules, E3 milestone rates, E11 product contribution map, and E12 split presets."""
+    from core.role_incentives_engine import (
+        E1_COMMON_RULES,
+        CASE_MGMT_MILESTONE_RATES,
+        PRODUCT_CONTRIBUTION_MAP,
+        CREDIT_SPLIT_PRESETS,
+    )
+    return {
+        "e1_common_rules": E1_COMMON_RULES,
+        "e3_case_management_rates": CASE_MGMT_MILESTONE_RATES,
+        "e11_product_contribution_map": PRODUCT_CONTRIBUTION_MAP,
+        "e12_credit_split_presets": CREDIT_SPLIT_PRESETS,
+    }
+
+
+@router.post("/part-e/calculate")
+async def calculate_part_e_incentive(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Compute department-wise Part E role incentive (E2–E10) with E1 eligibility check."""
+    from core.role_incentives_engine import (
+        check_e1_eligibility,
+        compute_sales_pr_incentive,
+        compute_visa_slab_payout,
+        compute_sales_monthly_bonus,
+        compute_case_management_milestone,
+        compute_operations_payout,
+        compute_marketing_payout,
+        compute_it_payout,
+        compute_accounts_payout,
+        compute_hr_payout,
+        compute_trainer_payout,
+        compute_front_office_payout,
+    )
+
+    dept = str(payload.get("department") or "").strip().lower()
+    score = float(payload.get("quality_or_quarterly_score") or 70.0)
+    gate = check_e1_eligibility(
+        department=dept,
+        quality_or_quarterly_score=score,
+        verified_in_crm=bool(payload.get("verified_in_crm", True)),
+        approver_id=payload.get("approver_id"),
+        employee_id=payload.get("employee_id"),
+    )
+    params = payload.get("params") or {}
+
+    if dept == "sales":
+        result = {
+            "pr": compute_sales_pr_incentive(**(params.get("pr") or {})) if params.get("pr") else None,
+            "visa_slab": compute_visa_slab_payout(params.get("visa_net_contribution", 0.0)) if "visa_net_contribution" in params else None,
+            "monthly_bonus": compute_sales_monthly_bonus(params.get("monthly_net_fee", 0.0)) if "monthly_net_fee" in params else None,
+        }
+    elif dept == "case_management":
+        result = compute_case_management_milestone(**params)
+    elif dept == "operations":
+        result = compute_operations_payout(**params)
+    elif dept == "marketing":
+        result = compute_marketing_payout(**params)
+    elif dept == "it":
+        result = compute_it_payout(**params)
+    elif dept == "accounts":
+        result = compute_accounts_payout(**params)
+    elif dept == "hr":
+        result = compute_hr_payout(**params)
+    elif dept == "trainers":
+        result = compute_trainer_payout(**params)
+    elif dept in ("front_office", "admin", "administration"):
+        result = compute_front_office_payout(**params)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported department '{dept}' for Part E calculation")
+
+    return {"department": dept, "e1_eligibility": gate, "calculation": result}
+
+
+@router.post("/part-e/credit-split/calculate")
+async def calculate_part_e_credit_split(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Validate E12 binding rules and compute credit splits, support shares, mentor credit, and refund splits."""
+    from core.role_incentives_engine import validate_and_compute_credit_split
+    return validate_and_compute_credit_split(
+        net_fee_inr=payload.get("net_fee_inr", 0.0),
+        contributors=payload.get("contributors") or [],
+        product_type=payload.get("product_type", "pr"),
+        tagged_before_first_payment=bool(payload.get("tagged_before_first_payment", True)),
+        director_approved=bool(payload.get("director_approved", False)),
+        mentor_id=payload.get("mentor_id"),
+        refund_amount_inr=payload.get("refund_amount_inr", 0.0),
+        fixed_incentive_inr=payload.get("fixed_incentive_inr", 0.0),
+        education_total_pool_inr=payload.get("education_total_pool_inr", 0.0),
+    )
+
+
+# ──────────────────────────────────────────────────────────────
+# Part F (F1–F5): Open Earning Opportunities (Stream 3)
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/part-f/catalog")
+async def get_part_f_catalog(current_user: dict = Depends(get_current_user)):
+    """Returns Part F1 client referral rates and Stream 3 open earning rules."""
+    from core.open_earnings_engine import F1_CLIENT_REFERRAL_RATES
+    return {
+        "f1_client_referral_rates": F1_CLIENT_REFERRAL_RATES,
+        "f2_lead_finder_pct": 25.0,
+        "f3_hiring_referral": {"L1": 5000.0, "L2": 10000.0, "L3": 10000.0},
+        "f4_idea_to_impact": {"trial_recognition": 500.0, "gainshare_pct": 10.0, "cap": 25000.0},
+        "f5_certification_bonus": {"min_bonus": 1000.0, "max_bonus": 5000.0, "bond_threshold": 25000.0},
+    }
+
+
+@router.post("/part-f/calculate")
+async def calculate_part_f_stream(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Calculate any Part F (F1–F5) open earning payout."""
+    from core.open_earnings_engine import (
+        compute_f1_client_referral,
+        compute_f2_lead_finder_share,
+        compute_f3_hiring_referral,
+        compute_f4_idea_to_impact,
+        compute_f5_certification_bonus,
+    )
+    stream = str(payload.get("stream") or "").strip().lower()
+    params = payload.get("params") or {}
+    if stream == "f1_client_referral":
+        return compute_f1_client_referral(**params)
+    if stream == "f2_lead_finder":
+        return compute_f2_lead_finder_share(**params)
+    if stream == "f3_hiring_referral":
+        return compute_f3_hiring_referral(**params)
+    if stream == "f4_idea_to_impact":
+        return compute_f4_idea_to_impact(**params)
+    if stream == "f5_certification":
+        return compute_f5_certification_bonus(**params)
+    raise HTTPException(status_code=400, detail=f"Unsupported Part F stream '{stream}'")
+
+
+# ──────────────────────────────────────────────────────────────
+# Part G (G1–G4): Appreciation, Recognition & Annual Loyalty Reserve
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/part-g/catalog")
+async def get_part_g_catalog(current_user: dict = Depends(get_current_user)):
+    """Returns Part G1 award catalog, recognition values, and G2/G3/G4 rules."""
+    from core.recognition_loyalty_engine import G1_AWARD_CATALOG, G1_RECOGNITION_VALUES
+    return {
+        "g1_award_catalog": G1_AWARD_CATALOG,
+        "g1_recognition_values": sorted(G1_RECOGNITION_VALUES),
+        "g2_loyalty_reserve": {"quarterly_holdback_pct": 20.0, "march_31_top_up_pct": 10.0},
+        "g3_growth_units_active": False,
+        "g4_care_fund": {"pool_pct": 3.0, "leamss_match_pct": 3.0},
+    }
+
+
+@router.post("/part-g/calculate")
+async def calculate_part_g_action(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Evaluate Part G nominations, Star of the Month score, Long-Service, or Loyalty Reserve."""
+    from core.recognition_loyalty_engine import (
+        validate_nomination,
+        compute_star_of_month_score,
+        compute_long_service_recognition,
+        compute_g2_loyalty_reserve_split,
+        compute_g2_loyalty_settlement,
+        get_g3_growth_units_status,
+    )
+    action = str(payload.get("action") or "").strip().lower()
+    params = payload.get("params") or {}
+    if action == "validate_nomination":
+        return validate_nomination(**params)
+    if action == "star_of_month":
+        return compute_star_of_month_score(**params)
+    if action == "long_service":
+        return compute_long_service_recognition(**params)
+    if action == "loyalty_split":
+        return compute_g2_loyalty_reserve_split(**params)
+    if action == "loyalty_settlement":
+        return compute_g2_loyalty_settlement(**params)
+    if action == "growth_units_status":
+        return get_g3_growth_units_status(**params)
+    raise HTTPException(status_code=400, detail=f"Unsupported Part G action '{action}'")
+
+
+# ──────────────────────────────────────────────────────────────
+# Part H (H1–H6): Freelance Partner Commission Framework
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/part-h/catalog")
+async def get_part_h_catalog(current_user: dict = Depends(get_current_user)):
+    """Returns Part H2 partner rate card, H5 employee handling factors, and H3/H6 terms."""
+    from core.partner_commission_engine import H2_PARTNER_RATE_CARD, H5_EMPLOYEE_FACTORS
+    return {
+        "h2_partner_rate_card": H2_PARTNER_RATE_CARD,
+        "h3_payment_terms": {"payout_days_post_hold": 15, "tds_pct": 2.0, "tds_annual_threshold_inr": 20000.0},
+        "h5_employee_handling_factors": H5_EMPLOYEE_FACTORS,
+        "h6_non_circumvention_months": 24,
+    }
+
+
+@router.post("/part-h/calculate")
+async def calculate_part_h_commission(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Resolve partner tier (H2) or compute partner commission + TDS (H1–H6)."""
+    from core.partner_commission_engine import resolve_partner_tier, compute_partner_commission
+    action = str(payload.get("action") or "commission").strip().lower()
+    params = payload.get("params") or {}
+    if action == "resolve_tier":
+        return resolve_partner_tier(**params)
+    if action == "commission":
+        return compute_partner_commission(**params)
+    raise HTTPException(status_code=400, detail=f"Unsupported Part H action '{action}'")
+
+
+# ──────────────────────────────────────────────────────────────
+# Part I (I1–I6): Gates, Hold Periods, Clawbacks & Exit Rules
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/part-i/catalog")
+async def get_part_i_catalog(current_user: dict = Depends(get_current_user)):
+    """Returns Part I gates, hold periods, 180-day clawback, and exit rules summary."""
+    return {
+        "i1_gates": ["collection_gate", "quality_gate", "integrity_gate", "company_gate"],
+        "i2_hold_periods": {
+            "professional_fees": "Later of 30 days from receipt or agreement refund window",
+            "education_commissions": "Until commission received and institution clawback/census period ends",
+            "hiring_referral": "50% on joining, 50% on probation confirmation (F3)",
+        },
+        "i3_clawback_window_days": 180,
+        "i4_code_on_wages_exclusion_cap_pct": 50.0,
+        "i5_final_wage_settlement_working_days": 2,
+        "i6_prospective_notice_days": 30,
+    }
+
+
+@router.post("/part-i/evaluate")
+async def evaluate_part_i_safeguards(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Evaluate Part I gates, hold period, clawback, 50% wage cap, exit settlement, or policy change."""
+    from core.safeguards_exit_engine import (
+        evaluate_four_gates,
+        compute_hold_days,
+        evaluate_clawback,
+        check_code_on_wages_50pct_cap,
+        evaluate_exit_settlement,
+        validate_policy_change,
+    )
+    action = str(payload.get("action") or "").strip().lower()
+    params = payload.get("params") or {}
+    if action == "gates":
+        return evaluate_four_gates(**params)
+    if action == "hold_days":
+        return compute_hold_days(**params)
+    if action == "clawback":
+        return evaluate_clawback(**params)
+    if action == "wage_cap":
+        return check_code_on_wages_50pct_cap(**params)
+    if action == "exit_settlement":
+        return evaluate_exit_settlement(**params)
+    if action == "policy_change":
+        return validate_policy_change(**params)
+    raise HTTPException(status_code=400, detail=f"Unsupported Part I action '{action}'")
+
+
+# ──────────────────────────────────────────────────────────────
+# Part J (J1–J5): Payment Calendar, Incentive Council & Disputes
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/part-j/catalog")
+async def get_part_j_catalog(current_user: dict = Depends(get_current_user)):
+    """Returns Part J1 payment calendar, J2 Incentive Council, and J4 roll-out phases."""
+    from core.governance_calendar_engine import (
+        J1_PAYMENT_CALENDAR,
+        J2_INCENTIVE_COUNCIL,
+        J4_ROLLOUT_PHASES,
+    )
+    return {
+        "j1_payment_calendar": J1_PAYMENT_CALENDAR,
+        "j2_incentive_council": J2_INCENTIVE_COUNCIL,
+        "j4_rollout_phases": J4_ROLLOUT_PHASES,
+        "j5_acknowledgement_required": True,
+    }
+
+
+@router.post("/part-j/evaluate")
+async def evaluate_part_j_governance(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Evaluate J2 public pool summary, J3 dispute timeline, or J5 policy acknowledgement."""
+    from core.governance_calendar_engine import (
+        build_public_pool_summary,
+        evaluate_dispute_timeline,
+        check_policy_acknowledgement,
+    )
+    action = str(payload.get("action") or "").strip().lower()
+    params = payload.get("params") or {}
+    if action == "public_pool_summary":
+        return build_public_pool_summary(params.get("policy_c") or {})
+    if action == "dispute_timeline":
+        return evaluate_dispute_timeline(**params)
+    if action == "acknowledgement":
+        return check_policy_acknowledgement(**params)
+    raise HTTPException(status_code=400, detail=f"Unsupported Part J action '{action}'")
+
+
+@router.post("/annexure-2/calculate")
+async def calculate_annexure2_scorecard(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Calculate exact D5 + Annexure 2 monthly scorecard (50 Role + 20 Tickets/Quality + 15 Teamwork + 15 Discipline)."""
+    from core.scorecard_templates import compute_annexure2_monthly_score
+    return compute_annexure2_monthly_score(**payload)
+
+
+@router.get("/annexure-3/template")
+async def get_annexure3_template(current_user: dict = Depends(get_current_user)):
+    """Returns Annexure 3 acknowledgement text and current user's acknowledgement status."""
+    from core.governance_calendar_engine import ANNEXURE_3_POLICY_VERSION, ANNEXURE_3_ACKNOWLEDGEMENT_TEXT
+    ack = await db["policy_acknowledgements"].find_one(
+        {"user_id": current_user["id"], "policy_version": ANNEXURE_3_POLICY_VERSION},
+        {"_id": 0},
+    )
+    return {
+        "policy_version": ANNEXURE_3_POLICY_VERSION,
+        "template_text": ANNEXURE_3_ACKNOWLEDGEMENT_TEXT,
+        "acknowledged": bool(ack or current_user.get("policy_acknowledged")),
+        "record": ack,
+    }
+
+
+@router.post("/annexure-3/acknowledge")
+async def sign_annexure3_acknowledgement(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Sign Annexure 3 acknowledgement for Shared Success Incentive Policy v1.1 (sets J5/D7 eligibility)."""
+    from core.governance_calendar_engine import build_annexure_3_acknowledgement_record
+    now = datetime.now(timezone.utc)
+    rec = build_annexure_3_acknowledgement_record(
+        user_id=current_user["id"],
+        name=payload.get("name") or current_user.get("name") or "",
+        subject_id=payload.get("subject_id") or current_user.get("employee_id") or current_user["id"],
+        subject_type=payload.get("subject_type") or ("partner" if current_user.get("role") == "partner" else "employee"),
+        signature=payload.get("signature") or "",
+        acknowledged_date=payload.get("acknowledged_date") or now.strftime("%Y-%m-%d"),
+    )
+    rec["signed_at"] = now
+    await db["policy_acknowledgements"].update_one(
+        {"user_id": current_user["id"], "policy_version": rec["policy_version"]},
+        {"$set": rec},
+        upsert=True,
+    )
+    await users_col.update_one(
+        {"id": current_user["id"]},
+        {"$set": {"policy_acknowledged": True, "policy_acknowledged_version": rec["policy_version"], "policy_acknowledged_at": now}},
+    )
+    rec["signed_at"] = now.isoformat()
+    return {"status": "success", "message": "Annexure 3 acknowledgement recorded", "acknowledgement": rec}

@@ -48,6 +48,8 @@ export default function CompanyTargetExpenses() {
   const [nrrTotalRevOverrideInput, setNrrTotalRevOverrideInput] = useState('');
   const [nrrActualOverrideInput, setNrrActualOverrideInput] = useState('');
   const [nrrActualOverrideNote, setNrrActualOverrideNote] = useState('');
+  const [lcfOverrideInput, setLcfOverrideInput] = useState('');
+  const [passThroughInput, setPassThroughInput] = useState('');
   const [savingNrrTarget, setSavingNrrTarget] = useState(false);
   const [refreshingNrr, setRefreshingNrr] = useState(false);
 
@@ -111,6 +113,16 @@ export default function CompanyTargetExpenses() {
         : ''
     );
     setNrrActualOverrideNote(pool.actual_nrr_override_note || '');
+    setLcfOverrideInput(
+      pool.loss_carried_forward_override !== undefined && pool.loss_carried_forward_override !== null
+        ? String(pool.loss_carried_forward_override)
+        : ''
+    );
+    setPassThroughInput(
+      pool.pass_through_deductions !== undefined && pool.pass_through_deductions !== null
+        ? String(pool.pass_through_deductions)
+        : ''
+    );
     setExpenseOverridesForm({
       salaries: ovr.salaries !== undefined && ovr.salaries !== null ? String(ovr.salaries) : '',
       pf_esi: ovr.pf_esi !== undefined && ovr.pf_esi !== null ? String(ovr.pf_esi) : '',
@@ -201,6 +213,15 @@ export default function CompanyTargetExpenses() {
         payload.actual_nrr_override_note = nrrActualOverrideNote || undefined;
       } else if (poolDetail?.actual_nrr_override !== undefined && poolDetail?.actual_nrr_override !== null) {
         payload.clear_actual_nrr_override = true;
+      }
+
+      if (lcfOverrideInput !== '') {
+        payload.loss_carried_forward_override = Math.max(0, Number(lcfOverrideInput) || 0);
+      } else if (poolDetail?.loss_carried_forward_override !== undefined && poolDetail?.loss_carried_forward_override !== null) {
+        payload.clear_loss_carried_forward_override = true;
+      }
+      if (passThroughInput !== '') {
+        payload.pass_through_deductions = Math.max(0, Number(passThroughInput) || 0);
       }
     }
 
@@ -707,7 +728,14 @@ export default function CompanyTargetExpenses() {
                     </CardDescription>
                   </div>
                   {isAdmin && (
-                    <div className="flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-[11px]">
+                    <div className="flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-[11px] flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setNrrModeInput('policy_v1_1')}
+                        className={`px-3 py-1 rounded-md font-bold ${nrrModeInput === 'policy_v1_1' ? 'bg-teal-700 text-white' : 'text-slate-600 hover:bg-white'}`}
+                      >
+                        Policy v1.1 (C2–C5 Profit)
+                      </button>
                       <button
                         type="button"
                         onClick={() => setNrrModeInput('nrr_surplus')}
@@ -811,7 +839,58 @@ export default function CompanyTargetExpenses() {
                       <strong className="text-emerald-800">₹{previewPool.toLocaleString()}</strong>
                     </div>
                   )}
+                  {nrrModeInput === 'policy_v1_1' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={isLocked}
+                        value={passThroughInput}
+                        onChange={e => setPassThroughInput(e.target.value)}
+                        placeholder="Pass-through / GST deduction (₹)"
+                        className="h-9 px-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={isLocked}
+                        value={lcfOverrideInput}
+                        onChange={e => setLcfOverrideInput(e.target.value)}
+                        placeholder="LCF Override (blank = auto 2-qtr)"
+                        className="h-9 px-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                  )}
                 </div>
+
+                {nrr?.policy_c && (
+                  <div className="p-3 rounded-lg border border-teal-200 bg-teal-50/40 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-teal-900">Policy v1.1 (C2–C5) Live Profit &amp; Guardrail Breakdown</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge className={`text-[10px] ${nrr.policy_c.accelerator_active ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-white'}`}>
+                          {nrr.policy_c.funding_rate_pct}% Rate {nrr.policy_c.accelerator_active ? '(110% Accelerator)' : '(Base)'}
+                        </Badge>
+                        <Badge className={`text-[10px] ${nrr.policy_c.kicker_eligible ? 'bg-teal-600 text-white' : 'bg-rose-600 text-white'}`}>
+                          {nrr.policy_c.kicker_eligible ? 'One-Team Kicker Eligible (≥80%)' : 'No Kicker (<80% Target)'}
+                        </Badge>
+                        <Badge className={`text-[10px] ${nrr.policy_c.guardrail_15pct_exceeded ? 'bg-amber-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                          Var Pay: {nrr.policy_c.variable_pay_pct_of_nrr}% of NRR {nrr.policy_c.guardrail_15pct_exceeded ? '(>15% Guardrail)' : '(≤15% OK)'}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-slate-700">
+                      <div>NRR: <strong>₹{Number(nrr.policy_c.nrr || 0).toLocaleString()}</strong></div>
+                      <div>OC + DVC: <strong>₹{Number((nrr.policy_c.operating_cost || 0) + (nrr.policy_c.direct_variable_cost || 0)).toLocaleString()}</strong></div>
+                      <div>COP: <strong>₹{Number(nrr.policy_c.core_operating_profit || 0).toLocaleString()}</strong></div>
+                      <div>10% Reserve: <strong>₹{Number(nrr.policy_c.business_reserve || 0).toLocaleString()}</strong></div>
+                      <div>LCF (2-Qtr): <strong>₹{Number(nrr.policy_c.loss_carried_forward || 0).toLocaleString()}</strong></div>
+                      <div>Dist. Profit: <strong className="text-teal-800">₹{Number(nrr.policy_c.distributable_profit || 0).toLocaleString()}</strong></div>
+                      <div>Care Fund (3%+3%): <strong>₹{Number(nrr.policy_c.total_care_fund || 0).toLocaleString()}</strong></div>
+                      <div>Net Pool (97%): <strong className="text-emerald-800">₹{Number(nrr.policy_c.net_distributable_pool || 0).toLocaleString()}</strong></div>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button

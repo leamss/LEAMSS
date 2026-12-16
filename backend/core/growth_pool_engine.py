@@ -85,6 +85,110 @@ def compute_nrr_pool_budget(
         "calculated_pool_amount": calculated_pool,
     }
 
+
+def compute_policy_c_pool_budget(
+    *,
+    target_nrr: float,
+    actual_nrr: float,
+    operating_cost: float,
+    direct_variable_cost: float,
+    fixed_payroll: float,
+    loss_carried_forward: float = 0.0,
+    prev_quarter_guardrail_exceeded: bool = False,
+) -> Dict[str, Any]:
+    """Official LEAMSS Shared Success Incentive Policy v1.1 (Clauses C2, C3, C4, C5).
+
+    C2 Definitions:
+      - COP = NRR - OC - DVC
+      - Business Reserve = 10% of NRR
+      - DP = COP - Business Reserve - LCF
+    C3 Pool Funding Rule:
+      - Base Rate: 20% of DP if DP > 0
+      - Accelerator: 25% of DP if NRR >= 110% of Quarterly Company Target
+      - Cap: <= 50% of quarterly fixed payroll; excess split 50% Annual Loyalty Reserve / 50% LEAMSS
+      - Care Fund: 3% of capped pool + equal 3% LEAMSS match
+      - Zero/Negative DP: Pool = 0, |DP| -> LCF (up to 2 quarters)
+    C4/C5 Guardrails:
+      - Variable pay <= 15% of NRR (2 consecutive quarters > 15% triggers Incentive Council review)
+      - One-Team Kicker disabled when NRR < 80% of target
+    """
+    nrr = round(max(0.0, float(actual_nrr or 0.0)), 2)
+    target = round(max(0.0, float(target_nrr or 0.0)), 2)
+    oc = round(max(0.0, float(operating_cost or 0.0)), 2)
+    dvc = round(max(0.0, float(direct_variable_cost or 0.0)), 2)
+    payroll = round(max(0.0, float(fixed_payroll or 0.0)), 2)
+    lcf = round(max(0.0, float(loss_carried_forward or 0.0)), 2)
+
+    cop = round(nrr - oc - dvc, 2)
+    business_reserve = round(nrr * 0.10, 2)
+    distributable_profit = round(cop - business_reserve - lcf, 2)
+
+    achievement_pct = round((nrr / target) * 100.0, 2) if target > 0 else (100.0 if nrr > 0 else 0.0)
+    accelerator_active = bool(target > 0 and nrr >= target * 1.10 and distributable_profit > 0)
+    kicker_eligible = bool(target <= 0 or nrr >= target * 0.80)
+
+    funding_rate_pct = 25.0 if accelerator_active else 20.0
+
+    if distributable_profit <= 0:
+        uncapped_pool = 0.0
+        payroll_cap = round(payroll * 0.50, 2) if payroll > 0 else 0.0
+        capped_pool = 0.0
+        excess_above_cap = 0.0
+        annual_loyalty_reserve = 0.0
+        leamss_retained_excess = 0.0
+        care_fund_from_pool = 0.0
+        care_fund_leamss_match = 0.0
+        net_distributable_pool = 0.0
+        new_loss_to_carry_forward = round(abs(distributable_profit), 2)
+    else:
+        uncapped_pool = round(distributable_profit * (funding_rate_pct / 100.0), 2)
+        payroll_cap = round(payroll * 0.50, 2) if payroll > 0 else uncapped_pool
+        capped_pool = round(min(uncapped_pool, payroll_cap), 2) if payroll > 0 else uncapped_pool
+        excess_above_cap = round(max(0.0, uncapped_pool - capped_pool), 2)
+        annual_loyalty_reserve = round(excess_above_cap * 0.50, 2)
+        leamss_retained_excess = round(excess_above_cap - annual_loyalty_reserve, 2)
+        care_fund_from_pool = round(capped_pool * 0.03, 2)
+        care_fund_leamss_match = care_fund_from_pool
+        net_distributable_pool = round(max(0.0, capped_pool - care_fund_from_pool), 2)
+        new_loss_to_carry_forward = 0.0
+
+    combined_variable_pay = round(net_distributable_pool + dvc, 2)
+    variable_pay_pct_of_nrr = round((combined_variable_pay / nrr) * 100.0, 2) if nrr > 0 else 0.0
+    guardrail_15pct_exceeded = bool(nrr > 0 and variable_pay_pct_of_nrr > 15.0)
+    council_review_required = bool(guardrail_15pct_exceeded and prev_quarter_guardrail_exceeded)
+
+    return {
+        "nrr": nrr,
+        "company_target_nrr": target,
+        "achievement_pct": achievement_pct,
+        "operating_cost": oc,
+        "direct_variable_cost": dvc,
+        "fixed_payroll": payroll,
+        "core_operating_profit": cop,
+        "business_reserve": business_reserve,
+        "loss_carried_forward": lcf,
+        "distributable_profit": distributable_profit,
+        "funding_rate_pct": funding_rate_pct,
+        "accelerator_active": accelerator_active,
+        "uncapped_pool": uncapped_pool,
+        "payroll_cap": payroll_cap,
+        "cap_applied": bool(payroll > 0 and uncapped_pool > payroll_cap),
+        "capped_pool": capped_pool,
+        "excess_above_cap": excess_above_cap,
+        "annual_loyalty_reserve": annual_loyalty_reserve,
+        "leamss_retained_excess": leamss_retained_excess,
+        "care_fund_from_pool": care_fund_from_pool,
+        "care_fund_leamss_match": care_fund_leamss_match,
+        "total_care_fund": round(care_fund_from_pool + care_fund_leamss_match, 2),
+        "net_distributable_pool": net_distributable_pool,
+        "new_loss_to_carry_forward": new_loss_to_carry_forward,
+        "combined_variable_pay": combined_variable_pay,
+        "variable_pay_pct_of_nrr": variable_pay_pct_of_nrr,
+        "guardrail_15pct_exceeded": guardrail_15pct_exceeded,
+        "council_review_required": council_review_required,
+        "kicker_eligible": kicker_eligible,
+    }
+
 # ──────────────────────────────────────────────────────────────
 # 2. Initial Role Contribution Matrix
 # ──────────────────────────────────────────────────────────────
@@ -277,14 +381,18 @@ DEFAULT_SCORECARD_STRUCTURE = [
 ]
 
 DEFAULT_PERFORMANCE_MULTIPLIERS = [
-    {"grade": "A+", "min_score": 95.0, "max_score": 100.0, "multiplier": 1.30, "equal_share_eligible": True, "label": "Outstanding Performance (95 to 100)", "color": "emerald"},
-    {"grade": "A", "min_score": 85.0, "max_score": 94.99, "multiplier": 1.20, "equal_share_eligible": True, "label": "Exceeds Expectations (85 to 94)", "color": "teal"},
-    {"grade": "B", "min_score": 70.0, "max_score": 84.99, "multiplier": 1.00, "equal_share_eligible": True, "label": "Meets Expectations (70 to 84)", "color": "blue"},
-    {"grade": "C", "min_score": 0.0, "max_score": 69.99, "multiplier": 0.00, "equal_share_eligible": False, "label": "Below Threshold (< 70: Ineligible)", "color": "rose"},
+    {"grade": "A+", "min_score": 95.0, "max_score": 100.0, "multiplier": 1.30, "equal_share_eligible": True, "label": "Exceptional (95 to 100)", "color": "emerald"},
+    {"grade": "A", "min_score": 85.0, "max_score": 94.99, "multiplier": 1.20, "equal_share_eligible": True, "label": "Above expectations (85 to 94)", "color": "teal"},
+    {"grade": "B", "min_score": 70.0, "max_score": 84.99, "multiplier": 1.00, "equal_share_eligible": True, "label": "Meets expectations (70 to 84)", "color": "blue"},
+    {"grade": "B-", "min_score": 60.0, "max_score": 69.99, "multiplier": 0.80, "equal_share_eligible": True, "label": "Below expectations (60 to 69)", "color": "amber"},
+    {"grade": "C", "min_score": 50.0, "max_score": 59.99, "multiplier": 0.00, "equal_share_eligible": True, "label": "Equal Share only — no points share (50 to 59)", "color": "orange"},
+    {"grade": "D", "min_score": 0.0, "max_score": 49.99, "multiplier": 0.00, "equal_share_eligible": False, "label": "Ineligible (< 50 or misconduct)", "color": "rose"},
 ]
 
 DEFAULT_ELIGIBILITY_RULES = {
     "min_eligible_days_factor": 0.50,  # Minimum 50% eligible days on rolls in quarter required to participate
+    "min_service_days": 30,  # D7: Must complete >= 30 days of service by quarter-end (else carries forward)
+    "intern_equal_share_factor": 0.50,  # D7: Interns & trainees receive Equal Share at 50%
     "require_probation_completed": False,  # If False, joining employees participate pro-rated by Day Factor
     "exclude_suspended_employees": True,  # Disciplinary suspension disqualifies for quarter
     "active_status_required": True,
@@ -492,16 +600,22 @@ def resolve_performance_multiplier(quarterly_score: float, slabs: List[Dict[str,
     return slab["multiplier"], slab["grade"], slab["label"]
 
 
+def compute_role_points(rcw: float, level_factor: float) -> int:
+    """D4: Role Points = RCW × Level Factor × 100, rounded to the nearest 5."""
+    raw = Decimal(str(float(rcw) * float(level_factor) * 100.0))
+    rounded_five = (raw / Decimal("5")).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * Decimal("5")
+    return int(rounded_five)
+
+
 def compute_contribution_points(
     rcw: float,
     level_factor: float,
     performance_multiplier: float,
     eligible_days_factor: float,
 ) -> float:
-    """
-    Contribution Points = RCW × Level Factor × Performance Multiplier × Eligible Days Factor
-    """
-    cp = float(rcw) * float(level_factor) * float(performance_multiplier) * float(eligible_days_factor)
+    """D2: Your Points = Role Points × Performance % × Attendance %."""
+    role_pts = compute_role_points(rcw, level_factor)
+    cp = float(role_pts) * float(performance_multiplier) * float(eligible_days_factor)
     return round(cp, 4)
 
 
@@ -587,32 +701,48 @@ def calculate_growth_pool_distribution(
         is_level_eligible = bool(level_row.get("is_eligible", level_code != NOT_ELIGIBLE_LEVEL_CODE))
         level_fac = resolve_level_factor(level_code, level_factors) if is_level_eligible else 0.0
 
-        # Performance Score & Multiplier Slab
+        # Performance Score & Multiplier Slab (D5)
         kpi_score = float(emp.get("quarterly_kpi_score", emp.get("overall_score", 85.0)))
+        has_proven_misconduct = bool(emp.get("has_proven_misconduct", False))
         slab = resolve_performance_slab(kpi_score, multiplier_slabs)
-        perf_mult = slab["multiplier"]
-        grade = slab["grade"]
-        slab_equal_eligible = bool(slab["equal_share_eligible"])
+        perf_mult = 0.0 if has_proven_misconduct else slab["multiplier"]
+        grade = "D" if has_proven_misconduct else slab["grade"]
+        slab_equal_eligible = False if has_proven_misconduct else bool(slab["equal_share_eligible"])
 
-        # Eligible Days Factor (from attendance/leave Day Factor engine)
+        # Eligible Days Factor (D6 Attendance %)
         day_factor = float(emp.get("eligible_days_factor", emp.get("day_factor", 1.0)))
         day_factor = max(0.0, min(1.0, day_factor))
 
-        # Check Eligibility
+        # Check Eligibility (D7)
         is_suspended = bool(emp.get("is_suspended", False)) if exclude_suspended else False
         is_director_or_owner = (level_code == NOT_ELIGIBLE_LEVEL_CODE) or (not is_level_eligible)
-        require_probation = bool(eligibility_rules.get("require_probation_completed", False))
-        is_trainee_or_probation = (
-            bool(emp.get("is_probation", False))
-            or str(emp.get("probation_status", "")).lower() in ("probation", "on_probation", "pending")
+        min_service_days = int(eligibility_rules.get("min_service_days", 30))
+        service_days = emp.get("service_days_in_quarter")
+        below_min_service = service_days is not None and float(service_days) < min_service_days
+        carry_forward_days = float(service_days) if below_min_service else 0.0
+        policy_ack_missing = emp.get("policy_acknowledged") is False
+        misconduct_notice = bool(emp.get("misconduct_notice", False))
+
+        is_intern_or_trainee = (
+            "intern" in str(emp.get("employment_type", "")).lower()
             or "trainee" in str(emp.get("employment_type", "")).lower()
+            or "intern" in str(emp.get("designation", "")).lower()
             or "trainee" in str(emp.get("designation", "")).lower()
         )
-        trainee_ineligible = (emp.get("incentive_eligible") is False) or (require_probation and is_trainee_or_probation)
+        intern_factor = float(eligibility_rules.get("intern_equal_share_factor", 0.50))
+        equal_share_weight = round(day_factor * (intern_factor if is_intern_or_trainee else 1.0), 4)
+
+        require_probation = bool(eligibility_rules.get("require_probation_completed", False))
+        is_probation = bool(emp.get("is_probation", False)) or str(emp.get("probation_status", "")).lower() in ("probation", "on_probation", "pending")
+        trainee_ineligible = (emp.get("incentive_eligible") is False) or (require_probation and is_probation)
 
         base_eligible = (
             not is_director_or_owner
             and not trainee_ineligible
+            and not below_min_service
+            and not policy_ack_missing
+            and not misconduct_notice
+            and not has_proven_misconduct
             and day_factor >= min_days_threshold
             and not is_suspended
             and emp.get("status", "active") == "active"
@@ -626,6 +756,14 @@ def calculate_growth_pool_distribution(
             ineligibility_reasons.append("Director / Owner position is not eligible for Growth Pool incentives")
         if trainee_ineligible:
             ineligibility_reasons.append("Trainee / probation eligibility requirement not met")
+        if below_min_service:
+            ineligibility_reasons.append(f"Completed {int(service_days)} days (< {min_service_days} days required; days carry forward to next quarter)")
+        if policy_ack_missing:
+            ineligibility_reasons.append("Policy acknowledgement not signed")
+        if misconduct_notice:
+            ineligibility_reasons.append("Serving notice period following termination for misconduct")
+        if has_proven_misconduct:
+            ineligibility_reasons.append("Proven misconduct during the quarter")
         if is_suspended:
             ineligibility_reasons.append("Active disciplinary suspension")
         if day_factor < min_days_threshold:
@@ -636,8 +774,9 @@ def calculate_growth_pool_distribution(
             ineligibility_reasons.append(f"Equal Share ineligible for Grade {grade} ({kpi_score}/100)")
 
         if equal_share_eligible:
-            sum_eligible_days_factors += day_factor
+            sum_eligible_days_factors += equal_share_weight
 
+        role_points = compute_role_points(rcw_val, level_fac) if is_level_eligible else 0
         if contrib_share_eligible:
             contrib_points = compute_contribution_points(rcw_val, level_fac, perf_mult, day_factor)
             sum_contribution_points += contrib_points
@@ -668,7 +807,10 @@ def calculate_growth_pool_distribution(
             "rcw": rcw_val,
             "is_role_assessed": is_role_assessed,
             "level_factor": level_fac,
+            "role_points": role_points,
             "eligible_days_factor": day_factor,
+            "equal_share_weight": equal_share_weight,
+            "carry_forward_days": carry_forward_days,
             "contribution_points": contrib_points,
             # Will be computed in Pass 2
             "equal_share_amount": 0.0,
@@ -699,9 +841,9 @@ def calculate_growth_pool_distribution(
 
     for emp in evaluated_employees:
         if emp["is_eligible"]:
-            # Equal Share = (Pool × Equal Split) × (Emp Factor / Sum of Factors)
+            # Equal Share = (Pool × Equal Split) × (Equal Share Weight / Sum of Weights)
             if emp["equal_share_eligible"] and sum_eligible_days_factors > 0:
-                eq_share = equal_pool_target * (emp["eligible_days_factor"] / sum_eligible_days_factors)
+                eq_share = equal_pool_target * (emp["equal_share_weight"] / sum_eligible_days_factors)
             else:
                 eq_share = 0.0
 
