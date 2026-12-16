@@ -108,7 +108,7 @@ export default function RolesPage() {
         axios.get(`${API}/departments`, authHeader),
         axios.get(`${API}/growth-pool/policy-config`, authHeader).catch(() => ({ data: null })),
       ]);
-      setRoles(rRes.data || []);
+      setRoles((rRes.data || []).filter((r) => r.user_type !== 'client' && r.key !== 'client'));
       setDepartments(dRes.data || []);
       if (pRes.data?.level_factors?.length) {
         setLevelOptions(pRes.data.level_factors);
