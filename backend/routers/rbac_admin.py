@@ -7,6 +7,7 @@ Includes simple in-memory TTL cache for hot reads.
 """
 import re
 import time
+import uuid
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -22,6 +23,54 @@ router = APIRouter(tags=["RBAC Admin"])
 roles_col = db["roles"]
 departments_col = db["departments"]
 permissions_col = db["permissions"]
+rbac_audit_col = db["rbac_audit_log"]
+audit_logs_col = db["audit_logs"]
+activity_log_col = db["activity_log"]
+
+
+async def _log_role_audit(action: str, role_key: str, role_name: str, actor: dict, details: dict = None):
+    """Write role CRUD audit entries to rbac_audit_log, audit_logs, and activity_log."""
+    now = datetime.now(timezone.utc)
+    actor_id = actor.get("id")
+    actor_name = actor.get("name") or actor.get("email") or "Admin"
+    actor_role = actor.get("rbac_role") or actor.get("role")
+    payload = details or {}
+    try:
+        await rbac_audit_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "actor_id": actor_id,
+            "actor_name": actor_name,
+            "actor_role": actor_role,
+            "target_type": "role",
+            "target_key": role_key,
+            "target_name": role_name,
+            "action": action,
+            "details": payload,
+            "timestamp": now,
+            "created_at": now,
+        })
+        await audit_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": actor_id,
+            "actor_name": actor_name,
+            "actor_role": actor_role,
+            "entity_type": "role",
+            "entity_id": role_key,
+            "action": action,
+            "details": {"role_name": role_name, **payload},
+            "created_at": now,
+        })
+        await activity_log_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": actor_id,
+            "entity_type": "role",
+            "entity_id": role_key,
+            "action": action,
+            "details": {"role_name": role_name, **payload},
+            "created_at": now,
+        })
+    except Exception as e:
+        print(f"[RBAC Audit] Failed to write role audit log: {e}")
 
 
 # ────────────────────────────────────────────────────────────
@@ -408,6 +457,18 @@ async def create_role(
     }
     await roles_col.insert_one(doc)
     invalidate_cache()
+    await _log_role_audit(
+        "role_created",
+        doc["key"],
+        doc["name"],
+        current_user,
+        {
+            "department": doc.get("department"),
+            "all_departments": doc.get("all_departments"),
+            "requires_location": doc.get("requires_location"),
+            "growth_pool_level": doc.get("growth_pool_level"),
+        },
+    )
     return {"status": "success", "message": f"Role '{doc['name']}' created with level {level_code}", "role": _serialize_role(doc)}
 
 
@@ -500,6 +561,18 @@ async def update_role(
 
     invalidate_cache()
     updated = await roles_col.find_one({"key": role_key}, {"_id": 0})
+    await _log_role_audit(
+        "role_updated",
+        role_key,
+        updated.get("name", role_key),
+        current_user,
+        {
+            "updated_fields": [k for k in updates.keys() if k != "updated_at"],
+            "department": updated.get("department"),
+            "all_departments": updated.get("all_departments"),
+            "requires_location": updated.get("requires_location"),
+        },
+    )
     if "growth_pool_level" in updates or "department" in updates:
         from routers.growth_pool import auto_recalculate_open_pools
         await auto_recalculate_open_pools(
@@ -512,14 +585,14 @@ async def update_role(
 @router.delete("/roles/{role_key}")
 async def deactivate_role(
     role_key: str,
-    current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "user.update.any")),
+    current_user: dict = Depends(require_any_permission("system.update.any", "employee.update.all", "employee.delete.any", "user.update.any")),
 ):
-    """Deletes or deactivates a custom role if no active employees are assigned to it."""
+    """Deletes or deactivates a role (except admin_owner) if no active employees are assigned to it."""
     role = await roles_col.find_one({"key": role_key}, {"_id": 0})
     if not role:
         raise HTTPException(status_code=404, detail=f"Role '{role_key}' not found")
-    if role.get("key") == "admin_owner" or role.get("is_system"):
-        raise HTTPException(status_code=400, detail="System-protected roles cannot be deleted")
+    if role.get("key") == "admin_owner":
+        raise HTTPException(status_code=400, detail="Core admin_owner role cannot be deleted")
 
     active_count = await users_col.count_documents({
         "$or": [{"rbac_role": role_key}, {"role": role_key}],
@@ -533,10 +606,19 @@ async def deactivate_role(
     if total_refs == 0:
         await roles_col.delete_one({"key": role_key})
         msg = f"Role '{role.get('name')}' deleted"
+        audit_action = "role_deleted"
     else:
         await roles_col.update_one({"key": role_key}, {"$set": {"is_active": False, "updated_at": datetime.now(timezone.utc)}})
         msg = f"Role '{role.get('name')}' deactivated"
+        audit_action = "role_deactivated"
     invalidate_cache()
+    await _log_role_audit(
+        audit_action,
+        role_key,
+        role.get("name", role_key),
+        current_user,
+        {"department": role.get("department"), "had_inactive_refs": total_refs > 0},
+    )
     return {"status": "success", "message": msg}
 
 

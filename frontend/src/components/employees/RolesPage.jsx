@@ -441,7 +441,7 @@ export default function RolesPage() {
             const deptName = role.department
               ? (departments.find((d) => d.key === role.department)?.name || role.department)
               : (role.all_departments ? 'All Departments (Cross-Dept)' : 'No Department');
-            const isProtected = Boolean(role.is_system || role.key === 'admin_owner');
+            const isProtected = role.key === 'admin_owner';
 
             return (
               <Card
