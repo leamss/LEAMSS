@@ -7,7 +7,12 @@ from core.attendance_activity_service import (
     compute_activity_summary,
     splice_activity_interval,
 )
-from core.attendance_logic import IST_TIMEZONE, compute_net_working_minutes
+from core.attendance_logic import (
+    IST_TIMEZONE,
+    compute_net_working_minutes,
+    classify_attendance_status,
+    compute_multi_session_gross_minutes,
+)
 from routers.attendance import (
     ActivityChangeRequest,
     AdminActivityAdjustRequest,
@@ -132,10 +137,77 @@ def test_net_working_minutes_accounts_for_spliced_personal_work():
         actual_break_minutes=45,
         personal_work_minutes=45,
     )
-    assert net["meal_break_minutes"] == 60
+    assert net["meal_break_minutes"] == 45
+    assert net["excess_break_minutes"] == 0
     assert net["personal_work_minutes"] == 45
     assert net["extra_required_minutes"] == 45
-    assert net["net_minutes"] == 435  # 7h 15m (45m short of 8h)
+    assert net["net_minutes"] == 450  # 540 - 45 break - 45 personal = 7h 30m
+
+
+def test_net_working_minutes_screenshot_case_and_excess_break():
+    # 9:41 AM to 3:34 PM = 353m gross, 31m tracked break -> 322m net (5h 22m)
+    net = compute_net_working_minutes(
+        gross_span_minutes=353,
+        meal_break_minutes=60,
+        exclude_meal_break=True,
+        actual_break_minutes=31,
+        personal_work_minutes=0,
+    )
+    assert net["meal_break_minutes"] == 31
+    assert net["excess_break_minutes"] == 0
+    assert net["net_minutes"] == 322
+
+    # 75m break -> 60m meal + 15m excess = 75m deducted
+    net_excess = compute_net_working_minutes(
+        gross_span_minutes=540,
+        meal_break_minutes=60,
+        exclude_meal_break=True,
+        actual_break_minutes=75,
+        personal_work_minutes=0,
+    )
+    assert net_excess["meal_break_minutes"] == 60
+    assert net_excess["excess_break_minutes"] == 15
+    assert net_excess["net_minutes"] == 465
+
+    # Legacy/no-break-tracked fallback: 540m gross with 0 tracked break -> 480m net
+    net_fallback = compute_net_working_minutes(540, 60, True)
+    assert net_fallback["meal_break_minutes"] == 60
+    assert net_fallback["net_minutes"] == 480
+
+
+def test_half_day_and_multi_session_classification():
+    # Full day (>= 480m net)
+    full = classify_attendance_status(net_minutes=480, gross_minutes=540, daily_target_minutes=480)
+    assert full["status"] == "complete"
+    assert full["is_half_day"] is False
+    assert full["attendance_day_value"] == 1.0
+
+    # Half day (>= 300m / 5h incl. break, < 480m net)
+    half = classify_attendance_status(net_minutes=269, gross_minutes=300, daily_target_minutes=480)
+    assert half["status"] == "half_day"
+    assert half["is_half_day"] is True
+    assert half["short_hours"] is True
+    assert half["attendance_day_value"] == 0.5
+
+    # Short hours (< 300m / 5h incl. break)
+    short = classify_attendance_status(net_minutes=240, gross_minutes=240, daily_target_minutes=480)
+    assert short["status"] == "short_hours"
+    assert short["is_half_day"] is False
+    assert short["attendance_day_value"] == 0.0
+
+    # Multi-session gross minutes (excludes punched-out gap)
+    log = {
+        "punch_in_at": _ist(10, 0).isoformat(),
+        "sessions": [
+            {"session_number": 1, "punch_in_at": _ist(10, 0).isoformat(), "punch_out_at": _ist(15, 0).isoformat()},  # 300m
+            {"session_number": 2, "punch_in_at": _ist(16, 0).isoformat(), "punch_out_at": None},  # 120m up to 18:00
+        ],
+    }
+    assert compute_multi_session_gross_minutes(log, _ist(18, 0)) == 420
+
+    # Legacy single-session log (no sessions array)
+    legacy_log = {"punch_in_at": _ist(10, 0).isoformat()}
+    assert compute_multi_session_gross_minutes(legacy_log, _ist(15, 30)) == 330
 
 
 def test_request_schemas_accept_offline_and_activity_fields():

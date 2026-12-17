@@ -454,7 +454,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
 
       if (r.data.requires_confirmation && r.data.short_hours) {
         const ok = window.confirm(
-          `${r.data.message}\n\nDo you still want to punch out? Manager approval will be required.`
+          `${r.data.message}\n\nDo you still want to punch out?`
         );
         if (ok) {
           await handlePunchOut(true);
@@ -464,13 +464,41 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       }
 
       const otLabel = r.data.is_overtime && r.data.overtime_str ? ` (+${r.data.overtime_str} Overtime)` : '';
-      toast.success(`✅ Punched out. Total: ${r.data.total_hours_str}${r.data.short_hours ? ' (short hours)' : otLabel}`);
+      const shortTag = r.data.is_half_day ? ' (Half Day · 0.5d)' : (r.data.short_hours ? ' (Short Hours)' : otLabel);
+      toast.success(`✅ Punched out. Total: ${r.data.total_hours_str}${shortTag}`);
       await fetchStatus();
       window.dispatchEvent(new Event('attendance_updated'));
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Punch-out failed');
       // Refresh status so stale tabs (e.g. left open from previous day) immediately show today's Punch In
       await fetchStatus();
+    } finally {
+      setPunching(false);
+    }
+  };
+
+  const handleRePunchIn = async () => {
+    setPunching(true);
+    try {
+      const token = localStorage.getItem('token');
+      const warmLoc = getCachedLocation(30000);
+      const freshLoc = warmLoc || await acquireQuickLocation({ gpsTimeout: 1800, maximumAge: 30000, reverseGeocodeTimeout: 900, ipTimeout: 700 });
+      const fallbackLoc = getCachedLocation(120000) || (detectedLocation?.latitude ? detectedLocation : null);
+      const bestLoc = freshLoc?.latitude ? freshLoc : fallbackLoc;
+      const loc = bestLoc?.latitude ? bestLoc : { device_session_id: getDeviceSessionId() };
+      if (bestLoc?.latitude) setDetectedLocation(bestLoc);
+
+      const r = await axios.post(`${API}/attendance/re-punch-in`, {
+        work_mode: data?.log?.work_mode || workMode || 'office',
+        device_session_id: getDeviceSessionId(),
+        ...loc,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+
+      toast.success(`🔄 Re-punched in for Session ${r.data.session_number || 2}! Your earlier work hours are preserved.`);
+      await fetchStatus();
+      window.dispatchEvent(new Event('attendance_updated'));
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Re-punch-in failed');
     } finally {
       setPunching(false);
     }
@@ -928,8 +956,14 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       {/* ────────────────── In progress ────────────────── */}
       {status === 'in_progress' && (() => {
         const elapsed = data.elapsed_minutes || 0;
+        const grossElapsed = data.gross_elapsed_minutes ?? elapsed;
         const totalSpan = activeShift.total_span_hours || activeShift.work_hours || data.min_work_hours || 8;
-        const minRequired = totalSpan * 60; // total shift span mins (lunch break included)
+        const lunchBreakHrs = activeShift.lunch_break_hours ?? 1;
+        const fullShiftSpanHrs = totalSpan + (data.exclude_meal_break_from_work_hours !== false ? lunchBreakHrs : 0);
+        const minRequired = data.min_required_minutes || (totalSpan * 60);
+        const actualBreakMins = data.total_break_minutes ?? data.activity_summary?.total_break_minutes ?? 0;
+        const halfDayEligible = Boolean(data.half_day_eligible ?? (grossElapsed >= 300));
+        const rePunchCount = data.re_punch_count || log?.re_punch_count || 0;
         const progress = Math.min(100, (elapsed / minRequired) * 100);
         const isLate = log.is_late;
         const expectedOut = data.expected_clock_out_at;
@@ -1019,9 +1053,21 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-600">Hours worked ({activeShift.lunch_break_hours || 1}h lunch break included)</span>
-                    <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between text-xs flex-wrap gap-1">
+                    <span className="text-slate-600">
+                      Net Work Hours {actualBreakMins > 0 ? `(excl. ${fmtDuration(actualBreakMins)} break)` : `(${fullShiftSpanHrs}h shift: ${totalSpan}h work + ${lunchBreakHrs}h break)`}
+                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {rePunchCount > 0 && (
+                        <Badge className="bg-sky-100 text-sky-800 border border-sky-300 text-[10px]">
+                          Session #{rePunchCount + 1}
+                        </Badge>
+                      )}
+                      {halfDayEligible && !canPunchOut && (
+                        <Badge className="bg-orange-100 text-orange-800 border border-orange-300 text-[10px]">
+                          ✓ 5h+ Half-Day Eligible
+                        </Badge>
+                      )}
                       {isLiveOvertime && (
                         <Badge className="bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px]">
                           +{fmtDuration(liveOtMinutes)} Overtime
@@ -1033,13 +1079,18 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                   <div className="h-2 bg-slate-200 rounded overflow-hidden">
                     <div className={`h-full transition-all ${isLiveOvertime ? 'bg-indigo-600' : canPunchOut ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${progress}%` }} />
                   </div>
-                  <p className="text-xs text-slate-500">
-                    {isLiveOvertime
-                      ? `⏱️ ${totalSpan}h complete · Working overtime: +${fmtDuration(liveOtMinutes)}`
-                      : canPunchOut
-                      ? `✅ ${totalSpan} hours complete (${activeShift.lunch_break_hours || 1}h lunch included) — you can punch out!`
-                      : `${fmtDuration(data.remaining_minutes)} remaining`}
-                  </p>
+                  <div className="flex items-center justify-between text-xs text-slate-500 flex-wrap gap-1">
+                    <span>
+                      {isLiveOvertime
+                        ? `⏱️ ${totalSpan}h work complete · Working overtime: +${fmtDuration(liveOtMinutes)}`
+                        : canPunchOut
+                        ? `✅ ${totalSpan}h work complete — you can punch out!`
+                        : `${fmtDuration(data.remaining_minutes)} work remaining`}
+                    </span>
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      Shift Span: {fmtDuration(grossElapsed)} / {fmtDuration(fullShiftSpanHrs * 60)} (incl. {actualBreakMins > 0 ? `${fmtDuration(actualBreakMins)} break` : `${lunchBreakHrs}h break`})
+                    </span>
+                  </div>
                   {extraReqMins > 0 && (
                     <div className="mt-1.5 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5 text-[11px] text-rose-800 flex items-center gap-1.5 flex-wrap" data-testid="extra-work-required-banner">
                       <AlertTriangle className="h-3.5 w-3.5 text-rose-600 flex-shrink-0" />
@@ -1428,29 +1479,44 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       {/* ────────────────── Completed ────────────────── */}
       {status === 'completed' && (() => {
         const totalMins = log.total_minutes || 0;
+        const grossMins = log.gross_minutes ?? data.gross_minutes ?? totalMins;
         const totalSpan = activeShift.total_span_hours || activeShift.work_hours || 8;
         const wasLate = log.is_late;
+        const isHalfDay = Boolean(log.status === 'half_day' || log.is_half_day || data.is_half_day);
+        const rePunchCount = data.re_punch_count ?? log.re_punch_count ?? 0;
         const otMins = log.overtime_minutes ?? data.overtime_minutes ?? 0;
         const isOt = Boolean(log.is_overtime ?? data.is_overtime ?? (otMins > 0));
         return (
-          <Card className="p-5 border-l-4 border-l-slate-400 bg-gradient-to-r from-slate-50 to-white" data-testid="punch-widget-completed">
+          <Card className={`p-5 border-l-4 ${isHalfDay ? 'border-l-orange-500 bg-gradient-to-r from-orange-50/70 to-white' : 'border-l-slate-400 bg-gradient-to-r from-slate-50 to-white'}`} data-testid="punch-widget-completed">
             <div className="flex items-start justify-between flex-wrap gap-4">
               <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center flex-shrink-0">
-                  <CheckCircle2 className="h-6 w-6 text-emerald-600" />
+                <div className={`w-12 h-12 rounded-full flex items-center justify-center flex-shrink-0 ${isHalfDay ? 'bg-orange-100' : 'bg-slate-100'}`}>
+                  <CheckCircle2 className={`h-6 w-6 ${isHalfDay ? 'text-orange-600' : 'text-emerald-600'}`} />
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-slate-800">Today's attendance complete</p>
+                  <p className="text-sm font-semibold text-slate-800">
+                    {isHalfDay ? "Today's attendance: Half Day (0.5 Day)" : "Today's attendance complete"}
+                  </p>
                   <p className="text-xs text-slate-500">
                     {fmtTime(log.punch_in_at)} — {fmtTime(log.punch_out_at)}
-                    {' · '}<strong>{fmtDuration(totalMins)}</strong> (Target: {totalSpan}h incl. lunch)
+                    {' · '}<strong>{fmtDuration(totalMins)}</strong> net ({fmtDuration(grossMins)} incl. break · Target: {totalSpan}h work)
                   </p>
                   <div className="flex gap-2 mt-1.5 flex-wrap items-center">
                     <Badge variant="outline" className="text-xs bg-white text-slate-700 font-medium">
                       {activeShift.name || `${activeShift.start_time} — ${activeShift.end_time}`}
                     </Badge>
+                    {isHalfDay && (
+                      <Badge className="bg-orange-100 text-orange-800 border border-orange-300 text-xs font-semibold" data-testid="half-day-badge">
+                        Half Day (0.5d · ≥5h incl. break)
+                      </Badge>
+                    )}
+                    {rePunchCount > 0 && (
+                      <Badge className="bg-sky-100 text-sky-800 border border-sky-300 text-xs">
+                        {rePunchCount + 1} Sessions Today
+                      </Badge>
+                    )}
                     {wasLate && <Badge className="bg-amber-100 text-amber-800 text-xs">Late {log.late_by_minutes}m</Badge>}
-                    {log.short_hours && <Badge className="bg-rose-100 text-rose-800 text-xs">Short Hours (&lt;{totalSpan}h)</Badge>}
+                    {log.short_hours && !isHalfDay && <Badge className="bg-rose-100 text-rose-800 text-xs">Short Hours (&lt;5h incl. break)</Badge>}
                     {log.auto_punched_out && (
                       <Badge className="bg-amber-100 text-amber-900 border border-amber-300 text-xs" title={log.auto_punch_out_reason || 'Auto punched out at 11:00 PM; work hours capped at Shift End'}>
                         Auto Punch-Out (11:00 PM · Calc: Shift End{log.calculated_until_at ? ` ${fmtTime(log.calculated_until_at)}` : ''})
@@ -1576,6 +1642,17 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
+                      <Button
+                        size="sm"
+                        onClick={handleRePunchIn}
+                        disabled={punching}
+                        className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 shadow-2xs"
+                        data-testid="re-punch-in-btn"
+                        title="Punch back in to continue working today"
+                      >
+                        <LogIn className="h-3 w-3" />
+                        {punching ? 'Punching...' : 'Re-Punch In'}
+                      </Button>
                       <Button
                         size="sm"
                         variant="outline"

@@ -30,6 +30,7 @@ from core.database import (
     late_marks_tracker_col, leave_requests_col, employee_shift_preferences_col,
     leave_balances_col, leave_balance_history_col,
     overtime_requests_col, wfh_requests_col, wfh_acknowledgements_col, flexi_time_requests_col,
+    disciplinary_subsistence_col,
 )
 from core.attendance_activity_service import (
     ACTIVITIES, get_activity_meta, compute_activity_summary, splice_activity_interval,
@@ -48,6 +49,7 @@ from core.attendance_logic import (
     get_settings, compute_late_status, compute_expected_clock_out,
     compute_daily_overtime, compute_weekly_hours_summary, format_duration_minutes,
     compute_net_working_minutes, evaluate_punctuality, evaluate_approved_overtime_for_date,
+    classify_attendance_status, compute_multi_session_gross_minutes, HALF_DAY_GROSS_THRESHOLD_MINUTES,
     auto_punch_out_unclosed_shifts, flag_missed_checkouts, get_wfh_monthly_usage, is_user_eligible_for_regular_wfh,
     record_late_mark, get_late_marks_count, is_working_day,
     has_approved_leave_on, mark_lwp_for_date, parse_date,
@@ -451,7 +453,133 @@ async def punch_in(
                 "already_punched": True,
                 "log": _strip_log(existing),
             }
-        raise HTTPException(status_code=400, detail="You've already completed today's attendance")
+        # Re-Punch In within the same day (after an earlier punch-out)
+        effective_office_ips = await get_effective_office_ips(settings, today_str)
+        in_snap = await _resolve_location_snapshot(
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            accuracy=payload.accuracy,
+            location_label=payload.location_label,
+            maps_url=payload.maps_url,
+            ip_address=payload.ip_address,
+            settings=settings,
+            today_str=today_str,
+            request=request,
+            fallback_ip=existing.get("punch_in_ip"),
+        )
+        in_ip = in_snap["ip_address"]
+        loc_label = in_snap["location_label"]
+        maps_url = in_snap["maps_url"]
+
+        sessions = list(existing.get("sessions") or [])
+        if not sessions:
+            s1_in = existing.get("punch_in_at")
+            s1_out = existing.get("punch_out_at")
+            s1_gross = existing.get("gross_minutes")
+            if s1_gross is None and s1_in and s1_out:
+                try:
+                    d_in = datetime.fromisoformat(s1_in)
+                    d_out = datetime.fromisoformat(s1_out)
+                    s1_gross = max(0, int((d_out - d_in).total_seconds() // 60))
+                except Exception:
+                    s1_gross = 0
+            sessions.append({
+                "session_number": 1,
+                "punch_in_at": s1_in,
+                "punch_out_at": s1_out,
+                "work_mode": existing.get("work_mode", "office"),
+                "gross_minutes": s1_gross or 0,
+                "punch_in_ip": existing.get("punch_in_ip"),
+                "punch_in_location": existing.get("punch_in_location"),
+                "punch_out_ip": existing.get("punch_out_ip"),
+                "punch_out_location": existing.get("punch_out_location"),
+            })
+
+        session_num = len(sessions) + 1
+        sessions.append({
+            "session_number": session_num,
+            "punch_in_at": now_local.isoformat(),
+            "punch_out_at": None,
+            "work_mode": payload.work_mode,
+            "punch_in_ip": in_ip,
+            "punch_in_location": loc_label,
+            "punch_in_lat": payload.latitude,
+            "punch_in_lng": payload.longitude,
+        })
+        re_punch_count = len(sessions) - 1
+
+        active_shift = await get_employee_active_shift(user_id, now_local.date())
+        daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+        exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
+        configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
+        prev_net = int(existing.get("total_minutes") or 0)
+        prev_break = int(existing.get("actual_break_minutes") or 0)
+        rem_net = max(0, int(round(daily_hrs * 60)) - prev_net)
+        rem_meal = max(0, configured_meal - prev_break)
+        expected_out = now_local + timedelta(minutes=rem_net + rem_meal)
+
+        timeline = list(existing.get("activity_timeline") or [])
+        live_summary = compute_activity_summary(timeline, "working", now_local.isoformat(), now_local)
+
+        re_upd = {
+            "last_punch_out_at": existing.get("punch_out_at"),
+            "punch_out_at": None,
+            "current_session_punch_in_at": now_local.isoformat(),
+            "sessions": sessions,
+            "re_punch_count": re_punch_count,
+            "status": "in_progress",
+            "is_half_day": False,
+            "short_hours": False,
+            "attendance_day_value": None,
+            "current_activity": "working",
+            "current_activity_started_at": now_local.isoformat(),
+            "current_activity_notes": payload.notes or f"Re-punched in (Session {session_num})",
+            "activity_summary": live_summary,
+            "expected_clock_out_at": expected_out.isoformat(),
+            "updated_at": datetime.now(timezone.utc),
+        }
+        await attendance_logs_col.update_one(
+            {"user_id": user_id, "date": today_str},
+            {"$set": re_upd},
+        )
+        updated_log = {**existing, **re_upd}
+        try:
+            await attendance_activity_logs_col.insert_one({
+                "id": str(uuid.uuid4()),
+                "user_id": user_id,
+                "user_name": current_user.get("name"),
+                "employee_id": current_user.get("employee_id"),
+                "department": current_user.get("department"),
+                "date": today_str,
+                "timestamp": now_local.isoformat(),
+                "readable_time": now_local.strftime("%I:%M %p"),
+                "previous_activity": "punched_out",
+                "previous_duration_minutes": 0,
+                "new_activity": "working",
+                "new_activity_label": "Desk Work / General",
+                "action": "re_punch_in",
+                "notes": payload.notes or f"Re-punched in for Session {session_num}",
+                "ip_address": in_ip,
+                "source": "portal_web",
+                "created_at": datetime.now(timezone.utc),
+            })
+        except Exception as e:
+            logger.warning(f"Error logging re-punch-in activity audit: {e}")
+
+        return {
+            "message": f"Re-punched in successfully (Session {session_num})",
+            "is_re_punch": True,
+            "re_punch_count": re_punch_count,
+            "session_number": session_num,
+            "log": _strip_log(updated_log),
+            "shift": active_shift,
+            "is_late": bool(existing.get("is_late")),
+            "within_grace": bool(existing.get("within_grace")),
+            "raw_delay_minutes": existing.get("raw_delay_minutes", 0),
+            "late_by_minutes": existing.get("late_by_minutes", 0),
+            "expected_clock_out_at": expected_out.isoformat(),
+            "late_marks_this_month": None,
+        }
 
     _catchup_checked_at.pop((user_id, today_str), None)
     _, _, active_shift, late_state, effective_office_ips, is_wday, wfh_req = await asyncio.gather(
@@ -561,8 +689,21 @@ async def punch_in(
         "late_by_minutes": late_min,
         "expected_clock_out_at": expected_out.isoformat(),
         "punch_out_at": None,
+        "current_session_punch_in_at": now_local.isoformat(),
+        "sessions": [{
+            "session_number": 1,
+            "punch_in_at": now_local.isoformat(),
+            "punch_out_at": None,
+            "work_mode": payload.work_mode,
+            "punch_in_ip": in_ip,
+            "punch_in_location": loc_label,
+            "punch_in_lat": payload.latitude,
+            "punch_in_lng": payload.longitude,
+        }],
+        "re_punch_count": 0,
         "total_minutes": None,
         "status": "in_progress",
+        "is_half_day": False,
         "mfa_verified": False,
         "mfa_verified_at": None,
         "current_activity": "working",
@@ -614,6 +755,9 @@ async def punch_in(
 
     return {
         "message": "Punched in successfully",
+        "is_re_punch": False,
+        "re_punch_count": 0,
+        "session_number": 1,
         "log": _strip_log(log),
         "shift": active_shift,
         "is_late": is_late,
@@ -623,6 +767,16 @@ async def punch_in(
         "expected_clock_out_at": expected_out.isoformat(),
         "late_marks_this_month": late_result,
     }
+
+
+@router.post("/re-punch-in")
+async def re_punch_in(
+    payload: PunchInRequest,
+    request: Request,
+    current_user: dict = Depends(require_any_permission("attendance.clock.own")),
+):
+    """Explicit alias for re-punching in within the same day after an earlier punch-out."""
+    return await punch_in(payload=payload, request=request, current_user=current_user)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -650,7 +804,7 @@ async def punch_out(
     punch_in_at = datetime.fromisoformat(log["punch_in_at"])
     if punch_in_at.tzinfo is None:
         punch_in_at = punch_in_at.replace(tzinfo=IST_TIMEZONE)
-    gross_minutes = max(0, int((now_local - punch_in_at).total_seconds() // 60))
+    gross_minutes = compute_multi_session_gross_minutes(log, now_local)
     exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
     configured_meal = int(settings.get("meal_break_minutes", 60) or 60)
 
@@ -688,19 +842,42 @@ async def punch_out(
         settings=settings,
     )
     min_required = ot_info["daily_target_minutes"]
-    short_hours = ot_info["short_hours"]
+    status_info = classify_attendance_status(
+        total_minutes,
+        gross_minutes,
+        daily_target_minutes=min_required,
+    )
+    short_hours = status_info["short_hours"]
+    is_half_day = status_info["is_half_day"]
 
     if short_hours and not payload.confirm_short_hours:
         shortfall = ot_info["shortfall_minutes"]
-        deduction_parts = ["1h meal break"]
-        if net_info["excess_break_minutes"] > 0:
-            deduction_parts.append(f"+{net_info['excess_break_minutes']}m excess break (>1h)")
+        deduction_parts = []
+        if net_info["actual_break_minutes"] > 0:
+            deduction_parts.append(f"{net_info['actual_break_minutes']}m break")
+        elif meal_break_minutes > 0:
+            deduction_parts.append(f"{meal_break_minutes}m meal break")
         if net_info["personal_work_minutes"] > 0:
-            deduction_parts.append(f"+{net_info['personal_work_minutes']}m personal work")
-        deduction_note = ", ".join(deduction_parts)
+            deduction_parts.append(f"{net_info['personal_work_minutes']}m personal work")
+        deduction_note = ", ".join(deduction_parts) if deduction_parts else "0m break"
+        if is_half_day:
+            msg = (
+                f"⚠️ Half Day Notice: You have {gross_minutes // 60}h {gross_minutes % 60}m total shift time "
+                f"(≥5h incl. break; {total_minutes // 60}h {total_minutes % 60}m net work after {deduction_note}), "
+                f"which is short by {shortfall // 60}h {shortfall % 60}m for a full day. "
+                f"Punching out now will mark today as a HALF DAY (0.5 day). You can re-punch in later today if needed."
+            )
+        else:
+            msg = (
+                f"⚠️ Short Hours Notice: You have {gross_minutes // 60}h {gross_minutes % 60}m total shift time "
+                f"(<5h incl. break; {total_minutes // 60}h {total_minutes % 60}m net work after {deduction_note}). "
+                f"Punching out now will mark today as SHORT HOURS. You can re-punch in later today if needed."
+            )
         return {
             "requires_confirmation": True,
             "short_hours": True,
+            "is_half_day": is_half_day,
+            "projected_status": status_info["status"],
             "shortfall_minutes": shortfall,
             "total_minutes": total_minutes,
             "gross_minutes": gross_minutes,
@@ -709,10 +886,10 @@ async def punch_out(
             "personal_work_minutes": net_info["personal_work_minutes"],
             "extra_required_minutes": net_info["extra_required_minutes"],
             "min_required_minutes": min_required,
-            "message": f"⚠️ You'll be short by {shortfall} minutes ({shortfall // 60}h {shortfall % 60}m) after {deduction_note} exclusion. Manager approval may be required.",
+            "message": msg,
         }
 
-    status = "short_hours" if short_hours else "complete"
+    status = status_info["status"]
 
     out_snap = await _resolve_location_snapshot(
         latitude=payload.latitude,
@@ -730,11 +907,42 @@ async def punch_out(
     out_loc_label = out_snap["location_label"]
     out_maps_url = out_snap["maps_url"]
 
+    # Close active session in sessions array
+    sessions = list(log.get("sessions") or [])
+    if not sessions:
+        s_gross = max(0, int((now_local - punch_in_at).total_seconds() // 60))
+        sessions = [{
+            "session_number": 1,
+            "punch_in_at": log.get("punch_in_at"),
+            "punch_out_at": now_local.isoformat(),
+            "work_mode": log.get("work_mode", "office"),
+            "gross_minutes": s_gross,
+            "punch_in_ip": log.get("punch_in_ip"),
+            "punch_in_location": log.get("punch_in_location"),
+            "punch_out_ip": out_ip,
+            "punch_out_location": out_loc_label,
+        }]
+    else:
+        for sess in reversed(sessions):
+            if not sess.get("punch_out_at"):
+                sess["punch_out_at"] = now_local.isoformat()
+                sess["punch_out_ip"] = out_ip
+                sess["punch_out_location"] = out_loc_label
+                try:
+                    s_in = datetime.fromisoformat(sess["punch_in_at"])
+                    if s_in.tzinfo is None:
+                        s_in = s_in.replace(tzinfo=IST_TIMEZONE)
+                    sess["gross_minutes"] = max(0, int((now_local - s_in).total_seconds() // 60))
+                except Exception:
+                    sess["gross_minutes"] = 0
+                break
+
     update_fields = {
         "punch_out_at": now_local.isoformat(),
         "punch_out_ip": out_ip,
         "punch_out_user_agent": request.headers.get("user-agent", "")[:300],
         "notes_out": payload.notes,
+        "sessions": sessions,
         "gross_minutes": gross_minutes,
         "meal_break_minutes": meal_break_minutes,
         "actual_break_minutes": net_info["actual_break_minutes"],
@@ -744,6 +952,8 @@ async def punch_out(
         "total_minutes": total_minutes,
         "daily_target_minutes": min_required,
         "short_hours": short_hours,
+        "is_half_day": is_half_day,
+        "attendance_day_value": status_info["attendance_day_value"],
         "overtime_minutes": ot_info["overtime_minutes"],
         "overtime_hours": ot_info["overtime_hours"],
         "overtime_str": ot_info["overtime_str"],
@@ -885,6 +1095,8 @@ async def punch_out(
         "meal_break_minutes": meal_break_minutes,
         "total_hours_str": f"{total_minutes // 60}h {total_minutes % 60}m",
         "short_hours": short_hours,
+        "is_half_day": is_half_day,
+        "attendance_day_value": status_info["attendance_day_value"],
         "overtime_minutes": ot_info["overtime_minutes"],
         "overtime_hours": ot_info["overtime_hours"],
         "overtime_str": ot_info["overtime_str"],
@@ -1190,6 +1402,12 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         )
         return {
             "status": "completed",
+            "day_status": log.get("status", "complete"),
+            "is_half_day": bool(log.get("is_half_day") or log.get("status") == "half_day"),
+            "can_re_punch": True,
+            "re_punch_count": int(log.get("re_punch_count") or 0),
+            "sessions": log.get("sessions") or [],
+            "gross_minutes": log.get("gross_minutes"),
             "log": _strip_log(log),
             "current_activity": "punched_out",
             "current_activity_meta": {"id": "punched_out", "label": "Punched Out", "color": "slate"},
@@ -1213,7 +1431,7 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     punch_in_at = datetime.fromisoformat(log["punch_in_at"])
     if punch_in_at.tzinfo is None:
         punch_in_at = punch_in_at.replace(tzinfo=IST_TIMEZONE)
-    gross_elapsed = max(0, int((now_local - punch_in_at).total_seconds() // 60))
+    gross_elapsed = compute_multi_session_gross_minutes(log, now_local)
     live_summary = compute_activity_summary(timeline, curr_act, curr_started, now_local)
     net_live = compute_net_working_minutes(
         gross_elapsed,
@@ -1231,7 +1449,10 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         overtime_enabled=ot_enabled,
     )
     min_required = ot_live["daily_target_minutes"]
-    expected_out = punch_in_at + timedelta(minutes=min_required + configured_meal + net_live["extra_required_minutes"])
+    remaining_net = max(0, min_required - elapsed)
+    actual_break_so_far = live_summary.get("total_break_minutes", 0)
+    remaining_meal_reserve = max(0, configured_meal - actual_break_so_far) if exclude_meal else 0
+    expected_out = now_local + timedelta(minutes=remaining_net + remaining_meal_reserve)
 
     weekly_summary = await compute_weekly_hours_summary(
         user_id=user_id,
@@ -1255,7 +1476,11 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         "personal_work_minutes": net_live["personal_work_minutes"],
         "extra_required_minutes": net_live["extra_required_minutes"],
         "min_required_minutes": min_required,
-        "remaining_minutes": max(0, min_required - elapsed),
+        "remaining_minutes": remaining_net,
+        "half_day_eligible": gross_elapsed >= HALF_DAY_GROSS_THRESHOLD_MINUTES,
+        "half_day_threshold_minutes": HALF_DAY_GROSS_THRESHOLD_MINUTES,
+        "re_punch_count": int(log.get("re_punch_count") or 0),
+        "sessions": log.get("sessions") or [],
         "overtime_minutes": ot_live["overtime_minutes"],
         "overtime_hours": ot_live["overtime_hours"],
         "overtime_str": ot_live["overtime_str"],
@@ -2133,6 +2358,15 @@ async def _get_month_data(user_id: str, year: int, month: int):
         for ds in (wr.get("dates") or []):
             wfh_by_date[ds] = wr
 
+    # Policy 14.6: Suspension windows — days marked 'Suspended', NOT 'Absent' (unless cleared -> normal duty)
+    suspension_windows = []
+    async for sw in disciplinary_subsistence_col.find(
+        {"employee_user_id": user_id, "status": {"$ne": "cleared_backpay_credited"}},
+        {"_id": 0, "start_date": 1, "end_date": 1, "case_number": 1},
+    ):
+        if sw.get("start_date"):
+            suspension_windows.append(sw)
+
     await auto_punch_out_unclosed_shifts(user_id=user_id)
     await flag_missed_checkouts(user_id=user_id)
 
@@ -2500,14 +2734,17 @@ async def today_attendance(
         on_leave.add(lr["user_id"])
 
     out = []
-    counts = {"present": 0, "late": 0, "absent": 0, "leave": 0, "wfh": 0}
+    counts = {"present": 0, "late": 0, "absent": 0, "leave": 0, "wfh": 0, "half_day": 0}
     for e in employees:
         log = logs.get(e["id"])
         if e["id"] in on_leave:
             status = "leave"
             counts["leave"] += 1
         elif log:
-            if log.get("is_late"):
+            if log.get("status") == "half_day":
+                status = "half_day"
+                counts["half_day"] += 1
+            elif log.get("is_late"):
                 status = "late"
                 counts["late"] += 1
             else:
@@ -2717,6 +2954,7 @@ async def get_team_attendance_history(
         "present": 0,
         "late": 0,
         "short_hours": 0,
+        "half_day": 0,
         "overtime_count": 0,
         "total_overtime_minutes": 0,
         "total_overtime_hours": 0.0,
@@ -2762,6 +3000,8 @@ async def get_team_attendance_history(
             summary["in_progress"] += 1
         elif rec_status == "short_hours":
             summary["short_hours"] += 1
+        elif rec_status == "half_day":
+            summary["half_day"] += 1
 
         if log.get("is_late"):
             summary["late"] += 1
@@ -2891,6 +3131,10 @@ async def get_team_attendance_history(
             "punch_out_time": log.get("punch_out_at", "")[11:16] if log.get("punch_out_at") else None,
             "work_mode": log.get("work_mode", "office"),
             "status": rec_status,
+            "is_half_day": bool(log.get("is_half_day") or rec_status == "half_day"),
+            "re_punch_count": int(log.get("re_punch_count") or 0),
+            "sessions": log.get("sessions") or [],
+            "gross_minutes": log.get("gross_minutes"),
             "is_late": bool(log.get("is_late")),
             "late_by_minutes": log.get("late_by_minutes", 0),
             "short_hours": bool(log.get("short_hours")),

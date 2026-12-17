@@ -671,21 +671,34 @@ def compute_net_working_minutes(
     actual_break_minutes: int = 0,
     personal_work_minutes: int = 0,
 ) -> dict:
-    """Compute net working minutes after:
-    - Standard 1-hour (60 min) meal/break exclusion when span >= 5h (300m)
-    - Any overall break time (Short Break + Lunch Break) exceeding the 1-hour allowance
-      (e.g., 61m overall break -> 1m excess deducted so employee works +1m extra)
-    - All Personal Work minutes (from minute 1; excluded from working hours and added to required shift duration)
+    """Compute net working minutes after excluding break time and personal work:
+    - When actual break time is tracked (Short Break + Lunch Break > 0), that exact
+      break duration is excluded from gross span so every minute of break is accurately
+      accounted for (e.g., 31m break -> 31m excluded; 75m break -> 75m excluded with 15m excess).
+    - When no break was tracked (actual_break_minutes == 0) and exclude_meal_break is True,
+      falls back to the standard 1h (60m) meal break deduction once gross span >= 5h (300m).
+    - All Personal Work minutes are excluded from working hours from minute 1.
     """
     gross = max(0, int(gross_span_minutes or 0))
     allowed_break = max(0, int(meal_break_minutes or 0))
     actual_break = max(0, int(actual_break_minutes or 0))
     personal_mins = max(0, int(personal_work_minutes or 0))
 
-    meal = allowed_break if (exclude_meal_break and gross >= 300) else 0
-    excess_break = max(0, actual_break - allowed_break) if allowed_break > 0 else actual_break
+    if not exclude_meal_break:
+        meal = 0
+        excess_break = 0
+        effective_break_deduction = 0
+    elif actual_break > 0:
+        meal = min(actual_break, allowed_break) if allowed_break > 0 else 0
+        excess_break = max(0, actual_break - allowed_break) if allowed_break > 0 else actual_break
+        effective_break_deduction = actual_break
+    else:
+        meal = allowed_break if gross >= 300 else 0
+        excess_break = 0
+        effective_break_deduction = meal
+
     extra_required = excess_break + personal_mins
-    net = max(0, gross - meal - extra_required)
+    net = max(0, gross - effective_break_deduction - personal_mins)
     return {
         "gross_minutes": gross,
         "meal_break_minutes": meal,
@@ -695,6 +708,86 @@ def compute_net_working_minutes(
         "extra_required_minutes": extra_required,
         "net_minutes": net,
     }
+
+
+HALF_DAY_GROSS_THRESHOLD_MINUTES = 300  # 5 hours including break
+
+
+def classify_attendance_status(
+    net_minutes: int,
+    gross_minutes: int,
+    daily_target_minutes: int = 480,
+    half_day_gross_minutes: int = HALF_DAY_GROSS_THRESHOLD_MINUTES,
+) -> dict:
+    """Classify a completed/punched-out attendance day uniformly across all shifts:
+    - net_minutes >= daily_target_minutes (e.g. 8h net work in 9h shift): 'complete' (1.0 day)
+    - gross_minutes >= half_day_gross_minutes (5h incl. break) and net < target: 'half_day' (0.5 day)
+    - gross_minutes < half_day_gross_minutes: 'short_hours' (0.0 day)
+    """
+    net = max(0, int(net_minutes or 0))
+    gross = max(0, int(gross_minutes or 0))
+    target = max(1, int(daily_target_minutes or 480))
+    half_thresh = max(1, int(half_day_gross_minutes or HALF_DAY_GROSS_THRESHOLD_MINUTES))
+
+    if net >= target:
+        return {
+            "status": "complete",
+            "is_half_day": False,
+            "short_hours": False,
+            "attendance_day_value": 1.0,
+        }
+    if gross >= half_thresh:
+        return {
+            "status": "half_day",
+            "is_half_day": True,
+            "short_hours": True,
+            "attendance_day_value": 0.5,
+        }
+    return {
+        "status": "short_hours",
+        "is_half_day": False,
+        "short_hours": True,
+        "attendance_day_value": 0.0,
+    }
+
+
+def compute_multi_session_gross_minutes(log: dict, now_dt: datetime) -> int:
+    """Compute total gross minutes across all punch-in/punch-out sessions for a day.
+    Backwards-compatible with single-session logs that have no `sessions` array.
+    """
+    sessions = log.get("sessions")
+    if isinstance(sessions, list) and len(sessions) > 0:
+        total = 0
+        for sess in sessions:
+            s_in_raw = sess.get("punch_in_at")
+            if not s_in_raw:
+                continue
+            try:
+                s_in = datetime.fromisoformat(s_in_raw)
+                if s_in.tzinfo is None:
+                    s_in = s_in.replace(tzinfo=IST_TIMEZONE)
+            except Exception:
+                continue
+            s_out_raw = sess.get("punch_out_at")
+            if s_out_raw:
+                try:
+                    s_out = datetime.fromisoformat(s_out_raw)
+                    if s_out.tzinfo is None:
+                        s_out = s_out.replace(tzinfo=IST_TIMEZONE)
+                except Exception:
+                    s_out = now_dt
+            else:
+                s_out = now_dt
+            total += max(0, int((s_out - s_in).total_seconds() // 60))
+        return total
+
+    p_in_raw = log.get("current_session_punch_in_at") or log.get("punch_in_at")
+    if not p_in_raw:
+        return 0
+    p_in = datetime.fromisoformat(p_in_raw)
+    if p_in.tzinfo is None:
+        p_in = p_in.replace(tzinfo=IST_TIMEZONE)
+    return max(0, int((now_dt - p_in).total_seconds() // 60))
 
 
 def evaluate_punctuality(
@@ -2454,7 +2547,12 @@ async def auto_punch_out_unclosed_shifts(
             ot_info["overtime_minutes"],
             settings=settings,
         )
-        status = "short_hours" if ot_info["short_hours"] else "complete"
+        status_info = classify_attendance_status(
+            total_minutes,
+            gross_minutes,
+            daily_target_minutes=ot_info["daily_target_minutes"],
+        )
+        status = status_info["status"]
 
         ai_insights = None
         if generate_rule_based_ai_insights and summary:
@@ -2488,7 +2586,9 @@ async def auto_punch_out_unclosed_shifts(
             "extra_required_minutes": net_info["extra_required_minutes"],
             "total_minutes": total_minutes,
             "daily_target_minutes": ot_info["daily_target_minutes"],
-            "short_hours": ot_info["short_hours"],
+            "short_hours": status_info["short_hours"],
+            "is_half_day": status_info["is_half_day"],
+            "attendance_day_value": status_info["attendance_day_value"],
             "overtime_minutes": ot_info["overtime_minutes"],
             "overtime_hours": ot_info["overtime_hours"],
             "overtime_str": ot_info["overtime_str"],
@@ -2689,7 +2789,12 @@ async def reconcile_uncapped_auto_punch_outs(
         ot_approval = await evaluate_approved_overtime_for_date(
             user_doc, lg_date_str, ot_info["overtime_minutes"], settings=settings
         )
-        status = "short_hours" if ot_info["short_hours"] else "complete"
+        status_info = classify_attendance_status(
+            total_minutes,
+            gross_minutes,
+            daily_target_minutes=ot_info["daily_target_minutes"],
+        )
+        status = status_info["status"]
 
         res = await attendance_logs_col.update_one(
             {"id": lg["id"], "calculated_until_at": None, "punch_out_regularized": {"$ne": True}},
@@ -2702,7 +2807,9 @@ async def reconcile_uncapped_auto_punch_outs(
                 "gross_minutes": gross_minutes,
                 "meal_break_minutes": net_info["meal_break_minutes"],
                 "total_minutes": total_minutes,
-                "short_hours": ot_info["short_hours"],
+                "short_hours": status_info["short_hours"],
+                "is_half_day": status_info["is_half_day"],
+                "attendance_day_value": status_info["attendance_day_value"],
                 "overtime_minutes": ot_info["overtime_minutes"],
                 "overtime_hours": ot_info["overtime_hours"],
                 "overtime_str": ot_info["overtime_str"],
