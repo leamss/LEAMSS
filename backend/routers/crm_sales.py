@@ -1666,6 +1666,58 @@ async def get_crm_lead_resume_status(
     }
 
 
+@router.get("/leads/{lead_id}/payment-status")
+async def get_crm_lead_payment_status(
+    lead_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Checks real-time payment status and captured amount for a CRM lead."""
+    from core.navratri_automation import is_lead_paid
+
+    lead = await _resolve_crm_lead(lead_id)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    actual_lead_id = lead.get("id") or str(lead.get("_id"))
+    paid = is_lead_paid(lead)
+
+    rec_amount = lead.get("amount_paid") or lead.get("payment_amount") or lead.get("amount")
+    try:
+        rec_val = float(rec_amount) if rec_amount is not None else 0.0
+    except (ValueError, TypeError):
+        rec_val = 0.0
+
+    if rec_val > 0 and rec_val not in (999.0, 2427.0):
+        final_amount = rec_val
+    elif paid and rec_val > 0:
+        final_amount = rec_val
+    else:
+        final_amount = 5100.0
+
+    payment_status = str(lead.get("payment_status") or ("paid" if paid else "unpaid")).lower()
+
+    return {
+        "success": True,
+        "is_paid": paid,
+        "payment_status": payment_status,
+        "payment_amount": final_amount,
+        "amount_paid": final_amount if paid else (float(lead.get("amount_paid") or 0.0)),
+        "payment_id": lead.get("razorpay_payment_id") or lead.get("payment_id") or "",
+        "payment_method": lead.get("payment_method") or lead.get("payment_mode") or "Online",
+        "paid_at": lead.get("paid_at") or lead.get("payment_date"),
+        "lead": {
+            "id": actual_lead_id,
+            "lead_number": lead.get("lead_number"),
+            "is_paid": paid,
+            "payment_status": payment_status,
+            "payment_amount": final_amount,
+            "amount_paid": final_amount if paid else (float(lead.get("amount_paid") or 0.0)),
+            "razorpay_payment_id": lead.get("razorpay_payment_id") or lead.get("payment_id") or "",
+            "stage": lead.get("stage"),
+        }
+    }
+
+
 @router.post("/leads/{lead_id}/generate-assessment-report")
 async def generate_crm_lead_assessment_report(
     lead_id: str,

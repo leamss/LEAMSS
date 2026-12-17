@@ -11,7 +11,9 @@ const ORANGE = '#D4633F';
 const GOLD = '#C99A3B';
 
 export default function ResumeUpload() {
-  const { token } = useParams();
+  const { token: routeToken } = useParams();
+  const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const token = routeToken || searchParams?.get('token') || searchParams?.get('id') || searchParams?.get('lead_id') || '';
   const fileRef = useRef(null);
   const [loading, setLoading] = useState(false);
   const [clientName, setClientName] = useState('');

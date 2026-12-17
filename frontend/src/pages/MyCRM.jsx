@@ -965,6 +965,38 @@ export default function MyCRM() {
     };
   }, [selectedLead?.id, selectedLead?.resume_file_id, selectedLead?.resume_url]);
 
+  // Auto-poll payment status every 5 seconds when lead drawer is open and lead is unpaid
+  useEffect(() => {
+    const leadId = selectedLead?.id;
+    if (!leadId || selectedLead.is_paid) return;
+
+    let isMounted = true;
+    const interval = setInterval(async () => {
+      try {
+        const res = await axios.get(`${API}/crm/leads/${leadId}/payment-status`, getAuthHeader());
+        if (isMounted && res.data?.is_paid) {
+          const updated = res.data;
+          const patch = {
+            is_paid: true,
+            payment_status: 'paid',
+            amount_paid: updated.amount_paid || updated.payment_amount || 5100.0,
+            payment_amount: updated.payment_amount || 5100.0,
+            razorpay_payment_id: updated.payment_id || '',
+            stage: 'payment_done',
+          };
+          setSelectedLead(prev => (prev && (prev.id === leadId || prev.lead_number === selectedLead.lead_number)) ? { ...prev, ...patch } : prev);
+          setLeads(prev => prev.map(l => (l.id === leadId || l.lead_number === selectedLead.lead_number) ? { ...l, ...patch } : l));
+          toast.success(`Payment confirmed! ₹${Number(patch.amount_paid).toLocaleString('en-IN')} received.`, { id: `pay-poll-${leadId}` });
+        }
+      } catch (_) {}
+    }, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [selectedLead?.id, selectedLead?.is_paid]);
+
   // In-App Calling & Live Recording State
   const [showCallModal, setShowCallModal] = useState(false);
   const [callLead, setCallLead] = useState(null);
@@ -2649,7 +2681,7 @@ export default function MyCRM() {
     }
   };
 
-  const handleMarkLeadPaid = async (lead, customAmount = 2427.0) => {
+  const handleMarkLeadPaid = async (lead, customAmount = 5100.0) => {
     if (!lead?.id) return;
     setMarkingPaidId(lead.id);
     const toastId = toast.loading(`Marking payment of ₹${Number(customAmount).toLocaleString('en-IN')} for ${lead.name || 'lead'}...`);
@@ -2684,7 +2716,7 @@ export default function MyCRM() {
         if (res.data.matched) {
           const p = res.data.payment || {};
           const isPaid = p.status === 'captured';
-          const paidAmt = p.amount ? p.amount / 100 : (isPaid ? 2427 : 0);
+          const paidAmt = p.amount ? p.amount / 100 : (isPaid ? 5100 : 0);
           toast.success(
             isPaid
               ? `Payment confirmed! ₹${Number(paidAmt).toLocaleString('en-IN')} captured (ID: ${p.id})`
@@ -6122,8 +6154,8 @@ _Forwarded via LEAMSS CRM_`;
                                 </Badge>
                                 {/* Cockpit Payment Status Badge */}
                                 {lead.payment_status === 'paid' || lead.is_paid ? (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 rounded px-1.5 py-0.5" title={`Paid: ₹${Number(lead.amount_paid || ((lead.payment_amount && Number(lead.payment_amount) !== 999) ? lead.payment_amount : 2427)).toLocaleString('en-IN')}`}>
-                                    <Check className="w-2.5 h-2.5 text-emerald-600 stroke-[3]" /> Paid (₹{Number(lead.amount_paid || ((lead.payment_amount && Number(lead.payment_amount) !== 999) ? lead.payment_amount : 2427)).toLocaleString('en-IN')})
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 rounded px-1.5 py-0.5" title={`Paid: ₹${Number(lead.amount_paid || ((lead.payment_amount && Number(lead.payment_amount) !== 999 && Number(lead.payment_amount) !== 2427) ? lead.payment_amount : 5100)).toLocaleString('en-IN')}`}>
+                                    <Check className="w-2.5 h-2.5 text-emerald-600 stroke-[3]" /> Paid (₹{Number(lead.amount_paid || ((lead.payment_amount && Number(lead.payment_amount) !== 999 && Number(lead.payment_amount) !== 2427) ? lead.payment_amount : 5100)).toLocaleString('en-IN')})
                                   </span>
                                 ) : lead.payment_status === 'failed' ? (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-300 rounded px-1.5 py-0.5" title={lead.last_payment_error || 'Payment failed'}>
@@ -9713,7 +9745,7 @@ _Forwarded via LEAMSS CRM_`;
                         </h5>
                         {(selectedLead.payment_status === 'paid' || selectedLead.is_paid) ? (
                           <Badge className="bg-emerald-50 text-emerald-800 border-emerald-300 border text-[11px] font-bold px-2 py-0.5 shadow-none">
-                            ✓ Paid · ₹{Number(selectedLead.amount_paid || ((selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999) ? selectedLead.payment_amount : 2427)).toLocaleString('en-IN')}
+                            ✓ Paid · ₹{Number(selectedLead.amount_paid || ((selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999 && Number(selectedLead.payment_amount) !== 2427) ? selectedLead.payment_amount : 5100)).toLocaleString('en-IN')}
                           </Badge>
                         ) : selectedLead.payment_status === 'failed' ? (
                           <Badge className="bg-rose-50 text-rose-800 border-rose-300 border text-[11px] font-bold px-2 py-0.5 shadow-none">
@@ -9747,10 +9779,10 @@ _Forwarded via LEAMSS CRM_`;
                         <div>
                           <span className="text-[10px] text-slate-400 block font-medium">Total Fee / Paid Amount</span>
                           <span className="font-bold text-slate-900">
-                            ₹{Number((selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999) ? selectedLead.payment_amount : 2427).toLocaleString('en-IN')}
+                            ₹{Number((selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999 && Number(selectedLead.payment_amount) !== 2427) ? selectedLead.payment_amount : 5100).toLocaleString('en-IN')}
                             {(selectedLead.payment_status === 'paid' || selectedLead.is_paid) && (
                               <span className="text-emerald-700 font-semibold ml-1">
-                                (Paid: ₹{Number(selectedLead.amount_paid || ((selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999) ? selectedLead.payment_amount : 2427)).toLocaleString('en-IN')})
+                                (Paid: ₹{Number(selectedLead.amount_paid || ((selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999 && Number(selectedLead.payment_amount) !== 2427) ? selectedLead.payment_amount : 5100)).toLocaleString('en-IN')})
                               </span>
                             )}
                           </span>
@@ -9833,7 +9865,7 @@ _Forwarded via LEAMSS CRM_`;
                                       {h.created_at ? new Date(h.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '—'}
                                     </td>
                                     <td className="p-1.5 font-mono text-[10px] text-slate-700">{h.payment_id}</td>
-                                    <td className="p-1.5 font-bold text-slate-800">₹{h.amount && Number(h.amount) !== 999 ? h.amount : 2427}</td>
+                                    <td className="p-1.5 font-bold text-slate-800">₹{h.amount && Number(h.amount) !== 999 && Number(h.amount) !== 2427 ? h.amount : 5100}</td>
                                     <td className="p-1.5 text-slate-600 uppercase text-[10px]">{h.vpa ? `UPI (${h.vpa})` : (h.method || 'online')}</td>
                                     <td className="p-1.5">
                                       {h.status === 'paid' ? (
@@ -9869,13 +9901,13 @@ _Forwarded via LEAMSS CRM_`;
                         {!selectedLead.is_paid && (
                           <Button
                             size="sm"
-                            onClick={() => handleMarkLeadPaid(selectedLead, (selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999) ? selectedLead.payment_amount : 2427.0)}
+                            onClick={() => handleMarkLeadPaid(selectedLead, (selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999 && Number(selectedLead.payment_amount) !== 2427) ? selectedLead.payment_amount : 5100.0)}
                             disabled={markingPaidId === selectedLead.id}
                             className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 font-bold shadow-sm"
                             title="Mark this client payment as verified and received"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            {markingPaidId === selectedLead.id ? 'Recording...' : `Mark as Paid (₹${(selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999) ? selectedLead.payment_amount : 2427})`}
+                            {markingPaidId === selectedLead.id ? 'Recording...' : `Mark as Paid (₹${(selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999 && Number(selectedLead.payment_amount) !== 2427) ? selectedLead.payment_amount : 5100})`}
                           </Button>
                         )}
                         <Button

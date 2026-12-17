@@ -438,7 +438,7 @@ async def reconcile_single_lead_payment(lead_id: str) -> Dict[str, Any]:
             continue
 
         if id_match or email_match or phone_match:
-            is_consultation = (p_link_id == CONSULTATION_PAGE_LINK_ID or p.get("amount") in (99900, 242700))
+            is_consultation = (p_link_id == CONSULTATION_PAGE_LINK_ID or p.get("amount") in (99900, 242700, 510000))
             if not matched_payment or is_consultation or p.get("status") == "captured":
                 matched_payment = p
                 if is_consultation and p.get("status") == "captured":
@@ -461,7 +461,7 @@ async def reconcile_single_lead_payment(lead_id: str) -> Dict[str, Any]:
             elif not paid and not refreshed.get("payment_status"):
                 refreshed["payment_status"] = "unpaid"
             if not refreshed.get("payment_amount"):
-                refreshed["payment_amount"] = refreshed.get("amount") or 2427.0
+                refreshed["payment_amount"] = refreshed.get("amount") or 5100.0
             if "amount_paid" not in refreshed or refreshed.get("amount_paid") is None:
                 refreshed["amount_paid"] = refreshed["payment_amount"] if paid else 0.0
 

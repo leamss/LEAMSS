@@ -7,6 +7,7 @@ in the cockpit and pre-assessments pipeline — no login required.
 from __future__ import annotations
 
 import io
+import re
 from datetime import datetime, timezone
 
 from bson import ObjectId
@@ -30,14 +31,27 @@ async def _resolve_target(token: str):
         return {"kind": "direct", "doc": {"id": "direct", "name": "Applicant", "client_name": "Applicant"}}
 
     # 1. Leads (Cockpit / Website / Navratri registrations)
-    lead = await db["leads"].find_one({"$or": [
+    clean_digits = re.sub(r"[^\d]", "", token)
+    lead_or_conditions = [
         {"resume_token": token},
         {"id": token},
         {"unique_id": token},
         {"unique_id": token.upper()},
+        {"lead_number": token},
+        {"lead_number": token.upper()},
         {"phone": token},
-        {"phone": token.replace(" ", "").replace("-", "")},
-    ]})
+        {"whatsapp_number": token},
+        {"unique_id": {"$regex": f"^{re.escape(token)}$", "$options": "i"}},
+        {"lead_number": {"$regex": f"^{re.escape(token)}$", "$options": "i"}},
+    ]
+    if len(clean_digits) >= 10:
+        lead_or_conditions.extend([
+            {"phone": clean_digits[-10:]},
+            {"phone": {"$regex": clean_digits[-10:]}},
+            {"whatsapp_number": clean_digits[-10:]},
+            {"whatsapp_number": {"$regex": clean_digits[-10:]}},
+        ])
+    lead = await db["leads"].find_one({"$or": lead_or_conditions})
     if lead:
         return {"kind": "lead", "doc": lead}
 
@@ -335,6 +349,17 @@ async def resume_upload_submit(
                 "updated_at": now,
             }}
         )
+        try:
+            from core.resume_service import attach_and_sync_resume
+            await attach_and_sync_resume(
+                lead_id=doc_id,
+                file_id=file_id_str,
+                filename=file.filename or f"resume-{token}",
+                source="public_upload",
+                uploaded_by={"id": "client", "name": doc.get("name") or "Client", "role": "client"}
+            )
+        except Exception:
+            pass
         return {
             "ok": True,
             "message": "Thank you! Your resume was received successfully. Our team will review your profile and proceed with your Pre-Assessment.",
