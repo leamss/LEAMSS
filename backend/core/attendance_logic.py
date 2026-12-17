@@ -515,7 +515,7 @@ async def get_settings() -> dict:
     # Daily & Weekly work-hour / overtime / Policy 6 defaults
     policy6_defaults = {
         "min_work_hours": 9.0,
-        "weekly_work_hours": 54.0,
+        "weekly_work_hours": 48.0,
         "meal_break_minutes": 60,
         "exclude_meal_break_from_work_hours": True,
         "late_threshold_minutes": 15,
@@ -935,17 +935,34 @@ def compute_daily_overtime(
     }
 
 
+def compute_productive_minutes_from_log(lg: dict) -> int:
+    """Compute productive minutes for a completed attendance log, excluding only actual
+    breaks taken and personal work. If no break was taken (0m), all gross time is productive.
+    """
+    if not lg:
+        return 0
+    if lg.get("gross_minutes") is not None:
+        gross = max(0, int(lg.get("gross_minutes") or 0))
+        act_sum = lg.get("activity_summary") or {}
+        brk = max(0, int(lg.get("actual_break_minutes") if lg.get("actual_break_minutes") is not None else (act_sum.get("total_break_minutes") or 0)))
+        pers = max(0, int(lg.get("personal_work_minutes") if lg.get("personal_work_minutes") is not None else (act_sum.get("personal_work_minutes") or 0)))
+        return max(0, gross - brk - pers)
+    return max(0, int(lg.get("total_minutes") or 0))
+
+
 async def compute_weekly_hours_summary(
     user_id: str,
     target_date: Optional[date] = None,
     daily_target_hours: float = 9.0,
-    weekly_target_hours: float = 54.0,
+    weekly_target_hours: float = 48.0,
     live_elapsed_minutes: int = 0,
     live_date_str: Optional[str] = None,
     overtime_grace_minutes: int = 0,
     overtime_enabled: bool = True,
 ) -> dict:
-    """Compute weekly worked hours, remaining hours toward 48h/week, and daily/weekly overtime."""
+    """Compute weekly productive hours (excluding actual breaks & personal work),
+    remaining hours toward 40h (5-day Sat-off) or 48h (6-day), and daily/weekly overtime.
+    """
     ref_date = target_date or now_ist().date()
     monday = get_week_monday(ref_date)
     sunday = monday + timedelta(days=6)
@@ -980,8 +997,8 @@ async def compute_weekly_hours_summary(
         is_live = False
 
         if lg:
-            if lg.get("total_minutes") is not None:
-                day_mins = max(0, int(lg.get("total_minutes") or 0))
+            if lg.get("punch_out_at") or lg.get("total_minutes") is not None:
+                day_mins = compute_productive_minutes_from_log(lg)
             elif lg.get("punch_in_at") and not lg.get("punch_out_at") and live_date_str == d_str:
                 day_mins = max(0, int(live_elapsed_minutes or 0))
                 is_live = True

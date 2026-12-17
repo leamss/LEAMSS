@@ -829,8 +829,10 @@ async def punch_out(
 
     active_shift = await get_employee_active_shift(user_id, now_local.date())
     min_span = get_shift_inclusive_hours(active_shift, settings)
-    raw_weekly = float(settings.get("weekly_work_hours") or 54.0)
-    weekly_target = 54.0 if raw_weekly == 48.0 else raw_weekly
+    dept_policies = settings.get("department_saturday_policies", {})
+    _, cur_sat_str = get_week_range(now_local.date())
+    is_sat_off = is_department_saturday_off(current_user.get("department"), parse_date(cur_sat_str), dept_policies)
+    weekly_target = 40.0 if is_sat_off else 48.0
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
     ot_enabled = settings.get("overtime_enabled", True) is not False
     ot_info = compute_daily_overtime(
@@ -1288,8 +1290,7 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         auto_out_pending = bool(pending_reg)
     threshold = int(settings.get("late_marks_for_leave_deduction", 3))
     daily_target_hours = get_shift_inclusive_hours(active_shift, settings)
-    raw_weekly = float(settings.get("weekly_work_hours") or 54.0)
-    weekly_target_hours = 54.0 if raw_weekly == 48.0 else raw_weekly
+    weekly_target_hours = 40.0 if is_sat_off_this_week else 48.0
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
     ot_enabled = settings.get("overtime_enabled", True) is not False
     exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
@@ -1458,12 +1459,17 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     remaining_net = max(0, min_required - elapsed)
     expected_out = now_local + timedelta(minutes=remaining_net)
 
+    live_productive_minutes = max(
+        0,
+        gross_elapsed - int(live_summary.get("total_break_minutes", 0) or 0) - int(live_summary.get("personal_work_minutes", 0) or 0),
+    )
+
     weekly_summary = await compute_weekly_hours_summary(
         user_id=user_id,
         target_date=now_local.date(),
         daily_target_hours=shift_span,
         weekly_target_hours=weekly_target_hours,
-        live_elapsed_minutes=elapsed,
+        live_elapsed_minutes=live_productive_minutes,
         live_date_str=today_str,
         overtime_grace_minutes=ot_grace,
         overtime_enabled=ot_enabled,

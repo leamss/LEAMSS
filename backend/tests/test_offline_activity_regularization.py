@@ -14,6 +14,7 @@ from core.attendance_logic import (
     compute_multi_session_gross_minutes,
     compute_daily_overtime,
     get_shift_inclusive_hours,
+    compute_productive_minutes_from_log,
 )
 from routers.attendance import (
     ActivityChangeRequest,
@@ -233,6 +234,10 @@ def test_half_day_and_multi_session_classification():
     # Legacy single-session log (no sessions array)
     legacy_log = {"punch_in_at": _ist(10, 0).isoformat()}
     assert compute_multi_session_gross_minutes(legacy_log, _ist(15, 30)) == 330
+
+    # Weekly productive minutes: excludes actual break if taken; if 0m break, all gross is productive
+    assert compute_productive_minutes_from_log({"gross_minutes": 555, "actual_break_minutes": 31, "personal_work_minutes": 0}) == 524
+    assert compute_productive_minutes_from_log({"gross_minutes": 555, "actual_break_minutes": 0, "personal_work_minutes": 0}) == 555
 
 
 def test_request_schemas_accept_offline_and_activity_fields():

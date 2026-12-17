@@ -706,7 +706,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
         <div className="flex items-center justify-between text-[11px] flex-wrap gap-1.5 mb-1">
           <span className="text-slate-600 font-medium flex items-center gap-1.5">
             <Clock className="h-3 w-3 text-teal-600" />
-            Weekly Progress ({weeklySummary.week_start} — {weeklySummary.week_end}):
+            Weekly Progress ({weeklySummary.week_start} — {weeklySummary.week_end}, {weeklyTarget === 40 ? '5d' : '6d'} excl. breaks):
             <strong className="text-slate-900 font-mono">{weeklySummary.worked_str} / {weeklyTarget}h 0m</strong>
           </span>
           <div className="flex items-center gap-1.5 flex-wrap">
