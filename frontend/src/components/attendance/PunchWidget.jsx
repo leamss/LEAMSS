@@ -957,9 +957,8 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       {status === 'in_progress' && (() => {
         const elapsed = data.elapsed_minutes || 0;
         const grossElapsed = data.gross_elapsed_minutes ?? elapsed;
-        const totalSpan = activeShift.total_span_hours || activeShift.work_hours || data.min_work_hours || 8;
+        const totalSpan = data.daily_target_hours || data.min_work_hours || activeShift.total_span_hours || 9;
         const lunchBreakHrs = activeShift.lunch_break_hours ?? 1;
-        const fullShiftSpanHrs = totalSpan + (data.exclude_meal_break_from_work_hours !== false ? lunchBreakHrs : 0);
         const minRequired = data.min_required_minutes || (totalSpan * 60);
         const actualBreakMins = data.total_break_minutes ?? data.activity_summary?.total_break_minutes ?? 0;
         const halfDayEligible = Boolean(data.half_day_eligible ?? (grossElapsed >= 300));
@@ -1055,7 +1054,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs flex-wrap gap-1">
                     <span className="text-slate-600">
-                      Net Work Hours {actualBreakMins > 0 ? `(excl. ${fmtDuration(actualBreakMins)} break)` : `(${fullShiftSpanHrs}h shift: ${totalSpan}h work + ${lunchBreakHrs}h break)`}
+                      Hours worked ({lunchBreakHrs}h break included in {totalSpan}h shift)
                     </span>
                     <div className="flex items-center gap-2 flex-wrap">
                       {rePunchCount > 0 && (
@@ -1082,13 +1081,13 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
                   <div className="flex items-center justify-between text-xs text-slate-500 flex-wrap gap-1">
                     <span>
                       {isLiveOvertime
-                        ? `⏱️ ${totalSpan}h work complete · Working overtime: +${fmtDuration(liveOtMinutes)}`
+                        ? `⏱️ ${totalSpan}h complete · Working overtime: +${fmtDuration(liveOtMinutes)}`
                         : canPunchOut
-                        ? `✅ ${totalSpan}h work complete — you can punch out!`
-                        : `${fmtDuration(data.remaining_minutes)} work remaining`}
+                        ? `✅ ${totalSpan}h complete (${lunchBreakHrs}h break included) — you can punch out!`
+                        : `${fmtDuration(data.remaining_minutes)} remaining`}
                     </span>
                     <span className="text-[11px] text-slate-400 font-mono">
-                      Shift Span: {fmtDuration(grossElapsed)} / {fmtDuration(fullShiftSpanHrs * 60)} (incl. {actualBreakMins > 0 ? `${fmtDuration(actualBreakMins)} break` : `${lunchBreakHrs}h break`})
+                      Break taken: {fmtDuration(actualBreakMins)} / {lunchBreakHrs}h included{excessBreakMins > 0 ? ` (+${fmtDuration(excessBreakMins)} excess)` : ''}
                     </span>
                   </div>
                   {extraReqMins > 0 && (
@@ -1480,7 +1479,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
       {status === 'completed' && (() => {
         const totalMins = log.total_minutes || 0;
         const grossMins = log.gross_minutes ?? data.gross_minutes ?? totalMins;
-        const totalSpan = activeShift.total_span_hours || activeShift.work_hours || 8;
+        const totalSpan = data.daily_target_hours || data.min_work_hours || activeShift.total_span_hours || 9;
         const wasLate = log.is_late;
         const isHalfDay = Boolean(log.status === 'half_day' || log.is_half_day || data.is_half_day);
         const rePunchCount = data.re_punch_count ?? log.re_punch_count ?? 0;

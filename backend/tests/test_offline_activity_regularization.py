@@ -12,6 +12,8 @@ from core.attendance_logic import (
     compute_net_working_minutes,
     classify_attendance_status,
     compute_multi_session_gross_minutes,
+    compute_daily_overtime,
+    get_shift_inclusive_hours,
 )
 from routers.attendance import (
     ActivityChangeRequest,
@@ -141,11 +143,11 @@ def test_net_working_minutes_accounts_for_spliced_personal_work():
     assert net["excess_break_minutes"] == 0
     assert net["personal_work_minutes"] == 45
     assert net["extra_required_minutes"] == 45
-    assert net["net_minutes"] == 450  # 540 - 45 break - 45 personal = 7h 30m
+    assert net["net_minutes"] == 495  # 540 - 0 excess break - 45 personal = 8h 15m
 
 
 def test_net_working_minutes_screenshot_case_and_excess_break():
-    # 9:41 AM to 3:34 PM = 353m gross, 31m tracked break -> 322m net (5h 22m)
+    # 9:41 AM to 3:34 PM = 353m gross, 31m tracked break (<= 1h included) -> 353m / 540m (9h)
     net = compute_net_working_minutes(
         gross_span_minutes=353,
         meal_break_minutes=60,
@@ -155,9 +157,9 @@ def test_net_working_minutes_screenshot_case_and_excess_break():
     )
     assert net["meal_break_minutes"] == 31
     assert net["excess_break_minutes"] == 0
-    assert net["net_minutes"] == 322
+    assert net["net_minutes"] == 353
 
-    # 75m break -> 60m meal + 15m excess = 75m deducted
+    # 75m break -> 60m included + 15m excess deducted -> 525m / 540m (15m short of 9h)
     net_excess = compute_net_working_minutes(
         gross_span_minutes=540,
         meal_break_minutes=60,
@@ -167,30 +169,36 @@ def test_net_working_minutes_screenshot_case_and_excess_break():
     )
     assert net_excess["meal_break_minutes"] == 60
     assert net_excess["excess_break_minutes"] == 15
-    assert net_excess["net_minutes"] == 465
+    assert net_excess["net_minutes"] == 525
 
-    # Legacy/no-break-tracked fallback: 540m gross with 0 tracked break -> 480m net
-    net_fallback = compute_net_working_minutes(540, 60, True)
-    assert net_fallback["meal_break_minutes"] == 60
-    assert net_fallback["net_minutes"] == 480
+    # OT calculation for 9h shift (10h gross with 45m break -> 600m - 540m = 60m OT)
+    ot = compute_daily_overtime(600, daily_target_hours=9.0, grace_minutes=0, overtime_enabled=True)
+    assert ot["daily_target_minutes"] == 540
+    assert ot["overtime_minutes"] == 60
+    assert ot["is_overtime"] is True
+
+    # All shifts (10-7, 11-8, 9:30-6:30) resolve to 9.0h even if DB had legacy 8.0
+    assert get_shift_inclusive_hours({"start_time": "10:00", "end_time": "19:00", "total_span_hours": 8.0}) == 9.0
+    assert get_shift_inclusive_hours({"start_time": "11:00", "end_time": "20:00", "total_span_hours": 8.0}) == 9.0
+    assert get_shift_inclusive_hours({"start_time": "09:30", "end_time": "18:30", "total_span_hours": 8.0}) == 9.0
 
 
 def test_half_day_and_multi_session_classification():
-    # Full day (>= 480m net)
-    full = classify_attendance_status(net_minutes=480, gross_minutes=540, daily_target_minutes=480)
+    # Full day (>= 540m / 9h incl. 1h break)
+    full = classify_attendance_status(net_minutes=540, gross_minutes=540, daily_target_minutes=540)
     assert full["status"] == "complete"
     assert full["is_half_day"] is False
     assert full["attendance_day_value"] == 1.0
 
-    # Half day (>= 300m / 5h incl. break, < 480m net)
-    half = classify_attendance_status(net_minutes=269, gross_minutes=300, daily_target_minutes=480)
+    # Half day (>= 300m / 5h incl. break, < 540m / 9h)
+    half = classify_attendance_status(net_minutes=300, gross_minutes=300, daily_target_minutes=540)
     assert half["status"] == "half_day"
     assert half["is_half_day"] is True
     assert half["short_hours"] is True
     assert half["attendance_day_value"] == 0.5
 
     # Short hours (< 300m / 5h incl. break)
-    short = classify_attendance_status(net_minutes=240, gross_minutes=240, daily_target_minutes=480)
+    short = classify_attendance_status(net_minutes=240, gross_minutes=240, daily_target_minutes=540)
     assert short["status"] == "short_hours"
     assert short["is_half_day"] is False
     assert short["attendance_day_value"] == 0.0

@@ -817,7 +817,7 @@ export default function TeamAttendanceHistory() {
                             </Badge>
                           )}
                           {(isComplete || rec.status === 'complete') && !rec.short_hours && !rec.is_half_day && !rec.is_overtime && (
-                            <span className="text-[10px] text-emerald-700 font-medium">✓ 8h Target Met</span>
+                            <span className="text-[10px] text-emerald-700 font-medium">✓ 9h Target Met</span>
                           )}
                         </div>
                       </td>

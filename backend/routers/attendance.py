@@ -30,7 +30,7 @@ from core.database import (
     late_marks_tracker_col, leave_requests_col, employee_shift_preferences_col,
     leave_balances_col, leave_balance_history_col,
     overtime_requests_col, wfh_requests_col, wfh_acknowledgements_col, flexi_time_requests_col,
-    disciplinary_subsistence_col,
+    db,
 )
 from core.attendance_activity_service import (
     ACTIVITIES, get_activity_meta, compute_activity_summary, splice_activity_interval,
@@ -50,6 +50,7 @@ from core.attendance_logic import (
     compute_daily_overtime, compute_weekly_hours_summary, format_duration_minutes,
     compute_net_working_minutes, evaluate_punctuality, evaluate_approved_overtime_for_date,
     classify_attendance_status, compute_multi_session_gross_minutes, HALF_DAY_GROSS_THRESHOLD_MINUTES,
+    get_shift_inclusive_hours,
     auto_punch_out_unclosed_shifts, flag_missed_checkouts, get_wfh_monthly_usage, is_user_eligible_for_regular_wfh,
     record_late_mark, get_late_marks_count, is_working_day,
     has_approved_leave_on, mark_lwp_for_date, parse_date,
@@ -509,14 +510,10 @@ async def punch_in(
         re_punch_count = len(sessions) - 1
 
         active_shift = await get_employee_active_shift(user_id, now_local.date())
-        daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
-        exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
-        configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
+        daily_hrs = get_shift_inclusive_hours(active_shift, settings)
         prev_net = int(existing.get("total_minutes") or 0)
-        prev_break = int(existing.get("actual_break_minutes") or 0)
         rem_net = max(0, int(round(daily_hrs * 60)) - prev_net)
-        rem_meal = max(0, configured_meal - prev_break)
-        expected_out = now_local + timedelta(minutes=rem_net + rem_meal)
+        expected_out = now_local + timedelta(minutes=rem_net)
 
         timeline = list(existing.get("activity_timeline") or [])
         live_summary = compute_activity_summary(timeline, "working", now_local.isoformat(), now_local)
@@ -612,10 +609,8 @@ async def punch_in(
     )
     is_late = punc["is_late"]
     late_min = punc["late_by_minutes"]
-    exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
-    meal_mins = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
-    daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
-    expected_out = now_local + timedelta(minutes=int(round(daily_hrs * 60)) + meal_mins)
+    daily_hrs = get_shift_inclusive_hours(active_shift, settings)
+    expected_out = now_local + timedelta(minutes=int(round(daily_hrs * 60)))
 
     loc_label = payload.location_label
     if not loc_label and payload.latitude is not None and payload.longitude is not None:
@@ -825,8 +820,9 @@ async def punch_out(
     meal_break_minutes = net_info["meal_break_minutes"]
 
     active_shift = await get_employee_active_shift(user_id, now_local.date())
-    min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
-    weekly_target = float(settings.get("weekly_work_hours") or 48.0)
+    min_span = get_shift_inclusive_hours(active_shift, settings)
+    raw_weekly = float(settings.get("weekly_work_hours") or 54.0)
+    weekly_target = 54.0 if raw_weekly == 48.0 else raw_weekly
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
     ot_enabled = settings.get("overtime_enabled", True) is not False
     ot_info = compute_daily_overtime(
@@ -1282,8 +1278,9 @@ async def current_status(current_user: dict = Depends(get_current_user)):
         )
         auto_out_pending = bool(pending_reg)
     threshold = int(settings.get("late_marks_for_leave_deduction", 3))
-    daily_target_hours = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
-    weekly_target_hours = float(settings.get("weekly_work_hours") or 48.0)
+    daily_target_hours = get_shift_inclusive_hours(active_shift, settings)
+    raw_weekly = float(settings.get("weekly_work_hours") or 54.0)
+    weekly_target_hours = 54.0 if raw_weekly == 48.0 else raw_weekly
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
     ot_enabled = settings.get("overtime_enabled", True) is not False
     exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
@@ -1450,9 +1447,7 @@ async def current_status(current_user: dict = Depends(get_current_user)):
     )
     min_required = ot_live["daily_target_minutes"]
     remaining_net = max(0, min_required - elapsed)
-    actual_break_so_far = live_summary.get("total_break_minutes", 0)
-    remaining_meal_reserve = max(0, configured_meal - actual_break_so_far) if exclude_meal else 0
-    expected_out = now_local + timedelta(minutes=remaining_net + remaining_meal_reserve)
+    expected_out = now_local + timedelta(minutes=remaining_net)
 
     weekly_summary = await compute_weekly_hours_summary(
         user_id=user_id,
@@ -1634,7 +1629,7 @@ async def change_activity(
     try:
         exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
         configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
-        daily_hrs = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+        daily_hrs = get_shift_inclusive_hours(active_shift, settings)
         p_in = datetime.fromisoformat(log["punch_in_at"])
         if p_in.tzinfo is None:
             p_in = p_in.replace(tzinfo=IST_TIMEZONE)
@@ -1792,7 +1787,7 @@ async def _apply_activity_adjustment(
     active_shift = await get_employee_active_shift(target_user_id, d)
     exclude_meal = settings.get("exclude_meal_break_from_work_hours", True) is not False
     configured_meal = int(settings.get("meal_break_minutes", 60) or 60) if exclude_meal else 0
-    daily_target = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+    daily_target = get_shift_inclusive_hours(active_shift, settings)
 
     summary = spliced["activity_summary"]
     extra_req = int(summary.get("extra_work_required_minutes", 0) or 0)
@@ -2360,7 +2355,7 @@ async def _get_month_data(user_id: str, year: int, month: int):
 
     # Policy 14.6: Suspension windows — days marked 'Suspended', NOT 'Absent' (unless cleared -> normal duty)
     suspension_windows = []
-    async for sw in disciplinary_subsistence_col.find(
+    async for sw in db["policy14_subsistence_payroll"].find(
         {"employee_user_id": user_id, "status": {"$ne": "cleared_backpay_credited"}},
         {"_id": 0, "start_date": 1, "end_date": 1, "case_number": 1},
     ):
@@ -2384,7 +2379,8 @@ async def _get_month_data(user_id: str, year: int, month: int):
         "approved_overtime_minutes": 0,
         "approved_overtime_hours": 0.0,
     }
-    daily_target_hours = float(settings.get("min_work_hours") or 8.0)
+    raw_daily = float(settings.get("min_work_hours") or 9.0)
+    daily_target_hours = 9.0 if raw_daily == 8.0 else raw_daily
     weekly_target_hours = float(settings.get("weekly_work_hours") or 48.0)
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
     ot_enabled = settings.get("overtime_enabled", True) is not False
@@ -2962,7 +2958,8 @@ async def get_team_attendance_history(
         "completed": 0,
         "total_hours": 0.0,
     }
-    daily_target_hours = float(settings.get("min_work_hours") or 8.0)
+    raw_daily = float(settings.get("min_work_hours") or 9.0)
+    daily_target_hours = 9.0 if raw_daily == 8.0 else raw_daily
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
     ot_enabled = settings.get("overtime_enabled", True) is not False
 
@@ -3511,7 +3508,7 @@ async def decide_regularization(
                 personal_work_minutes=existing_sum.get("personal_work_minutes", existing_log.get("personal_work_minutes", 0)),
             )
             total_min = net_info["net_minutes"]
-            daily_target = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+            daily_target = get_shift_inclusive_hours(active_shift, settings)
             ot_info = compute_daily_overtime(
                 total_min,
                 daily_target_hours=daily_target,
@@ -4717,7 +4714,8 @@ async def export_attendance_excel(
     off_lng = float(settings.get("office_longitude", DEFAULT_OFFICE_SETTINGS["office_longitude"]))
     off_radius = float(settings.get("office_radius_meters", DEFAULT_OFFICE_SETTINGS["office_radius_meters"]))
     off_name = str(settings.get("office_name", DEFAULT_OFFICE_SETTINGS["office_name"]))
-    daily_target_hours = float(settings.get("min_work_hours") or 8.0)
+    raw_daily = float(settings.get("min_work_hours") or 9.0)
+    daily_target_hours = 9.0 if raw_daily == 8.0 else raw_daily
     ot_grace = int(settings.get("overtime_grace_minutes", 0) or 0)
     ot_enabled = settings.get("overtime_enabled", True) is not False
 

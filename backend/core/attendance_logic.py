@@ -204,7 +204,7 @@ AVAILABLE_SHIFTS = [
         "end_time": "18:30",
         "late_threshold_minutes": 15,
         "grace_cutoff_time": "09:45",
-        "total_span_hours": 8.0,
+        "total_span_hours": 9.0,
         "work_hours": 8.0,
         "lunch_break_hours": 1.0,
         "allowed_departments": ["all"],
@@ -219,7 +219,7 @@ AVAILABLE_SHIFTS = [
         "end_time": "19:00",
         "late_threshold_minutes": 15,
         "grace_cutoff_time": "10:15",
-        "total_span_hours": 8.0,
+        "total_span_hours": 9.0,
         "work_hours": 8.0,
         "lunch_break_hours": 1.0,
         "allowed_departments": ["all"],
@@ -234,7 +234,7 @@ AVAILABLE_SHIFTS = [
         "end_time": "20:00",
         "late_threshold_minutes": 15,
         "grace_cutoff_time": "11:15",
-        "total_span_hours": 8.0,
+        "total_span_hours": 9.0,
         "work_hours": 8.0,
         "lunch_break_hours": 1.0,
         "allowed_departments": ["all"],
@@ -514,8 +514,8 @@ async def get_settings() -> dict:
 
     # Daily & Weekly work-hour / overtime / Policy 6 defaults
     policy6_defaults = {
-        "min_work_hours": 8.0,
-        "weekly_work_hours": 48.0,
+        "min_work_hours": 9.0,
+        "weekly_work_hours": 54.0,
         "meal_break_minutes": 60,
         "exclude_meal_break_from_work_hours": True,
         "late_threshold_minutes": 15,
@@ -664,6 +664,32 @@ def format_duration_minutes(minutes: Optional[int]) -> str:
     return f"{mins // 60}h {mins % 60}m"
 
 
+def get_shift_inclusive_hours(shift: Optional[dict] = None, settings: Optional[dict] = None) -> float:
+    """Return total shift span hours including 1h break (9.0h for 10-7, 11-8, 9:30-6:30, etc.).
+    Computes from shift start_time/end_time so even DB-seeded shifts with legacy 8.0 total_span_hours
+    follow the 9h-including-break rule uniformly across all shifts.
+    """
+    s = shift or {}
+    start_str = s.get("start_time")
+    end_str = s.get("end_time")
+    if start_str and end_str:
+        try:
+            sh, sm = map(int, str(start_str).split(":")[:2])
+            eh, em = map(int, str(end_str).split(":")[:2])
+            diff_mins = (eh * 60 + em) - (sh * 60 + sm)
+            if diff_mins <= 0:
+                diff_mins += 24 * 60
+            if diff_mins >= 60:
+                return round(diff_mins / 60.0, 2)
+        except Exception:
+            pass
+    cfg = settings or {}
+    raw_span = float(s.get("total_span_hours") or cfg.get("min_work_hours") or 9.0)
+    if raw_span <= 8.0:
+        return 9.0
+    return raw_span
+
+
 def compute_net_working_minutes(
     gross_span_minutes: int,
     meal_break_minutes: int = 60,
@@ -671,13 +697,12 @@ def compute_net_working_minutes(
     actual_break_minutes: int = 0,
     personal_work_minutes: int = 0,
 ) -> dict:
-    """Compute net working minutes after excluding break time and personal work:
-    - When actual break time is tracked (Short Break + Lunch Break > 0), that exact
-      break duration is excluded from gross span so every minute of break is accurately
-      accounted for (e.g., 31m break -> 31m excluded; 75m break -> 75m excluded with 15m excess).
-    - When no break was tracked (actual_break_minutes == 0) and exclude_meal_break is True,
-      falls back to the standard 1h (60m) meal break deduction once gross span >= 5h (300m).
-    - All Personal Work minutes are excluded from working hours from minute 1.
+    """Compute counted shift minutes under the 9h-including-1h-break policy (uniform for all shifts):
+    - Up to `meal_break_minutes` (60m / 1h) of break (Short Break + Lunch Break) is INCLUDED
+      in the 9-hour shift and is NOT deducted.
+    - Any overall break time exceeding 1h (`actual_break - 60`) IS deducted (so employee must
+      work that extra time to complete 9h, and OT only starts after excess break is covered).
+    - All Personal Work minutes are deducted from minute 1.
     """
     gross = max(0, int(gross_span_minutes or 0))
     allowed_break = max(0, int(meal_break_minutes or 0))
@@ -687,18 +712,12 @@ def compute_net_working_minutes(
     if not exclude_meal_break:
         meal = 0
         excess_break = 0
-        effective_break_deduction = 0
-    elif actual_break > 0:
+    else:
         meal = min(actual_break, allowed_break) if allowed_break > 0 else 0
         excess_break = max(0, actual_break - allowed_break) if allowed_break > 0 else actual_break
-        effective_break_deduction = actual_break
-    else:
-        meal = allowed_break if gross >= 300 else 0
-        excess_break = 0
-        effective_break_deduction = meal
 
     extra_required = excess_break + personal_mins
-    net = max(0, gross - effective_break_deduction - personal_mins)
+    net = max(0, gross - extra_required)
     return {
         "gross_minutes": gross,
         "meal_break_minutes": meal,
@@ -716,11 +735,11 @@ HALF_DAY_GROSS_THRESHOLD_MINUTES = 300  # 5 hours including break
 def classify_attendance_status(
     net_minutes: int,
     gross_minutes: int,
-    daily_target_minutes: int = 480,
+    daily_target_minutes: int = 540,
     half_day_gross_minutes: int = HALF_DAY_GROSS_THRESHOLD_MINUTES,
 ) -> dict:
     """Classify a completed/punched-out attendance day uniformly across all shifts:
-    - net_minutes >= daily_target_minutes (e.g. 8h net work in 9h shift): 'complete' (1.0 day)
+    - net_minutes >= daily_target_minutes (9h incl. 1h break): 'complete' (1.0 day)
     - gross_minutes >= half_day_gross_minutes (5h incl. break) and net < target: 'half_day' (0.5 day)
     - gross_minutes < half_day_gross_minutes: 'short_hours' (0.0 day)
     """
@@ -876,13 +895,13 @@ def evaluate_punctuality(
 
 def compute_daily_overtime(
     total_minutes: int,
-    daily_target_hours: float = 8.0,
+    daily_target_hours: float = 9.0,
     grace_minutes: int = 0,
     overtime_enabled: bool = True,
 ) -> dict:
-    """Compute daily target, shortfall, and overtime metrics against daily_target_hours (default 8h/day)."""
+    """Compute daily target, shortfall, and overtime metrics against daily_target_hours (default 9h/day incl. 1h break)."""
     tot = max(0, int(total_minutes or 0))
-    target_mins = max(1, int(round(float(daily_target_hours or 8.0) * 60)))
+    target_mins = max(1, int(round(float(daily_target_hours or 9.0) * 60)))
     grace = max(0, int(grace_minutes or 0))
 
     short_hours = tot < target_mins
@@ -905,8 +924,8 @@ def compute_daily_overtime(
 async def compute_weekly_hours_summary(
     user_id: str,
     target_date: Optional[date] = None,
-    daily_target_hours: float = 8.0,
-    weekly_target_hours: float = 48.0,
+    daily_target_hours: float = 9.0,
+    weekly_target_hours: float = 54.0,
     live_elapsed_minutes: int = 0,
     live_date_str: Optional[str] = None,
     overtime_grace_minutes: int = 0,
@@ -2478,7 +2497,7 @@ async def auto_punch_out_unclosed_shifts(
 
         user_doc = await users_col.find_one({"id": u_id}, {"_id": 0, "password": 0}) or {"id": u_id}
         active_shift = await get_employee_active_shift(u_id, shift_date)
-        min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+        min_span = get_shift_inclusive_hours(active_shift, settings)
 
         cutoff_dt = datetime.combine(shift_date, time(cutoff_h, cutoff_m, 0), tzinfo=IST_TIMEZONE)
         effective_out_dt = cutoff_dt if cutoff_dt >= punch_in_at else punch_in_at
@@ -2755,7 +2774,7 @@ async def reconcile_uncapped_auto_punch_outs(
 
         user_doc = await users_col.find_one({"id": u_id}, {"_id": 0, "password": 0}) or {"id": u_id}
         active_shift = await get_employee_active_shift(u_id, shift_date)
-        min_span = float(active_shift.get("total_span_hours") or settings.get("min_work_hours") or 8.0)
+        min_span = get_shift_inclusive_hours(active_shift, settings)
         shift_end_str = active_shift.get("end_time") or settings.get("office_end_time") or "19:00"
         try:
             sh_h, sh_m = map(int, str(shift_end_str).split(":")[:2])
