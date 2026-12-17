@@ -1767,14 +1767,6 @@ async def update_pool_quarterly_expenses(
             })
         updates["quarterly_expense_items"] = cleaned_items
 
-    if payload.clear_loss_carried_forward_override:
-        unset_ops["loss_carried_forward_override"] = ""
-    elif payload.loss_carried_forward_override is not None:
-        updates["loss_carried_forward_override"] = round(float(payload.loss_carried_forward_override), 2)
-
-    if payload.pass_through_deductions is not None:
-        updates["pass_through_deductions"] = round(float(payload.pass_through_deductions), 2)
-
     if payload.notes is not None:
         updates["expense_notes"] = payload.notes
 
