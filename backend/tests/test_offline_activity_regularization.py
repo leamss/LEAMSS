@@ -171,11 +171,22 @@ def test_net_working_minutes_screenshot_case_and_excess_break():
     assert net_excess["excess_break_minutes"] == 15
     assert net_excess["net_minutes"] == 525
 
-    # OT calculation for 9h shift (10h gross with 45m break -> 600m - 540m = 60m OT)
+    # OT calculation for 9h shift:
+    # 1m, 2m, 15m, 59m after 9h -> NOT marked as OT
+    for extra in (1, 2, 15, 59):
+        no_ot = compute_daily_overtime(540 + extra, daily_target_hours=9.0, grace_minutes=0, overtime_enabled=True)
+        assert no_ot["overtime_minutes"] == 0
+        assert no_ot["is_overtime"] is False
+
+    # >= 60m (1h+) after 9h -> marked as OT (e.g. 10h = 60m OT, 10h 30m = 90m OT)
     ot = compute_daily_overtime(600, daily_target_hours=9.0, grace_minutes=0, overtime_enabled=True)
     assert ot["daily_target_minutes"] == 540
     assert ot["overtime_minutes"] == 60
     assert ot["is_overtime"] is True
+
+    ot_more = compute_daily_overtime(630, daily_target_hours=9.0, grace_minutes=0, overtime_enabled=True)
+    assert ot_more["overtime_minutes"] == 90
+    assert ot_more["is_overtime"] is True
 
     # All shifts (10-7, 11-8, 9:30-6:30) resolve to 9.0h even if DB had legacy 8.0
     assert get_shift_inclusive_hours({"start_time": "10:00", "end_time": "19:00", "total_span_hours": 8.0}) == 9.0

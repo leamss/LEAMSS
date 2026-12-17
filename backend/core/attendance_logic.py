@@ -907,16 +907,21 @@ def compute_daily_overtime(
     daily_target_hours: float = 9.0,
     grace_minutes: int = 0,
     overtime_enabled: bool = True,
+    min_ot_minutes: int = 60,
 ) -> dict:
-    """Compute daily target, shortfall, and overtime metrics against daily_target_hours (default 9h/day incl. 1h break)."""
+    """Compute daily target, shortfall, and overtime metrics against daily_target_hours (default 9h/day incl. 1h break).
+    OT is only marked once the employee has completed at least 1 full hour (60m) beyond the 9h shift;
+    1m, 2m, 15m, ..., 59m after 9h does NOT mark OT.
+    """
     tot = max(0, int(total_minutes or 0))
     target_mins = max(1, int(round(float(daily_target_hours or 9.0) * 60)))
     grace = max(0, int(grace_minutes or 0))
+    ot_threshold = max(int(min_ot_minutes or 60), grace)
 
     short_hours = tot < target_mins
     shortfall_minutes = max(0, target_mins - tot)
     raw_ot = max(0, tot - target_mins)
-    ot_minutes = raw_ot if (overtime_enabled and raw_ot > grace) else 0
+    ot_minutes = raw_ot if (overtime_enabled and raw_ot >= ot_threshold) else 0
 
     return {
         "daily_target_hours": round(target_mins / 60.0, 2),
@@ -1025,9 +1030,9 @@ async def compute_weekly_hours_summary(
         })
 
     remaining_minutes = max(0, weekly_target_mins - worked_minutes)
-    weekly_ot_minutes = max(0, worked_minutes - weekly_target_mins) if overtime_enabled else 0
-    if overtime_enabled and overtime_grace_minutes > 0 and weekly_ot_minutes <= overtime_grace_minutes:
-        weekly_ot_minutes = 0
+    raw_weekly_ot = max(0, worked_minutes - weekly_target_mins) if overtime_enabled else 0
+    weekly_ot_thresh = max(60, int(overtime_grace_minutes or 0))
+    weekly_ot_minutes = raw_weekly_ot if (overtime_enabled and raw_weekly_ot >= weekly_ot_thresh) else 0
     progress_pct = min(100.0, round((worked_minutes / weekly_target_mins) * 100.0, 1)) if weekly_target_mins > 0 else 0.0
 
     return {
