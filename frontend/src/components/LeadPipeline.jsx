@@ -39,7 +39,7 @@ const cleanPhone = (phone) => {
   return String(phone).replace(/[^\d+]/g, '').replace(/^\+/, '');
 };
 
-const LeadPipeline = ({ onLeadClick }) => {
+const LeadPipeline = ({ onLeadClick, partnerId }) => {
   const [pipeline, setPipeline] = useState({});
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState('list'); // 'list' | 'board'
@@ -51,16 +51,29 @@ const LeadPipeline = ({ onLeadClick }) => {
 
   const getAuthHeader = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } });
 
+  const effectivePartnerId = useMemo(() => {
+    if (partnerId) return String(partnerId).trim();
+    try {
+      const stored = localStorage.getItem('user');
+      if (stored) {
+        const u = JSON.parse(stored);
+        return String(u?.id || u?._id || '').trim();
+      }
+    } catch (_) {}
+    return '';
+  }, [partnerId]);
+
   const loadData = useCallback(async () => {
     try {
-      const res = await axios.get(`${API}/partner-analytics/pipeline-summary`, getAuthHeader());
+      const queryParam = effectivePartnerId ? `?partner_id=${encodeURIComponent(effectivePartnerId)}` : '';
+      const res = await axios.get(`${API}/partner-analytics/pipeline-summary${queryParam}`, getAuthHeader());
       setPipeline(res.data || {});
     } catch (e) {
       console.error(e);
       toast.error('Failed to load lead pipeline');
     }
     setLoading(false);
-  }, []);
+  }, [effectivePartnerId]);
 
   const handleResumeUpload = async (lead, file) => {
     if (!file) return;

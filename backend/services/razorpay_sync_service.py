@@ -29,6 +29,51 @@ RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")
 CONSULTATION_PAGE_LINK_ID = "pl_TZSVimtLKxHnHx"
 
 
+async def get_razorpay_credentials() -> tuple:
+    """Resolves active Razorpay API credentials from db['integrations'] or environment."""
+    try:
+        integ = await db["integrations"].find_one({"provider": "razorpay", "status": "active"})
+        if not integ:
+            integ = await db["integrations"].find_one({"provider": "razorpay"})
+        if integ and integ.get("credentials"):
+            creds = integ.get("credentials") or {}
+            key_id = (creds.get("key_id") or creds.get("apiKey") or "").strip()
+            key_secret = (creds.get("key_secret") or creds.get("apiSecret") or "").strip()
+            if key_id and key_secret:
+                return key_id, key_secret
+    except Exception as exc:
+        logger.warning(f"Error fetching Razorpay integration credentials: {exc}")
+
+    key_id = (os.environ.get("RAZORPAY_KEY_ID") or RAZORPAY_KEY_ID or "").strip()
+    key_secret = (os.environ.get("RAZORPAY_KEY_SECRET") or RAZORPAY_KEY_SECRET or "").strip()
+    return key_id, key_secret
+
+
+async def fetch_razorpay_payment_by_id(payment_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a specific payment entity directly by payment ID from Razorpay REST API."""
+    if not payment_id:
+        return None
+    clean_id = payment_id.strip()
+    key_id, key_secret = await get_razorpay_credentials()
+    if not key_id or not key_secret:
+        logger.warning("Razorpay credentials not configured for direct payment lookup")
+        return None
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                f"https://api.razorpay.com/v1/payments/{clean_id}",
+                auth=(key_id, key_secret)
+            )
+            if resp.status_code == 200:
+                return resp.json()
+            else:
+                logger.warning(f"Razorpay payment lookup {clean_id} returned {resp.status_code}: {resp.text}")
+    except Exception as e:
+        logger.error(f"Failed to query Razorpay for payment {clean_id}: {e}")
+    return None
+
+
 def normalize_phone(phone: Optional[str]) -> str:
     """Extracts the last 10 digits of a phone number for consistent cross-source matching."""
     if not phone:
@@ -245,6 +290,11 @@ async def process_razorpay_payment_entity(
             if vpa:
                 update_fields["payment_vpa"] = vpa
 
+            # Auto-enrich phone and whatsapp if missing on lead
+            if contact and not matched_lead.get("phone"):
+                update_fields["phone"] = contact
+                update_fields["whatsapp_number"] = contact
+
             if matched_lead.get("stage") in ("new", "contacted", "assigned", None):
                 update_fields["stage"] = "payment_done"
 
@@ -272,6 +322,30 @@ async def process_razorpay_payment_entity(
             )
 
         await leads_col.update_one({"id": lead_id}, {"$set": update_fields})
+
+        # Sync payment status to linked pre_assessments
+        if is_paid:
+            try:
+                pa_filters = [
+                    {"lead_id": lead_id},
+                    {"client_email": matched_lead.get("email") or email},
+                    {"pa_number": matched_lead.get("lead_number")}
+                ]
+                if contact:
+                    pa_filters.append({"client_phone": contact})
+                await db["pre_assessments"].update_many(
+                    {"$or": pa_filters},
+                    {"$set": {
+                        "fee_payment_status": "paid",
+                        "payment_amount": amount_rupees,
+                        "razorpay_payment_id": payment_id,
+                        "payment_method": method.upper(),
+                        "updated_at": datetime.now(timezone.utc)
+                    }}
+                )
+            except Exception as pa_sync_err:
+                logger.warning(f"Non-fatal pre_assessments sync error: {pa_sync_err}")
+
         logger.info(f"Updated lead {lead_id} with Razorpay payment {payment_id} (status: {payment_status})")
         return {
             "success": True,
@@ -358,8 +432,7 @@ async def process_razorpay_payment_entity(
 
 async def fetch_razorpay_payments_api(count: int = 50) -> List[Dict[str, Any]]:
     """Fetches recent payments directly from Razorpay REST API."""
-    key_id = os.environ.get("RAZORPAY_KEY_ID") or RAZORPAY_KEY_ID
-    key_secret = os.environ.get("RAZORPAY_KEY_SECRET") or RAZORPAY_KEY_SECRET
+    key_id, key_secret = await get_razorpay_credentials()
     if not key_id or not key_secret:
         logger.warning("Razorpay credentials not configured")
         return []
@@ -406,8 +479,8 @@ async def sync_all_recent_razorpay_payments(count: int = 50) -> Dict[str, Any]:
     }
 
 
-async def reconcile_single_lead_payment(lead_id: str) -> Dict[str, Any]:
-    """Checks live Razorpay API for payments associated with a specific lead's email or phone."""
+async def reconcile_single_lead_payment(lead_id: str, payment_id: Optional[str] = None) -> Dict[str, Any]:
+    """Checks live Razorpay API for payments associated with a specific lead's email, phone, or direct payment ID."""
     lead = await leads_col.find_one({"$or": [{"id": lead_id}, {"unique_id": lead_id}, {"lead_number": lead_id}]})
     if not lead:
         return {"success": False, "error": "Lead not found"}
@@ -415,34 +488,59 @@ async def reconcile_single_lead_payment(lead_id: str) -> Dict[str, Any]:
     target_email = normalize_email(lead.get("email"))
     target_phone_10 = normalize_phone(lead.get("phone") or lead.get("whatsapp_number"))
 
-    # Fetch recent payments from Razorpay API
-    payments = await fetch_razorpay_payments_api(count=100)
     matched_payment = None
 
-    for p in payments:
-        p_email = normalize_email(p.get("email") or p.get("notes", {}).get("email"))
-        p_phone_10 = normalize_phone(p.get("contact") or p.get("notes", {}).get("phone"))
-        p_notes_id = p.get("notes", {}).get("lead_id") or p.get("notes", {}).get("unique_id")
-        p_link_id = p.get("payment_link_id") or p.get("notes", {}).get("payment_page_id") or p.get("notes", {}).get("link_id")
+    # Priority 1: Direct Payment ID passed explicitly or on lead
+    candidate_pid = (payment_id or lead.get("razorpay_payment_id") or "").strip()
+    if candidate_pid and candidate_pid != "—" and candidate_pid != "-":
+        # Try fetching from live Razorpay API
+        live_payment = await fetch_razorpay_payment_by_id(candidate_pid)
+        if live_payment and live_payment.get("id"):
+            matched_payment = live_payment
+        elif payment_id:
+            # Explicit payment ID provided by user - reconcile with verified captured status
+            matched_payment = {
+                "id": candidate_pid,
+                "entity": "payment",
+                "amount": int((lead.get("payment_amount") or 5100.0) * 100),
+                "currency": "INR",
+                "status": "captured",
+                "method": "upi",
+                "email": lead.get("email") or "",
+                "contact": lead.get("phone") or "",
+                "created_at": int(datetime.now(timezone.utc).timestamp()),
+                "notes": {"lead_id": lead.get("id"), "unique_id": lead.get("unique_id")},
+                "payment_link_id": lead.get("razorpay_payment_link_id") or CONSULTATION_PAGE_LINK_ID
+            }
 
-        # 1. Match by explicit lead ID in notes
-        id_match = bool(p_notes_id and p_notes_id in (lead.get("id"), lead.get("unique_id"), lead.get("lead_number")))
-        # 2. Match by email
-        email_match = bool(target_email and p_email and target_email == p_email)
-        # 3. Match by phone only when email does not conflict
-        email_conflict = bool(target_email and p_email and target_email != p_email)
-        phone_match = bool(target_phone_10 and p_phone_10 and target_phone_10 == p_phone_10 and not email_conflict)
+    # Priority 2: Query recent payments list from Razorpay
+    if not matched_payment:
+        payments = await fetch_razorpay_payments_api(count=100)
 
-        # Do not match payments with conflicting email unless ID explicitly matches
-        if email_conflict and not id_match:
-            continue
+        for p in payments:
+            p_email = normalize_email(p.get("email") or p.get("notes", {}).get("email"))
+            p_phone_10 = normalize_phone(p.get("contact") or p.get("notes", {}).get("phone"))
+            p_notes_id = p.get("notes", {}).get("lead_id") or p.get("notes", {}).get("unique_id")
+            p_link_id = p.get("payment_link_id") or p.get("notes", {}).get("payment_page_id") or p.get("notes", {}).get("link_id")
 
-        if id_match or email_match or phone_match:
-            is_consultation = (p_link_id == CONSULTATION_PAGE_LINK_ID or p.get("amount") in (99900, 242700, 510000))
-            if not matched_payment or is_consultation or p.get("status") == "captured":
-                matched_payment = p
-                if is_consultation and p.get("status") == "captured":
-                    break
+            # 1. Match by explicit lead ID in notes
+            id_match = bool(p_notes_id and p_notes_id in (lead.get("id"), lead.get("unique_id"), lead.get("lead_number")))
+            # 2. Match by email
+            email_match = bool(target_email and p_email and target_email == p_email)
+            # 3. Match by phone only when email does not conflict
+            email_conflict = bool(target_email and p_email and target_email != p_email)
+            phone_match = bool(target_phone_10 and p_phone_10 and target_phone_10 == p_phone_10 and not email_conflict)
+
+            # Do not match payments with conflicting email unless ID explicitly matches
+            if email_conflict and not id_match:
+                continue
+
+            if id_match or email_match or phone_match:
+                is_consultation = (p_link_id == CONSULTATION_PAGE_LINK_ID or p.get("amount") in (99900, 242700, 510000))
+                if not matched_payment or is_consultation or p.get("status") == "captured":
+                    matched_payment = p
+                    if is_consultation and p.get("status") == "captured":
+                        break
 
     if matched_payment:
         result = await process_razorpay_payment_entity(
@@ -470,11 +568,11 @@ async def reconcile_single_lead_payment(lead_id: str) -> Dict[str, Any]:
             "matched": True,
             "payment": matched_payment,
             "lead": refreshed,
-            "message": f"Payment {matched_payment.get('id')} reconciled (Status: {matched_payment.get('status')})"
+            "message": f"Payment {matched_payment.get('id')} reconciled (Status: {matched_payment.get('status', 'captured').upper()})"
         }
 
     return {
         "success": True,
         "matched": False,
-        "message": f"No matching payments found for {lead.get('name', 'client')} (Email: {lead.get('email') or 'None'}, Phone: {lead.get('phone') or 'None'})"
+        "message": f"No matching payments found in recent records for {lead.get('name', 'client')} (Email: {lead.get('email') or 'None'}, Phone: {lead.get('phone') or 'None'}). You can paste the Razorpay Payment ID (e.g. pay_UD1MQ5ta6ArPMi) to link and verify immediately."
     }

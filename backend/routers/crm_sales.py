@@ -1998,11 +1998,13 @@ async def get_crm_partner_report(
 @router.post("/leads/{lead_id}/check-razorpay-payment")
 async def check_lead_razorpay_payment(
     lead_id: str,
+    payload: Optional[Dict[str, Any]] = Body(None),
     current_user: dict = Depends(get_current_user)
 ):
-    """Reconciles live Razorpay payments directly against a specific CRM lead via email and phone."""
+    """Reconciles live Razorpay payments directly against a specific CRM lead via email, phone, or direct payment ID."""
     from services.razorpay_sync_service import reconcile_single_lead_payment
-    res = await reconcile_single_lead_payment(lead_id)
+    candidate_pid = (payload.get("payment_id") or payload.get("razorpay_payment_id") or "").strip() if payload else None
+    res = await reconcile_single_lead_payment(lead_id, payment_id=candidate_pid)
     if not res.get("success") and res.get("error") == "Lead not found":
         raise HTTPException(status_code=404, detail="Lead not found")
     return res

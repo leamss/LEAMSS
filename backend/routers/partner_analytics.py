@@ -200,19 +200,23 @@ STAGE_MAPPING = {
 
 
 @router.get("/pipeline-summary")
-async def get_pipeline_summary(current_user: dict = Depends(get_current_user)):
+async def get_pipeline_summary(
+    partner_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
     """Get lead and pre-assessment pipeline summary grouped by stage with full contact details for follow-up."""
     role = current_user.get("role") or ""
     rbac_role = current_user.get("rbac_role") or ""
     is_admin = role in ("admin", "admin_owner") or rbac_role in ("admin", "admin_owner") or "*" in (current_user.get("permissions") or [])
 
-    if is_admin:
+    target_partner = (partner_id or "").strip()
+    if is_admin and not target_partner:
         pa_query = {}
         lead_query = {}
     else:
-        uid = current_user["id"]
-        uemail = (current_user.get("email") or "").lower()
-        pid = current_user.get("partner_id") or (uid if role == "partner" or rbac_role == "partner" else None)
+        uid = target_partner if (target_partner and is_admin) else current_user["id"]
+        uemail = (current_user.get("email") or "").lower() if not target_partner else ""
+        pid = target_partner or current_user.get("partner_id") or (uid if role == "partner" or rbac_role == "partner" else None)
         
         user_matches = [
             {"partner_id": uid},

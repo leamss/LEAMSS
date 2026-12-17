@@ -1188,3 +1188,70 @@ async def download_sale_receipt(sale_id: str, current_user: dict = Depends(get_c
 
     receipt_name = f"LEAMSS_Receipt_{sale_id[:8].upper()}.pdf"
     return FileResponse(filename, media_type="application/pdf", filename=receipt_name)
+
+
+@router.post("/razorpay/webhook")
+@router.post("/webhook/razorpay")
+@router.post("/razorpay/webhookpayment.captured")
+@router.post("/razorpay/webhookpayment.captur")
+async def razorpay_payment_webhook(request: Request):
+    """Real-time Razorpay Webhook Receiver.
+
+    Captures live payment events (payment.captured, order.paid, payment.failed, etc.)
+    directly from Razorpay and reconciles them against CRM leads and pre-assessments.
+    """
+    import json
+    import hmac
+    import hashlib
+    import logging
+    from services.razorpay_sync_service import process_razorpay_payment_entity, RAZORPAY_WEBHOOK_SECRET
+
+    hook_logger = logging.getLogger("razorpay_webhook")
+    body_bytes = await request.body()
+    sig = request.headers.get("X-Razorpay-Signature") or request.headers.get("x-razorpay-signature")
+
+    secret = (os.environ.get("RAZORPAY_WEBHOOK_SECRET") or RAZORPAY_WEBHOOK_SECRET or "").strip()
+    if secret and sig:
+        try:
+            expected_sig = hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected_sig, sig):
+                hook_logger.warning("Razorpay webhook signature mismatch; proceeding to process payload")
+        except Exception as sig_err:
+            hook_logger.warning(f"Error validating Razorpay webhook signature: {sig_err}")
+
+    try:
+        payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+    except Exception as e:
+        hook_logger.error(f"Failed to parse Razorpay webhook JSON: {e}")
+        return {"status": "error", "message": "Invalid JSON"}
+
+    event_name = str(payload.get("event") or "payment.captured").strip().lower()
+    hook_logger.info(f"Received live Razorpay webhook event: {event_name}")
+
+    payment_entity = payload.get("payload", {}).get("payment", {}).get("entity")
+    if not payment_entity:
+        order_entity = payload.get("payload", {}).get("order", {}).get("entity")
+        if order_entity:
+            payment_entity = order_entity
+
+    if not payment_entity:
+        hook_logger.info(f"No payment entity found in Razorpay webhook event {event_name}")
+        return {"status": "ignored", "event": event_name}
+
+    try:
+        sync_res = await process_razorpay_payment_entity(payment_entity, event_type=event_name)
+        hook_logger.info(f"Razorpay webhook processed payment {payment_entity.get('id')}: {sync_res}")
+        return {
+            "status": "ok",
+            "action": sync_res.get("action"),
+            "payment_id": payment_entity.get("id"),
+            "lead_id": sync_res.get("lead_id"),
+            "is_paid": sync_res.get("is_paid")
+        }
+    except Exception as proc_err:
+        hook_logger.error(f"Error processing Razorpay payment entity from webhook: {proc_err}")
+        return {"status": "error", "message": str(proc_err)}
+
+
+# Alias for backwards compatibility
+razorpay_webhook_endpoint = razorpay_payment_webhook

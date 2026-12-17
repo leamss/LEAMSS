@@ -1031,11 +1031,17 @@ async def stripe_webhook(request: Request):
         return {"status": "error", "message": str(e)}
 
 
+@app.post("/webhooks/razorpay")
+@app.post("/webhook/razorpay")
 @app.post("/api/webhook/razorpay")
+@app.post("/api/webhooks/razorpay")
+@app.post("/api/payments/razorpay/webhook")
+@app.post("/api/payments/razorpay/webhookpayment.captured")
+@app.post("/api/payments/razorpay/webhookpayment.captur")
 async def razorpay_global_webhook(request: Request):
     """Global webhook handler alias for Razorpay payments and events."""
-    from routers.payments import razorpay_webhook_endpoint
-    return await razorpay_webhook_endpoint(request)
+    from routers.payments import razorpay_payment_webhook
+    return await razorpay_payment_webhook(request)
 
 
 @app.get("/api/quick-actions")
