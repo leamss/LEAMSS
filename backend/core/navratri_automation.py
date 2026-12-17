@@ -105,10 +105,11 @@ def get_navratri_category(lead: Dict[str, Any]) -> str:
     return "unpaid"
 
 
-def get_resume_upload_url(lead: Dict[str, Any]) -> str:
+def get_resume_upload_url(lead: Dict[str, Any], base_url: Optional[str] = None) -> str:
     """Generate public secure upload URL for the lead."""
     token = lead.get("unique_id") or lead.get("id") or lead.get("phone") or ""
-    return f"{APP_BASE_URL}/upload-resume/{token}"
+    root = (base_url or APP_BASE_URL).rstrip("/")
+    return f"{root}/upload-resume/{token}"
 
 
 def get_payment_url(lead: Optional[Dict[str, Any]] = None) -> str:
@@ -119,11 +120,11 @@ def get_payment_url(lead: Optional[Dict[str, Any]] = None) -> str:
 
 
 def build_navratri_payment_email(lead: Dict[str, Any], payment_url: str) -> Tuple[str, str, str]:
-    """Generates branded Navratri Offer payment reminder email."""
+    """Generates branded Pre-Assessment payment reminder email."""
     name = (lead.get("name") or "Applicant").strip()
     uid = lead.get("unique_id") or ""
     
-    subject = f"Complete your Navratri Special Offer Registration — Australia PR Assessment ({name})"
+    subject = f"Complete your Australia PR Pre-Assessment Registration ({name})"
     
     html = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -134,20 +135,20 @@ def build_navratri_payment_email(lead: Dict[str, Any], payment_url: str) -> Tupl
       <tr><td style="height:5px;background:#ffffff;font-size:0;line-height:0;">&nbsp;</td></tr>
       <tr><td style="height:5px;background:{GREEN};font-size:0;line-height:0;">&nbsp;</td></tr>
       <tr><td style="background:{TEAL};padding:26px 34px;">
-        <div style="color:{GOLD};font-size:11px;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;">✨ FESTIVE SPECIAL OFFER</div>
+        <div style="color:{GOLD};font-size:11px;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;">✨ EXCLUSIVE REGISTRATION</div>
         <div style="color:#ffffff;font-family:{SERIF};font-size:22px;font-weight:800;margin-top:4px;">LEAMSS · Australia PR Pre-Assessment</div>
       </td></tr>
       <tr><td style="padding:32px 34px;">
         <p style="margin:0 0 14px;color:{INK};font-size:16px;font-weight:700;">Dear {name},</p>
         <p style="margin:0 0 14px;color:{SLATE};font-size:14px;line-height:1.75;">
-          Thank you for registering for the <strong>LEAMSS Navratri Special Offer</strong> {f'({uid})' if uid else ''}. 
+          Thank you for consulting with <strong>LEAMSS Immigration Services</strong> {f'({uid})' if uid else ''}. 
           To confirm your assessment slot and initiate your personalized Australia PR evaluation report, please complete your registration payment.
         </p>
         
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FFFDF5;border:2px solid {GOLD};border-radius:12px;padding:20px;margin:22px 0;text-align:center;">
           <tr><td>
-            <div style="color:{TEAL};font-size:15px;font-weight:800;letter-spacing:0.5px;">NAVRATRI SPECIAL ENROLMENT</div>
-            <div style="color:{ORANGE};font-size:28px;font-weight:900;margin:8px 0 4px;">Exclusive Festive Fee</div>
+            <div style="color:{TEAL};font-size:15px;font-weight:800;letter-spacing:0.5px;">PRE-ASSESSMENT ENROLMENT</div>
+            <div style="color:{ORANGE};font-size:28px;font-weight:900;margin:8px 0 4px;">Registration Fee: ₹5,100</div>
             <div style="color:{SLATE};font-size:12px;">Includes Full ANZSCO Evaluation + Points Calculation + Strategic Pathway Report</div>
             <table role="presentation" cellpadding="0" cellspacing="0" style="margin:18px auto 6px;"><tr>
               <td style="background:{ORANGE};border-radius:28px;">
@@ -180,9 +181,9 @@ def build_navratri_payment_email(lead: Dict[str, Any], payment_url: str) -> Tupl
 
     plain = f"""Dear {name},
 
-Thank you for registering for the LEAMSS Navratri Special Offer {f'({uid})' if uid else ''}.
+Thank you for consulting with LEAMSS Immigration Services {f'({uid})' if uid else ''}.
 
-To confirm your Australia PR Pre-Assessment and receive your strategic evaluation report, please complete your registration payment at:
+To confirm your Australia PR Pre-Assessment and receive your strategic evaluation report, please complete your registration payment (₹5,100) at:
 {payment_url}
 
 What happens after payment:
@@ -201,6 +202,8 @@ async def send_navratri_resume_request(
     lead: Dict[str, Any],
     custom_message: Optional[str] = None,
     sender_name: str = "LEAMSS",
+    base_url: Optional[str] = None,
+    **kwargs: Any,
 ) -> Dict[str, Any]:
     """Sends Resume Upload Link to a Paid or Unpaid Navratri lead via Email + WhatsApp."""
     p = lead.get("parsed") or {}
@@ -208,7 +211,7 @@ async def send_navratri_resume_request(
     name = (lead.get("name") or lead.get("client_name") or p.get("name") or "Applicant").strip()
     email = str(lead.get("email") or lead.get("client_email") or p.get("email") or "").strip()
     phone = str(lead.get("phone") or lead.get("client_phone") or lead.get("mobile") or p.get("phone") or "").strip()
-    upload_url = get_resume_upload_url(lead)
+    upload_url = get_resume_upload_url(lead, base_url=base_url)
     now = datetime.now(timezone.utc)
     
     results = {
@@ -330,10 +333,10 @@ async def send_navratri_resume_request(
                             try:
                                 await send_whatsapp_text(
                                     to_phone=clean_phone,
-                                    text=f"Please upload your resume: https://app.leamss.com/upload-resume/{upload_token}",
+                                    text=f"Please upload your resume: {upload_url}",
                                     client_name=name,
                                     content_sid="HXecdec14cc27a0857c49274c92f26d366",
-                                    content_variables={"1": name, "2": f"https://app.leamss.com/upload-resume/{upload_token}"},
+                                    content_variables={"1": name, "2": upload_url},
                                 )
                             except Exception:
                                 await send_whatsapp_text(to_phone=clean_phone, text=direct_wa_text, client_name=name)
@@ -455,8 +458,8 @@ async def send_navratri_payment_link(
                 f"Thank you for consulting *LEAMSS Immigration Services*. 🇦🇺\n\n"
                 f"Your *Australia PR Pre-Assessment* registration is currently pending.\n\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"🎉 *HAPPY NAVRATRI SPECIAL OFFER*\n"
-                f"Complete your registration for just *₹999*!\n"
+                f"📋 *AUSTRALIA PR PRE-ASSESSMENT*\n"
+                f"Complete your registration for *₹5,100*.\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━━\n\n"
                 f"💳 *Payment Link:*\n"
                 f"{payment_url}\n\n"
@@ -474,7 +477,7 @@ async def send_navratri_payment_link(
             has_active_session = await is_in_24h_window(clean_phone)
             sent_direct = False
 
-            # If inside 24h active customer window, send rich festive payment text directly
+            # If inside 24h active customer window, send rich payment text directly
             if has_active_session:
                 try:
                     await send_whatsapp_text(to_phone=clean_phone, text=direct_payment_text, client_name=name)
@@ -513,7 +516,7 @@ async def send_navratri_payment_link(
                     f"Hello {name},\n\n"
                     f"Thank you for consulting *LEAMSS Immigration Services*. 🇦🇺\n\n"
                     f"Your *Australia PR Pre-Assessment* registration is currently pending.\n\n"
-                    f"🎉 *HAPPY NAVRATRI SPECIAL OFFER* — Complete your registration for just *₹999*!\n\n"
+                    f"Complete your registration for *₹5,100*:\n\n"
                     f"💳 *Payment Link:*\n"
                     f"{payment_url}\n\n"
                     f"Once payment is completed, your Australia PR Pre-Assessment will be processed.\n\n"
@@ -528,8 +531,8 @@ async def send_navratri_payment_link(
                     try:
                         pa_notification_var = (
                             f"Your Australia PR Pre-Assessment registration is pending. "
-                            f"🎉 Happy Navratri Special Offer – Complete your registration for just ₹999! "
-                            f"💳 Payment Link: {payment_url} . "
+                            f"Complete your registration for ₹5,100. "
+                            f"Payment Link: {payment_url} . "
                             f"Once payment is completed, your Australia PR Pre-Assessment will be processed."
                         )
                         await send_whatsapp_text(
@@ -571,7 +574,7 @@ async def send_navratri_payment_link(
                                 content_sid="HX64476ead028a5c3f2eab0c2d2e52f502",
                                 content_variables={
                                     "1": name,
-                                    "2": f"Please complete your registration payment (Rs. 999): {payment_url}",
+                                    "2": f"Please complete your registration payment (Rs. 5,100): {payment_url}",
                                 },
                             )
                             sent_tmpl = True
@@ -587,8 +590,8 @@ async def send_navratri_payment_link(
                                 content_sid="HXabf2abbb9ef2fbcf2b42bf132197584f",
                                 content_variables={
                                     "1": name,
-                                    "2": "Australia PR Special Offer",
-                                    "3": "Registration Pending (₹999)",
+                                    "2": "Australia PR Pre-Assessment",
+                                    "3": "Registration Pending (₹5,100)",
                                     "4": "Subclass 189, 190, 491",
                                     "5": f"Payment Link: {payment_url}",
                                 },
@@ -607,8 +610,8 @@ async def send_navratri_payment_link(
                                 content_variables={
                                     "1": name,
                                     "2": ref_id,
-                                    "3": "Australia PR Special Offer",
-                                    "4": "Registration Pending",
+                                    "3": "Australia PR Pre-Assessment",
+                                    "4": "Registration Pending (₹5,100)",
                                 },
                             )
                             sent_tmpl = True
@@ -635,7 +638,7 @@ async def send_navratri_payment_link(
                     # Meta Cloud API / Direct WhatsApp Text (No button)
                     await send_whatsapp_text(
                         to_phone=clean_phone,
-                        text=f"Hello {name},\n\nComplete your registration for the *LEAMSS Navratri Special Offer* and get your Australia PR Pre-Assessment Report.\n\n💳 *Payment Link:* {payment_url}",
+                        text=f"Hello {name},\n\nComplete your registration for your Australia PR Pre-Assessment Report for *₹5,100*.\n\n💳 *Payment Link:* {payment_url}",
                         client_name=name,
                     )
 
@@ -656,7 +659,7 @@ async def send_navratri_payment_link(
             results["errors"].append(f"WhatsApp error: {str(e_wa)}")
 
     # 3. Log to lead notes
-    note_text = f"Sent Navratri Offer Payment Link via {'Email & WhatsApp' if results['email_sent'] and results['whatsapp_sent'] else 'Email' if results['email_sent'] else 'WhatsApp' if results['whatsapp_sent'] else 'Failed Dispatch'}: {payment_url}"
+    note_text = f"Sent Pre-Assessment Payment Link via {'Email & WhatsApp' if results['email_sent'] and results['whatsapp_sent'] else 'Email' if results['email_sent'] else 'WhatsApp' if results['whatsapp_sent'] else 'Failed Dispatch'}: {payment_url}"
     update_q_pay: Dict[str, Any] = {"$or": [{"id": lead_id}, {"unique_id": lead_id}]}
     if lead.get("_id"):
         update_q_pay["$or"].append({"_id": lead["_id"]})
