@@ -737,17 +737,26 @@ def classify_attendance_status(
     gross_minutes: int,
     daily_target_minutes: int = 540,
     half_day_gross_minutes: int = HALF_DAY_GROSS_THRESHOLD_MINUTES,
+    force_half_day: bool = False,
 ) -> dict:
     """Classify a completed/punched-out attendance day uniformly across all shifts:
+    - force_half_day (e.g. > 3 late marks in the month): 'half_day' (0.5 day)
     - net_minutes >= daily_target_minutes (9h incl. 1h break): 'complete' (1.0 day)
     - gross_minutes >= half_day_gross_minutes (5h incl. break) and net < target: 'half_day' (0.5 day)
     - gross_minutes < half_day_gross_minutes: 'short_hours' (0.0 day)
     """
     net = max(0, int(net_minutes or 0))
     gross = max(0, int(gross_minutes or 0))
-    target = max(1, int(daily_target_minutes or 480))
+    target = max(1, int(daily_target_minutes or 540))
     half_thresh = max(1, int(half_day_gross_minutes or HALF_DAY_GROSS_THRESHOLD_MINUTES))
 
+    if force_half_day:
+        return {
+            "status": "half_day",
+            "is_half_day": True,
+            "short_hours": net < target,
+            "attendance_day_value": 0.5,
+        }
     if net >= target:
         return {
             "status": "complete",
@@ -1261,6 +1270,7 @@ async def record_late_mark(
         "allowed_grace": allowed_grace,
         "threshold": allowed_grace,
         "every_n": every_n,
+        "late_half_day": count_after > allowed_grace,
         "deduction_applied": deduction_applied,
         "deduction_type": deduction_type,
         "days_deducted": days_deducted,
@@ -2570,6 +2580,7 @@ async def auto_punch_out_unclosed_shifts(
             total_minutes,
             gross_minutes,
             daily_target_minutes=ot_info["daily_target_minutes"],
+            force_half_day=bool(lg.get("late_marked_half_day")),
         )
         status = status_info["status"]
 
@@ -2812,6 +2823,7 @@ async def reconcile_uncapped_auto_punch_outs(
             total_minutes,
             gross_minutes,
             daily_target_minutes=ot_info["daily_target_minutes"],
+            force_half_day=bool(lg.get("late_marked_half_day")),
         )
         status = status_info["status"]
 

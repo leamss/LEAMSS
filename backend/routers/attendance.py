@@ -745,6 +745,14 @@ async def punch_in(
     late_result = None
     if is_late:
         late_result = await record_late_mark(user_id, today_str, late_min, uses_grace_only=False)
+        if late_result and late_result.get("late_half_day"):
+            await attendance_logs_col.update_one(
+                {"id": log_id},
+                {"$set": {"late_marked_half_day": True, "is_half_day": True, "attendance_day_value": 0.5}},
+            )
+            log["late_marked_half_day"] = True
+            log["is_half_day"] = True
+            log["attendance_day_value"] = 0.5
     elif punc["uses_grace_instance"]:
         late_result = await record_late_mark(user_id, today_str, 0, uses_grace_only=True)
 
@@ -842,6 +850,7 @@ async def punch_out(
         total_minutes,
         gross_minutes,
         daily_target_minutes=min_required,
+        force_half_day=bool(log.get("late_marked_half_day")),
     )
     short_hours = status_info["short_hours"]
     is_half_day = status_info["is_half_day"]
@@ -2737,7 +2746,7 @@ async def today_attendance(
             status = "leave"
             counts["leave"] += 1
         elif log:
-            if log.get("status") == "half_day":
+            if log.get("status") == "half_day" or log.get("late_marked_half_day"):
                 status = "half_day"
                 counts["half_day"] += 1
             elif log.get("is_late"):

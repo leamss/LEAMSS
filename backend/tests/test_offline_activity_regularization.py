@@ -197,6 +197,12 @@ def test_half_day_and_multi_session_classification():
     assert half["short_hours"] is True
     assert half["attendance_day_value"] == 0.5
 
+    # Half day from >3 late marks (even if full 9h worked)
+    late_half = classify_attendance_status(net_minutes=540, gross_minutes=540, daily_target_minutes=540, force_half_day=True)
+    assert late_half["status"] == "half_day"
+    assert late_half["is_half_day"] is True
+    assert late_half["attendance_day_value"] == 0.5
+
     # Short hours (< 300m / 5h incl. break)
     short = classify_attendance_status(net_minutes=240, gross_minutes=240, daily_target_minutes=540)
     assert short["status"] == "short_hours"
