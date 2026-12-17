@@ -1,5 +1,6 @@
 """Partner Analytics & Performance Router"""
 import os
+from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query
 from core.database import db
