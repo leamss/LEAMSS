@@ -175,6 +175,7 @@ from routers.support_tickets import router as support_tickets_router
 from routers.rbac_v2 import router as rbac_v2_router
 from routers.country_workflows import router as country_workflows_router  # Sweep B.1
 from routers.case_workspace import router as case_workspace_router
+from routers.case_mailbox import router as case_mailbox_router
 # Phase 19 — SEO SSG generator
 from routers.seo_ssg import router as seo_ssg_router, regenerate_all as ssg_regenerate_all
 # Phase 18.7 — Notification channels + digest scheduler
@@ -192,6 +193,18 @@ from routers.email_settings import router as email_settings_router
 from routers.email_templates import router as email_templates_router
 from routers.public_resume import router as public_resume_router
 from routers.migroto import router as migroto_router
+from routers.product_master import router as product_master_router
+# Restored CRM & WhatsApp routers from main
+from routers.website_sync import router as website_sync_router
+from routers.whatsapp_templates import router as whatsapp_templates_router
+from routers.whatsapp_chat import router as whatsapp_chat_router
+from routers.crm_communication import router as crm_communication_router
+from routers.crm_telephony import router as crm_telephony_router
+from routers.crm_activities import router as crm_activities_router
+from routers.crm_sales import router as crm_sales_router
+from routers.crm_website_leads import router as crm_website_leads_router
+from routers.salesperson_activity import router as salesperson_activity_router
+from routers.integrations import router as integrations_router
 
 app = FastAPI(title="LEAMSS Portal API", version="3.0")
 
@@ -224,13 +237,17 @@ async def startup():
         await seed_banks()
     except Exception as e:
         print(f"[Bank Seeder WARN] {e}")
-    # Auto-seed if database is empty
+    # Auto-seed if database is empty (only in development or test environments)
     from core.database import users_col
     count = await users_col.count_documents({})
     if count == 0:
-        print("Database empty, seeding...")
-        await seed_database()
-        print("Database seeded successfully!")
+        env = os.environ.get("ENVIRONMENT", "development").lower()
+        if env not in ("production", "prod"):
+            print(f"[{env.upper()}] Database empty, seeding default demo users...")
+            await seed_database()
+            print("Database seeded successfully!")
+        else:
+            print("[SECURITY] Production environment detected; skipping auto-seeding of default demo users.")
     
     # Run RBAC Phase 1 migration (idempotent — safe on every boot)
     try:
@@ -450,9 +467,23 @@ async def startup():
                         )
                 except Exception:  # noqa: BLE001
                     pass
+                # Client Case Mailbox — automatic 30-second live Google Workspace sync
+                try:
+                    from services.case_mailbox_service import CaseMailboxService
+                    _digest_scheduler.add_job(
+                        CaseMailboxService.auto_sync_workspace_tick,
+                        "interval",
+                        seconds=30,
+                        id="case_mailbox_workspace_autosync",
+                        replace_existing=True,
+                        max_instances=1,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
                 _digest_scheduler.start()
                 app.state.digest_scheduler = _digest_scheduler
                 print("[Phase18.7] Client-error digest scheduler started (30 min interval)")
+                print("[CaseMailbox] Live Google Workspace auto-sync scheduler active (30s interval)")
             except Exception as e:
                 print(f"[Phase18.7 scheduler ERROR] {e}")
     except Exception as e:
@@ -661,7 +692,11 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           site_audit_router, dev_tracker_router,
           internal_chat_router, support_tickets_router, rbac_v2_router, country_workflows_router,atlas_countries_router,atlas_country_admin_router,
           eoi_backlog_router, bulk_assessments_router, fee_master_router, email_settings_router, email_templates_router, public_resume_router,
-          migroto_router, case_workspace_router]:
+          migroto_router, case_workspace_router, case_mailbox_router,
+          website_sync_router, whatsapp_templates_router, whatsapp_chat_router,
+          crm_communication_router, crm_telephony_router, crm_activities_router,
+          crm_sales_router, crm_website_leads_router, salesperson_activity_router,
+          integrations_router, product_master_router]:
     app.include_router(r, prefix="/api")
 
 
@@ -712,6 +747,19 @@ async def stripe_webhook(request: Request):
     except Exception as e:
         print(f"Webhook error: {e}")
         return {"status": "error", "message": str(e)}
+
+
+@app.post("/webhooks/razorpay")
+@app.post("/webhook/razorpay")
+@app.post("/api/webhook/razorpay")
+@app.post("/api/webhooks/razorpay")
+@app.post("/api/payments/razorpay/webhook")
+@app.post("/api/payments/razorpay/webhookpayment.captured")
+@app.post("/api/payments/razorpay/webhookpayment.captur")
+async def server_razorpay_webhook(request: Request):
+    """Direct server-level Razorpay Webhook listener for real-time payment capture."""
+    from routers.payments import razorpay_payment_webhook
+    return await razorpay_payment_webhook(request)
 
 
 @app.get("/api/quick-actions")

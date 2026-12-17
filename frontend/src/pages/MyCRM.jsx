@@ -2689,19 +2689,34 @@ export default function MyCRM() {
 
   const handleMarkLeadPaid = async (lead, customAmount = 5100.0) => {
     if (!lead?.id) return;
+    const paymentIdInput = window.prompt(
+      `Marking payment of ₹${Number(customAmount).toLocaleString('en-IN')} for ${lead.name || 'client'}.\n\nEnter Razorpay Payment ID (optional, e.g. pay_UD1MQ5ta6ArPMi):`,
+      lead.razorpay_payment_id && lead.razorpay_payment_id !== '—' && lead.razorpay_payment_id !== '-' ? lead.razorpay_payment_id : ''
+    );
+    if (paymentIdInput === null) return;
+
     setMarkingPaidId(lead.id);
     const toastId = toast.loading(`Marking payment of ₹${Number(customAmount).toLocaleString('en-IN')} for ${lead.name || 'lead'}...`);
     try {
       const res = await axios.post(`${API}/crm/leads/${lead.id}/mark-paid`, {
         payment_mode: 'upi',
         payment_amount: customAmount,
+        razorpay_payment_id: paymentIdInput.trim() || undefined,
         trigger_auto_resume_request: true
       }, getAuthHeader());
       if (res.data?.success) {
         toast.success(res.data.message || `Payment of ₹${customAmount} recorded!`, { id: toastId });
-        setLeads(prev => prev.map(l => (l.id === lead.id || l.unique_id === lead.id) ? { ...l, is_paid: true, payment_status: 'paid', payment_amount: customAmount, stage: 'payment_done' } : l));
+        const updatedFields = {
+          is_paid: true,
+          payment_status: 'paid',
+          payment_amount: customAmount,
+          amount_paid: customAmount,
+          stage: 'payment_done',
+          razorpay_payment_id: paymentIdInput.trim() || lead.razorpay_payment_id || ''
+        };
+        setLeads(prev => prev.map(l => (l.id === lead.id || l.unique_id === lead.id) ? { ...l, ...updatedFields } : l));
         if (selectedLead && (selectedLead.id === lead.id || selectedLead.unique_id === lead.id)) {
-          setSelectedLead(prev => ({ ...prev, is_paid: true, payment_status: 'paid', payment_amount: customAmount, stage: 'payment_done' }));
+          setSelectedLead(prev => ({ ...prev, ...updatedFields }));
         }
         fetchAllCRMData();
       }
@@ -2712,12 +2727,13 @@ export default function MyCRM() {
     }
   };
 
-  const handleCheckRazorpayPayment = async (lead) => {
+  const handleCheckRazorpayPayment = async (lead, specificPaymentId = null) => {
     if (!lead?.id) return;
     setCheckingPaymentId(lead.id);
     const toastId = toast.loading(`Checking live Razorpay payments for ${lead.name || 'client'}...`);
     try {
-      const res = await axios.post(`${API}/crm/leads/${lead.id}/check-razorpay-payment`, {}, getAuthHeader());
+      const payload = specificPaymentId ? { payment_id: specificPaymentId } : {};
+      const res = await axios.post(`${API}/crm/leads/${lead.id}/check-razorpay-payment`, payload, getAuthHeader());
       if (res.data?.success) {
         if (res.data.matched) {
           const p = res.data.payment || {};
@@ -2737,6 +2753,14 @@ export default function MyCRM() {
           }
         } else {
           toast.info(res.data.message || 'No matching Razorpay payments found in recent records.', { id: toastId });
+          if (!specificPaymentId) {
+            const enteredId = window.prompt(
+              `No matching payment found automatically for ${lead.email || lead.name || 'this client'}.\n\nIf the client has already paid, enter the Razorpay Payment ID (e.g. pay_UD1MQ5ta6ArPMi) to link and verify immediately:`
+            );
+            if (enteredId && enteredId.trim()) {
+              handleCheckRazorpayPayment(lead, enteredId.trim());
+            }
+          }
         }
       }
     } catch (err) {
@@ -9802,8 +9826,27 @@ _Forwarded via LEAMSS CRM_`;
                           </span>
                         </div>
                         <div>
-                          <span className="text-[10px] text-slate-400 block font-medium">Razorpay Payment ID</span>
-                          <span className="font-mono text-xs text-slate-800 select-all">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] text-slate-400 block font-medium">Razorpay Payment ID</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const curr = (selectedLead.razorpay_payment_id && selectedLead.razorpay_payment_id !== '—' && selectedLead.razorpay_payment_id !== '-') ? selectedLead.razorpay_payment_id : '';
+                                const enteredId = window.prompt(
+                                  `Enter or link Razorpay Payment ID for ${selectedLead.name || 'client'} (e.g. pay_UD1MQ5ta6ArPMi):`,
+                                  curr
+                                );
+                                if (enteredId && enteredId.trim()) {
+                                  handleCheckRazorpayPayment(selectedLead, enteredId.trim());
+                                }
+                              }}
+                              className="text-[10px] text-blue-600 hover:text-blue-800 font-bold hover:underline cursor-pointer"
+                              title="Enter or link Razorpay Payment ID directly"
+                            >
+                              {(selectedLead.razorpay_payment_id && selectedLead.razorpay_payment_id !== '—' && selectedLead.razorpay_payment_id !== '-') ? 'Re-verify' : '+ Link Payment ID'}
+                            </button>
+                          </div>
+                          <span className="font-mono text-xs text-slate-800 select-all block mt-0.5">
                             {selectedLead.razorpay_payment_id || selectedLead.payment_id || '—'}
                           </span>
                         </div>
