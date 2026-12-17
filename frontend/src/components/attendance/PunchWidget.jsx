@@ -808,7 +808,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
           {activeShift.name || `${activeShift.start_time} — ${activeShift.end_time}`}
         </Badge>
         <span className="text-slate-500 font-medium text-[11px] bg-slate-100 px-2 py-0.5 rounded">
-          8 hours (1h lunch included) · 15m grace
+          {data.daily_target_hours || 9} hours ({activeShift.lunch_break_hours || 1}h lunch included) · {activeShift.late_threshold_minutes || 15}m grace
         </span>
         {isSatOff ? (
           <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-300 text-[11px]">
@@ -871,7 +871,7 @@ export default function PunchWidget({ onOpenShiftSchedule }) {
               <div>
                 <p className="text-sm font-semibold text-slate-700">Ready to start your day?</p>
                 <p className="text-xs text-slate-500">
-                  Shift: <strong>{activeShift.name ? `${activeShift.name} (${activeShift.start_time} — ${activeShift.end_time})` : `${activeShift.start_time} — ${activeShift.end_time}`}</strong> · {activeShift.total_span_hours || activeShift.work_hours || 8} hours daily ({activeShift.lunch_break_hours || 1}h lunch break included) · Grace: {activeShift.late_threshold_minutes || 15} min
+                  Shift: <strong>{activeShift.name ? `${activeShift.name} (${activeShift.start_time} — ${activeShift.end_time})` : `${activeShift.start_time} — ${activeShift.end_time}`}</strong> · {data.daily_target_hours || activeShift.total_span_hours || 9} hours daily ({activeShift.lunch_break_hours || 1}h lunch break included) · Grace: {activeShift.late_threshold_minutes || 15} min
                 </p>
 
                 {/* Location & Office Distance detection indicator */}
