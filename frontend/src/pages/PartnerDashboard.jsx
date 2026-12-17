@@ -337,6 +337,7 @@ const PartnerDashboard = ({ mode = "partner" }) => {
     {
       groupLabel: 'Tools',
       items: [
+        ...(mode === 'sales' ? [{ id: 'sales-pitch-guide', icon: Sparkles, label: 'Product Master & Pitch Guide', onClick: () => navigate('/sales/pitch-guide') }] : []),
         { id: 'sales-occupations', icon: Sparkles, label: 'Smart Sales Helper', onClick: () => navigate('/sales/occupations') },
         { id: 'sales-client-assessment', icon: Sparkles, label: 'Client Assessment', onClick: () => navigate('/sales/client-assessment') },
         { id: 'sales-my-assessments', icon: Briefcase, label: 'Saved Assessments', onClick: () => navigate('/sales/my-assessments') },
@@ -884,7 +885,7 @@ const PartnerDashboard = ({ mode = "partner" }) => {
           )}
 
           {activeTab === 'lead-pipeline' && (
-            <LeadPipeline onLeadClick={(pa) => { setInitialPaId(pa.id); setActiveTab('pre-assessment'); }} />
+            <LeadPipeline partnerId={user?.id} onLeadClick={(pa) => { setInitialPaId(pa.id); setActiveTab('pre-assessment'); }} />
           )}
 
           {activeTab === 'performance' && (

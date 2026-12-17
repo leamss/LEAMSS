@@ -1,23 +1,23 @@
 {
   "files": {
-    "main.css": "/static/css/main.598b110a.css",
-    "main.js": "/static/js/main.551dde9e.js",
-    "static/js/72.7a8716c8.chunk.js": "/static/js/72.7a8716c8.chunk.js",
-    "static/js/909.2c275e14.chunk.js": "/static/js/909.2c275e14.chunk.js",
-    "static/js/603.c0f3bc66.chunk.js": "/static/js/603.c0f3bc66.chunk.js",
-    "static/js/994.89ff75b0.chunk.js": "/static/js/994.89ff75b0.chunk.js",
-    "static/js/291.41e5d225.chunk.js": "/static/js/291.41e5d225.chunk.js",
+    "main.css": "/static/css/main.e26df9f8.css",
+    "main.js": "/static/js/main.37426678.js",
+    "static/js/72.8a906f34.chunk.js": "/static/js/72.8a906f34.chunk.js",
+    "static/js/909.3c8785d9.chunk.js": "/static/js/909.3c8785d9.chunk.js",
+    "static/js/603.e23888eb.chunk.js": "/static/js/603.e23888eb.chunk.js",
+    "static/js/994.433ef993.chunk.js": "/static/js/994.433ef993.chunk.js",
+    "static/js/291.9074e85c.chunk.js": "/static/js/291.9074e85c.chunk.js",
     "index.html": "/index.html",
-    "main.598b110a.css.map": "/static/css/main.598b110a.css.map",
-    "main.551dde9e.js.map": "/static/js/main.551dde9e.js.map",
-    "72.7a8716c8.chunk.js.map": "/static/js/72.7a8716c8.chunk.js.map",
-    "909.2c275e14.chunk.js.map": "/static/js/909.2c275e14.chunk.js.map",
-    "603.c0f3bc66.chunk.js.map": "/static/js/603.c0f3bc66.chunk.js.map",
-    "994.89ff75b0.chunk.js.map": "/static/js/994.89ff75b0.chunk.js.map",
-    "291.41e5d225.chunk.js.map": "/static/js/291.41e5d225.chunk.js.map"
+    "main.e26df9f8.css.map": "/static/css/main.e26df9f8.css.map",
+    "main.37426678.js.map": "/static/js/main.37426678.js.map",
+    "72.8a906f34.chunk.js.map": "/static/js/72.8a906f34.chunk.js.map",
+    "909.3c8785d9.chunk.js.map": "/static/js/909.3c8785d9.chunk.js.map",
+    "603.e23888eb.chunk.js.map": "/static/js/603.e23888eb.chunk.js.map",
+    "994.433ef993.chunk.js.map": "/static/js/994.433ef993.chunk.js.map",
+    "291.9074e85c.chunk.js.map": "/static/js/291.9074e85c.chunk.js.map"
   },
   "entrypoints": [
-    "static/css/main.598b110a.css",
-    "static/js/main.551dde9e.js"
+    "static/css/main.e26df9f8.css",
+    "static/js/main.37426678.js"
   ]
 }
