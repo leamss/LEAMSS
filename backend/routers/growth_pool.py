@@ -766,28 +766,31 @@ async def sync_pool_nrr_state(
     total_revenue_source = "manual_override" if has_rev_override else "live_collections"
     net_achieved_amount = round(max(0.0, effective_total_revenue - live["refunds_deducted"] - expenses["total_expenses"]), 2)
 
-    override_val = pool.get("actual_nrr_override")
-    has_override = override_val is not None
-    effective_actual = round(max(0.0, float(override_val)), 2) if has_override else net_achieved_amount
-    if has_override:
-        actual_source = "manual_override"
-    elif expenses["total_expenses"] > 0:
-        actual_source = "net_after_expenses"
-    elif has_rev_override:
-        actual_source = "from_total_revenue"
-    else:
-        actual_source = "live_collections"
-
     mode = pool.get("pool_budget_mode") or "manual"
     target_nrr = float(pool.get("company_target_nrr") or 0.0)
     share_pct = float(pool.get("nrr_pool_share_pct") if pool.get("nrr_pool_share_pct") is not None else DEFAULT_NRR_POOL_SHARE_PCT)
 
-    nrr_calc = compute_nrr_pool_budget(target_nrr, effective_actual, share_pct)
-    locked = pool.get("status") in ("finance_verified", "approved", "paid")
-
-    # C2-C5 Official Policy v1.1 calculation
+    override_val = pool.get("actual_nrr_override")
+    has_override = override_val is not None
     pass_through = round(max(0.0, float(pool.get("pass_through_deductions") or 0.0)), 2)
     policy_nrr = round(max(0.0, float(override_val)), 2) if has_override else round(max(0.0, effective_total_revenue - live["refunds_deducted"] - pass_through), 2)
+
+    if mode == "policy_v1_1":
+        effective_actual = policy_nrr
+        actual_source = "manual_override" if has_override else ("policy_v1_1_nrr" if has_rev_override else "live_collections")
+    else:
+        effective_actual = round(max(0.0, float(override_val)), 2) if has_override else net_achieved_amount
+        if has_override:
+            actual_source = "manual_override"
+        elif expenses["total_expenses"] > 0:
+            actual_source = "net_after_expenses"
+        elif has_rev_override:
+            actual_source = "from_total_revenue"
+        else:
+            actual_source = "live_collections"
+
+    nrr_calc = compute_nrr_pool_budget(target_nrr, effective_actual, share_pct)
+    locked = pool.get("status") in ("finance_verified", "approved", "paid")
     eff_b = expenses.get("effective") or {}
     fixed_payroll = round(float(eff_b.get("salaries") or 0.0) + float(eff_b.get("pf_esi") or 0.0), 2)
     operating_cost = round(fixed_payroll + float(eff_b.get("rent") or 0.0) + float(eff_b.get("other_expenses") or 0.0), 2)
@@ -820,6 +823,8 @@ async def sync_pool_nrr_state(
         loss_carried_forward=effective_lcf,
         prev_quarter_guardrail_exceeded=prev_guardrail_exceeded,
     )
+    if mode == "policy_v1_1":
+        nrr_calc["nrr_gate_met"] = bool(policy_c["distributable_profit"] > 0)
 
     budget_changed = False
     enriched = dict(pool)

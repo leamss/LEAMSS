@@ -17,6 +17,173 @@ const SUB_TABS = [
   { id: 'part_j_ann', label: 'Part J & Annexures 2–3' },
 ];
 
+const CURRENCY_KEY_RE = /(inr|payout|incentive|bonus|reward|amount|payable|commission|tds|credit|share|balance|top_up|savings|fee|gainshare|total_payout|final|gross|net|pool|reserve)/i;
+const PCT_KEY_RE = /(pct|percent|rate_pct|multiplier)/i;
+
+const fmtINR = (val) => {
+  const num = Number(val);
+  if (Number.isNaN(num)) return String(val);
+  return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+};
+
+const humanizeKey = (key) =>
+  String(key)
+    .replace(/_inr$/i, '')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+
+function formatMetricValue(key, val) {
+  if (val === null || val === undefined || val === '') return '—';
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+  if (typeof val === 'number') {
+    if (PCT_KEY_RE.test(key)) return `${val}%`;
+    if (CURRENCY_KEY_RE.test(key) && !/score|points|days|months|count|workers|band/i.test(key)) {
+      return fmtINR(val);
+    }
+    return val.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  }
+  return String(val).replace(/_/g, ' ');
+}
+
+function PolicyResultPanel({ title, data }) {
+  if (!data || typeof data !== 'object') return null;
+
+  const entries = Object.entries(data).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && v.length === 0));
+  const scalars = entries.filter(([, v]) => typeof v !== 'object');
+  const nested = entries.filter(([, v]) => typeof v === 'object');
+  const eligibleFlag = typeof data.eligible === 'boolean' ? data.eligible : null;
+
+  return (
+    <div className="rounded-xl border border-teal-200 bg-gradient-to-br from-slate-50 to-teal-50/40 p-3.5 space-y-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-xs font-bold text-slate-800">{title || 'Calculation Summary'}</span>
+        {eligibleFlag !== null && (
+          <Badge className={eligibleFlag ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}>
+            {eligibleFlag ? 'Eligible' : 'Not Eligible'}
+          </Badge>
+        )}
+      </div>
+
+      {scalars.length > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {scalars.map(([k, v]) => {
+            if (k === 'eligible') return null;
+            const isMoney = typeof v === 'number' && CURRENCY_KEY_RE.test(k) && !/score|points|days|months|count|workers|band/i.test(k);
+            return (
+              <div key={k} className="rounded-lg bg-white border border-slate-200 px-2.5 py-2 shadow-xs">
+                <div className="text-[10px] font-medium text-slate-500">{humanizeKey(k)}</div>
+                <div className={`text-xs font-bold mt-0.5 ${isMoney ? 'text-teal-700' : 'text-slate-900'}`}>
+                  {formatMetricValue(k, v)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {nested.map(([k, v]) => (
+        <div key={k} className="rounded-lg bg-white border border-slate-200 p-2.5 space-y-1.5">
+          <div className="text-[11px] font-semibold text-slate-700">{humanizeKey(k)}</div>
+          {Array.isArray(v) ? (
+            <ul className="space-y-1 text-[11px] text-slate-700 list-disc pl-4">
+              {v.map((item, idx) => (
+                <li key={idx}>
+                  {typeof item === 'object' && item !== null
+                    ? Object.entries(item).map(([ik, iv]) => `${humanizeKey(ik)}: ${formatMetricValue(ik, iv)}`).join(' · ')
+                    : String(item)}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {Object.entries(v).map(([nk, nv]) => (
+                <div key={nk} className="rounded bg-slate-50 border border-slate-100 px-2 py-1.5">
+                  <div className="text-[10px] text-slate-500">{humanizeKey(nk)}</div>
+                  <div className="text-[11px] font-semibold text-slate-800">
+                    {typeof nv === 'object' && nv !== null ? JSON.stringify(nv) : formatMetricValue(nk, nv)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PartHResultCard({ result }) {
+  if (!result) return null;
+  const factors = result.employee_handling_factors || {};
+  return (
+    <div className="rounded-xl border border-teal-200 bg-gradient-to-br from-emerald-50/60 via-white to-teal-50/50 p-4 space-y-3">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Badge className={result.eligible ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}>
+            {result.eligible ? 'Eligible for Payout' : 'Ineligible'}
+          </Badge>
+          <Badge variant="outline" className="capitalize border-teal-300 text-teal-800 bg-white">
+            {String(result.partner_type || '').replace(/_/g, ' ')} · {String(result.tier || '').toUpperCase()}
+          </Badge>
+          <Badge variant="outline" className="border-slate-300 text-slate-700 bg-white">
+            {humanizeKey(result.product_type || '')}
+          </Badge>
+        </div>
+        <span className="text-[11px] font-medium text-slate-500">
+          Non-Circumvention: {result.non_circumvention_months || 24} months (H6)
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+          <div className="text-[10px] text-slate-500">Effective Rate (H2)</div>
+          <div className="text-sm font-bold text-slate-900">{result.total_rate_pct}%</div>
+          <div className="text-[10px] text-slate-500">
+            {result.base_rate_pct}% base + {result.associate_uplift_pct}% uplift
+          </div>
+        </div>
+        <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+          <div className="text-[10px] text-slate-500">Gross Commission</div>
+          <div className="text-sm font-bold text-slate-900">{fmtINR(result.gross_commission)}</div>
+          <div className="text-[10px] text-slate-500">On {fmtINR(result.commission_base_inr)}</div>
+        </div>
+        <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+          <div className="text-[10px] text-slate-500">TDS (Sec 393 · 2%)</div>
+          <div className="text-sm font-bold text-amber-700">− {fmtINR(result.tds_deducted)}</div>
+          <div className="text-[10px] text-slate-500">{result.tds_applicable ? 'Applied (>₹20k YTD)' : 'Below ₹20k threshold'}</div>
+        </div>
+        <div className="rounded-lg bg-emerald-600 text-white p-2.5 shadow-xs">
+          <div className="text-[10px] text-emerald-100">Net Payable (15 Days)</div>
+          <div className="text-base font-extrabold">{fmtINR(result.net_payable)}</div>
+          <div className="text-[10px] text-emerald-100">After hold period (H3)</div>
+        </div>
+      </div>
+
+      {Object.keys(factors).length > 0 && (
+        <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+          <div className="text-[11px] font-semibold text-slate-700 mb-1.5">
+            Internal Team Handling Credit on This Partner Case (H5)
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {Object.entries(factors).map(([dept, factor]) => (
+              <div key={dept} className="rounded bg-slate-50 border border-slate-100 px-2 py-1.5 flex items-center justify-between">
+                <span className="text-[11px] text-slate-600">{humanizeKey(dept)}</span>
+                <span className="text-[11px] font-bold text-teal-700">{Math.round(Number(factor) * 100)}%</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {Array.isArray(result.reasons) && result.reasons.length > 0 && (
+        <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-[11px] text-rose-700">
+          {result.reasons.join(' · ')}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PolicyV11Hub() {
   const [subTab, setSubTab] = useState('part_e');
   const token = localStorage.getItem('token');
@@ -301,9 +468,7 @@ export default function PolicyV11Hub() {
                 <div><label className="font-semibold block mb-1">Walk-ins Converted to Paid</label><input type="number" value={eWalkins} onChange={e => setEWalkins(e.target.value)} className="w-full h-8 px-2 border rounded" /></div>
               )}
               <Button size="sm" onClick={runPartE} className="bg-teal-700 text-white h-8 text-xs">Calculate Part E Incentive</Button>
-              {eResult && (
-                <pre className="p-2.5 rounded bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto">{JSON.stringify(eResult, null, 2)}</pre>
-              )}
+              {eResult && <PolicyResultPanel title="Part E · Role Incentive Result" data={eResult} />}
             </CardContent>
           </Card>
 
@@ -323,9 +488,7 @@ export default function PolicyV11Hub() {
                 <label className="flex items-center gap-1.5"><input type="checkbox" checked={splitMentor} onChange={e => setSplitMentor(e.target.checked)} /> Senior Mentor (+10% extra)</label>
               </div>
               <Button size="sm" onClick={runCreditSplit} className="bg-teal-700 text-white h-8 text-xs">Calculate E12 Split</Button>
-              {splitResult && (
-                <pre className="p-2.5 rounded bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto">{JSON.stringify(splitResult, null, 2)}</pre>
-              )}
+              {splitResult && <PolicyResultPanel title="Part E12 · Shared Deal & Credit Split" data={splitResult} />}
             </CardContent>
           </Card>
 
@@ -373,7 +536,7 @@ export default function PolicyV11Hub() {
               {fStream === 'f5_certification' && <input type="number" value={fCertFee} onChange={e => setFCertFee(e.target.value)} placeholder="Cert Fee (₹)" className="h-8 px-2 border rounded" />}
             </div>
             <Button size="sm" onClick={runPartF} className="bg-teal-700 text-white h-8 text-xs">Calculate Part F Stream</Button>
-            {fResult && <pre className="p-2.5 rounded bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto">{JSON.stringify(fResult, null, 2)}</pre>}
+            {fResult && <PolicyResultPanel title="Part F · Day-1 Open Stream Result" data={fResult} />}
           </CardContent>
         </Card>
       )}
@@ -401,7 +564,10 @@ export default function PolicyV11Hub() {
             </div>
             <Button size="sm" onClick={runPartG} className="bg-teal-700 text-white h-8 text-xs">Calculate Part G Awards &amp; Reserve</Button>
             {(gStarResult || gLoyaltyResult) && (
-              <pre className="p-2.5 rounded bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto">{JSON.stringify({ star_of_the_month: gStarResult, loyalty_reserve: gLoyaltyResult }, null, 2)}</pre>
+              <div className="space-y-3">
+                {gStarResult && <PolicyResultPanel title="G1 · Star of the Month Score (100 pts)" data={gStarResult} />}
+                {gLoyaltyResult && <PolicyResultPanel title="G2 · Annual Loyalty Reserve Payout" data={gLoyaltyResult} />}
+              </div>
             )}
           </CardContent>
         </Card>
@@ -427,7 +593,7 @@ export default function PolicyV11Hub() {
               <input type="number" value={hYtd} onChange={e => setHYtd(e.target.value)} placeholder="Paid YTD (₹)" className="h-8 px-2 border rounded" />
             </div>
             <Button size="sm" onClick={runPartH} className="bg-teal-700 text-white h-8 text-xs">Calculate Partner Commission</Button>
-            {hResult && <pre className="p-2.5 rounded bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto">{JSON.stringify(hResult, null, 2)}</pre>}
+            {hResult && <PartHResultCard result={hResult} />}
           </CardContent>
         </Card>
       )}
@@ -446,7 +612,7 @@ export default function PolicyV11Hub() {
               <input type="number" value={iReserveAmt} onChange={e => setIReserveAmt(e.target.value)} placeholder="Loyalty Reserve (₹)" className="h-8 px-2 border rounded" />
             </div>
             <Button size="sm" onClick={runPartI} className="bg-teal-700 text-white h-8 text-xs">Simulate Exit Settlement</Button>
-            {iResult && <pre className="p-2.5 rounded bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto">{JSON.stringify(iResult, null, 2)}</pre>}
+            {iResult && <PolicyResultPanel title="Part I · Exit Settlement & Safeguards" data={iResult} />}
           </CardContent>
         </Card>
       )}
@@ -464,7 +630,10 @@ export default function PolicyV11Hub() {
               </div>
               <Button size="sm" onClick={runPartJAndAnn2} className="bg-teal-700 text-white h-8 text-xs">Test Dispute SLA &amp; Annexure 2 (88.9 Sales)</Button>
               {(jDisputeResult || ann2Result) && (
-                <pre className="p-2.5 rounded bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto">{JSON.stringify({ dispute_timeline: jDisputeResult, annexure_2_sales_october: ann2Result }, null, 2)}</pre>
+                <div className="space-y-3">
+                  {jDisputeResult && <PolicyResultPanel title="Part J · Dispute SLA Timeline" data={jDisputeResult} />}
+                  {ann2Result && <PolicyResultPanel title="Annexure 2 · Worked Monthly Scorecard" data={ann2Result} />}
+                </div>
               )}
             </CardContent>
           </Card>

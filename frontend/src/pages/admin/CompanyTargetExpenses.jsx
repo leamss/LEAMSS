@@ -458,7 +458,11 @@ export default function CompanyTargetExpenses() {
   ];
 
   const nrr = poolDetail?.nrr_summary || {};
-  const isNrrMode = (poolDetail?.pool_budget_mode || 'manual') === 'nrr_surplus';
+  const poolMode = poolDetail?.pool_budget_mode || 'manual';
+  const isNrrMode = poolMode === 'nrr_surplus';
+  const isPolicyV11Mode = poolMode === 'policy_v1_1';
+  const isAutoPoolMode = isNrrMode || isPolicyV11Mode;
+  const policyCSummary = nrr.policy_c || poolDetail?.policy_c || {};
   const targetNrr = Number(nrr.company_target_nrr ?? poolDetail?.company_target_nrr ?? 0);
   const actualNrr = Number(nrr.actual_nrr ?? poolDetail?.effective_actual_nrr ?? 0);
   const totalRevenue = Number(nrr.total_revenue ?? nrr.gross_collections ?? poolDetail?.effective_total_revenue ?? 0);
@@ -500,12 +504,14 @@ export default function CompanyTargetExpenses() {
               <h1 className="text-lg font-black text-slate-900">
                 Quarterly Company Target (NRR), Revenue &amp; Automated Expenses
               </h1>
-              <Badge className={`text-[10px] font-bold ${isNrrMode ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'}`}>
-                {isNrrMode ? 'NRR Surplus Auto-Pool' : 'Manual Fixed Budget'}
+              <Badge className={`text-[10px] font-bold ${isPolicyV11Mode ? 'bg-teal-700 text-white' : isNrrMode ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'}`}>
+                {isPolicyV11Mode ? 'Policy v1.1 (C2–C5 Profit)' : isNrrMode ? 'NRR Surplus Auto-Pool' : 'Manual Fixed Budget'}
               </Badge>
-              {isNrrMode && (
+              {isAutoPoolMode && (
                 <Badge className={`text-[10px] font-bold ${gateMet ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-800 border border-amber-300'}`}>
-                  {gateMet ? 'Target Surpassed — Pool Unlocked' : 'Gated — Below Target NRR'}
+                  {isPolicyV11Mode
+                    ? (gateMet ? 'Distributable Profit > 0 — Pool Unlocked' : 'No Pool (Distributable Profit ≤ 0)')
+                    : (gateMet ? 'Target Surpassed — Pool Unlocked' : 'Gated — Below Target NRR')}
                 </Badge>
               )}
             </div>
@@ -660,7 +666,9 @@ export default function CompanyTargetExpenses() {
                   <>
                     <div className="text-lg font-black font-mono text-teal-900 mt-1">₹{actualNrr.toLocaleString()}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
-                      Rev − Ref ₹{refundsDeducted.toLocaleString()} − Exp
+                      {isPolicyV11Mode
+                        ? `NRR (Rev − Ref ₹${refundsDeducted.toLocaleString()} − Pass-through)`
+                        : `Rev − Ref ₹${refundsDeducted.toLocaleString()} − Exp`}
                     </div>
                   </>
                 )}
@@ -680,10 +688,10 @@ export default function CompanyTargetExpenses() {
               {/* 5. Surplus / Remaining */}
               <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  {gateMet ? 'Surplus Above Target' : 'Remaining to Target'}
+                  {actualNrr >= targetNrr && targetNrr > 0 ? 'Surplus Above Target' : 'Remaining to Target'}
                 </div>
-                <div className={`text-lg font-black font-mono mt-1 ${gateMet ? 'text-emerald-700' : 'text-amber-700'}`}>
-                  {gateMet ? `+₹${surplus.toLocaleString()}` : `₹${shortfall.toLocaleString()}`}
+                <div className={`text-lg font-black font-mono mt-1 ${actualNrr >= targetNrr && targetNrr > 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {actualNrr >= targetNrr && targetNrr > 0 ? `+₹${surplus.toLocaleString()}` : `₹${shortfall.toLocaleString()}`}
                 </div>
                 <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                   {targetNrr > 0 ? `${achPct.toFixed(1)}% achieved` : 'Awaiting target'}
@@ -693,21 +701,25 @@ export default function CompanyTargetExpenses() {
               {/* 6. Calculated Growth Pool */}
               <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 shadow-2xs">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">
-                  Growth Pool ({sharePct}%)
+                  {isPolicyV11Mode
+                    ? `Growth Pool (${policyCSummary.funding_rate_pct ?? 20}% DP · 97% Net)`
+                    : `Growth Pool (${sharePct}%)`}
                 </div>
                 <div className="text-lg font-black font-mono text-emerald-900 mt-1">
                   ₹{(poolDetail?.total_pool_amount ?? 0).toLocaleString()}
                 </div>
                 <div className="text-[10px] text-emerald-700 mt-0.5">
-                  {isNrrMode ? (gateMet ? 'Auto-funded from surplus' : 'Gated at ₹0') : 'Manual fixed budget'}
+                  {isPolicyV11Mode
+                    ? (gateMet ? 'C2–C5 Profit Pool (3% Care Fund set aside)' : 'No Pool (DP ≤ 0)')
+                    : isNrrMode ? (gateMet ? 'Auto-funded from surplus' : 'Gated at ₹0') : 'Manual fixed budget'}
                 </div>
               </div>
             </div>
 
-            {isNrrMode && targetNrr > 0 && (
+            {isAutoPoolMode && targetNrr > 0 && (
               <Card className="p-4 border-slate-200 bg-white space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-mono text-slate-600">
-                  <span>Net Target Progress: ₹{actualNrr.toLocaleString()} / ₹{targetNrr.toLocaleString()}</span>
+                  <span>{isPolicyV11Mode ? 'NRR Target Progress' : 'Net Target Progress'}: ₹{actualNrr.toLocaleString()} / ₹{targetNrr.toLocaleString()}</span>
                   <span className="font-bold text-slate-900">{Math.min(999, achPct).toFixed(1)}%</span>
                 </div>
                 <Progress value={Math.min(100, achPct)} className="h-2.5" />
