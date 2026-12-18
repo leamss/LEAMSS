@@ -444,7 +444,7 @@ async def save_or_connect_integration(
         "google_ads", "linkedin", "whatsapp_business", "calendly", "zoom", "slack",
         "razorpay", "cashfree", "paypal", "quickbooks", "google_drive", "google_analytics",
         "google_search_console", "zapier", "make", "rest_api", "webhooks", "ai_tools",
-        "apollo", "hubspot", "odoo", "activecampaign", "custom"
+        "apollo", "hubspot", "odoo", "activecampaign", "axis_bank", "custom"
     ]
     provider = str(data.get("provider") or "").strip()
     is_custom = bool(

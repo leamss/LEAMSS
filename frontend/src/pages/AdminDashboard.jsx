@@ -18,7 +18,7 @@ import {
   Search, DollarSign, TrendingUp, CheckCircle, XCircle, Clock,
   MessageSquare, Filter, Calendar, RefreshCw, AlertTriangle, Copy, Mail, Gift,
   Menu, X, Bell, Loader2, CreditCard, BarChart3, Activity, Megaphone,
-  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Award, Scale
+  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Award, Scale, Building2
 } from 'lucide-react';
 import BulkOperations from '@/pages/BulkOperations';
 import SLATracker from '@/pages/SLATracker';
@@ -48,6 +48,7 @@ import FeeCalculator from '@/components/FeeCalculator';
 import FeeDatabaseManager from '@/components/FeeDatabaseManager';
 import RefundManager from '@/components/RefundManager';
 import RevenueDashboard from '@/components/RevenueDashboard';
+import AxisBankPaymentLedger from '@/components/AxisBankPaymentLedger';
 import { DeadlineOverviewWidget } from '@/components/DeadlineTracker';
 import IntakeFormBuilder from '@/components/IntakeFormBuilder';
 import ReportBuilder from '@/components/ReportBuilder';
@@ -1275,6 +1276,7 @@ const AdminDashboard = () => {
       defaultOpen: true,
       items: [
         { id: 'revenue-dashboard', icon: BarChart3, label: 'Revenue Dashboard', onClick: () => { setActiveTab('revenue-dashboard'); resetSelections(); } },
+        { id: 'axis-bank-ledger', icon: Building2, label: 'Axis Bank & Payment Ledger', onClick: () => { setActiveTab('axis-bank-ledger'); resetSelections(); } },
         { id: 'refund-manager', icon: XCircle, label: 'Refund Manager', onClick: () => { setActiveTab('refund-manager'); resetSelections(); } },
         { id: 'reminders', icon: Bell, label: 'Payment Reminders', onClick: () => { setActiveTab('reminders'); resetSelections(); } },
         { id: 'total-sales', icon: TrendingUp, label: 'Sales Report', onClick: () => { setActiveTab('total-sales'); resetSelections(); } },
@@ -1420,6 +1422,7 @@ const AdminDashboard = () => {
       'approval-center': 'Unified Approval Center',
       'refund-manager': 'Refund Manager',
       'revenue-dashboard': 'Revenue Dashboard',
+      'axis-bank-ledger': 'Axis Bank & Payment Ledger',
       'report-builder': 'Custom Report Builder',
       'email-digest': 'Email Digest',
       'pre-assessments': 'Pre-Assessment Queue',
@@ -3067,6 +3070,7 @@ const AdminDashboard = () => {
 )}
           {activeTab === 'refund-manager' && <RefundManager token={localStorage.getItem('token')} />}
           {activeTab === 'revenue-dashboard' && <RevenueDashboard token={localStorage.getItem('token')} />}
+          {activeTab === 'axis-bank-ledger' && <AxisBankPaymentLedger token={localStorage.getItem('token')} />}
           {activeTab === 'report-builder' && <ReportBuilder token={localStorage.getItem('token')} />}
           {activeTab === 'email-digest' && <EmailDigest token={localStorage.getItem('token')} />}
           {activeTab === 'fee-calculator' && <FeeCalculator token={localStorage.getItem('token')} role="admin" />}
