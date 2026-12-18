@@ -37,6 +37,11 @@ class _FakeCollection:
                     return False
                 if "$ne" in v and doc.get(k) == v["$ne"]:
                     return False
+                if "$regex" in v:
+                    import re
+                    flags = re.IGNORECASE if "i" in (v.get("$options") or "") else 0
+                    if not re.search(v["$regex"], str(doc.get(k) or ""), flags):
+                        return False
             elif doc.get(k) != v:
                 return False
         return True
@@ -158,3 +163,78 @@ async def test_campaign_lifecycle_send_and_tracking():
         assert stats["total_campaigns"] == 1
         assert stats["sent_campaigns"] == 1
         assert stats["open_rate"] == 100.0
+
+
+@pytest.mark.asyncio
+async def test_crm_and_navratri_segregation():
+    fake_unsubs = _FakeCollection()
+    fake_users = _FakeCollection([
+        {"id": "u1", "email": "client@example.com", "name": "Client One", "role": "client", "status": "active"},
+    ])
+    fake_leads = _FakeCollection([
+        {
+            "id": "l1", "email": "paid_res@example.com", "name": "Paid Res",
+            "payment_status": "paid", "resume_url": "https://cdn.example.com/cv.pdf",
+            "status": "qualified", "source": "website", "country": "Australia",
+        },
+        {
+            "id": "l2", "email": "paid_nores@example.com", "name": "Paid NoRes",
+            "payment_status": "paid", "resume_url": "",
+            "status": "contacted", "source": "whatsapp", "country": "Canada",
+        },
+        {
+            "id": "l3", "email": "unpaid@example.com", "name": "Unpaid",
+            "payment_status": "unpaid", "status": "new", "source": "website", "country": "Australia",
+        },
+    ])
+    fake_pas = _FakeCollection([
+        {"id": "pa1", "client_email": "pa_paid@example.com", "client_name": "PA Paid", "fee_payment_status": "paid", "country": "Australia"},
+        {"id": "pa2", "client_email": "pa_unpaid@example.com", "client_name": "PA Unpaid", "fee_payment_status": "unpaid", "country": "Canada"},
+    ])
+    fake_cases = _FakeCollection([
+        {"id": "c1", "client_email": "case_act@example.com", "client_name": "Case Active", "status": "active", "country": "Australia"},
+    ])
+
+    admin_user = {"id": "admin-1", "email": "admin@leamss.com", "name": "Rohit", "role": "admin"}
+
+    with (
+        patch.object(camp_mod, "email_unsubscribes_col", fake_unsubs),
+        patch.object(camp_mod, "users_col", fake_users),
+        patch.object(camp_mod, "leads_col", fake_leads),
+        patch.object(camp_mod, "pre_assessments_col", fake_pas),
+        patch.object(camp_mod, "cases_col", fake_cases),
+    ):
+        segs = await camp_mod.get_audience_segments(current_user=admin_user)
+        assert segs["navratri"]["all"] == 3
+        assert segs["navratri"]["paid_resume_received"] == 1
+        assert segs["navratri"]["paid_resume_pending"] == 1
+        assert segs["navratri"]["unpaid"] == 1
+        assert segs["pre_assessments"] == 2
+        assert segs["cases"] == 1
+
+        au_leads = await camp_mod.preview_audience(
+            target_audience="leads",
+            target_roles=None,
+            lead_status=None,
+            source="website",
+            country="AU",
+            navratri_status=None,
+            pa_stage=None,
+            case_status=None,
+            current_user=admin_user,
+        )
+        assert au_leads["count"] == 2
+
+        pa_paid = await camp_mod.preview_audience(
+            target_audience="pre_assessments",
+            target_roles=None,
+            lead_status=None,
+            source=None,
+            country=None,
+            navratri_status=None,
+            pa_stage="paid",
+            case_status=None,
+            current_user=admin_user,
+        )
+        assert pa_paid["count"] == 1
+        assert pa_paid["sample"][0]["email"] == "pa_paid@example.com"

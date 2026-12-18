@@ -14,7 +14,7 @@ import {
   Mail, Plus, Send, Trash2, Edit, Copy, Eye, BarChart3, Users,
   MousePointerClick, MailOpen, Ban, ArrowLeft, Search, Monitor,
   Smartphone, Sparkles, CheckCircle2, Clock, AlertTriangle, Loader2,
-  FlaskConical, RefreshCw,
+  FlaskConical, RefreshCw, Upload, Filter, Layers,
 } from 'lucide-react';
 
 const BACKEND_URL =
@@ -103,6 +103,15 @@ const PLACEHOLDERS = [
   { token: '{{unsubscribe_url}}', label: 'Unsubscribe Link' },
 ];
 
+const EMPTY_FILTERS = {
+  lead_status: 'all',
+  source: 'all',
+  country: 'all',
+  navratri_status: 'all',
+  pa_stage: 'all',
+  case_status: 'all',
+};
+
 const EMPTY_FORM = {
   id: null,
   name: '',
@@ -111,6 +120,7 @@ const EMPTY_FORM = {
   preheader: '',
   body: '',
   target_audience: 'all',
+  audience_filters: { ...EMPTY_FILTERS },
   custom_emails_text: '',
   scheduled_at: '',
 };
@@ -142,6 +152,7 @@ export default function EmailMarketingHub() {
     email_provider_configured: false,
   });
   const [unsubscribes, setUnsubscribes] = useState([]);
+  const [segments, setSegments] = useState(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
@@ -162,14 +173,16 @@ export default function EmailMarketingHub() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [campRes, statsRes, unsubRes] = await Promise.all([
+      const [campRes, statsRes, unsubRes, segRes] = await Promise.all([
         axios.get(`${API}/campaigns/`, auth),
         axios.get(`${API}/campaigns/stats/overview`, auth),
         axios.get(`${API}/campaigns/unsubscribes`, auth),
+        axios.get(`${API}/campaigns/audience/segments`, auth).catch(() => ({ data: null })),
       ]);
       setCampaigns(Array.isArray(campRes.data) ? campRes.data : []);
       setStats(statsRes.data || {});
       setUnsubscribes(Array.isArray(unsubRes.data) ? unsubRes.data : []);
+      if (segRes?.data) setSegments(segRes.data);
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to load email marketing data');
     } finally {
@@ -197,10 +210,19 @@ export default function EmailMarketingHub() {
       return;
     }
     let cancelled = false;
+    const f = form.audience_filters || {};
     axios
       .get(`${API}/campaigns/audience/preview`, {
         ...auth,
-        params: { target_audience: form.target_audience },
+        params: {
+          target_audience: form.target_audience,
+          lead_status: f.lead_status,
+          source: f.source,
+          country: f.country,
+          navratri_status: f.navratri_status,
+          pa_stage: f.pa_stage,
+          case_status: f.case_status,
+        },
       })
       .then((res) => {
         if (!cancelled) setAudiencePreview(res.data);
@@ -209,7 +231,7 @@ export default function EmailMarketingHub() {
     return () => {
       cancelled = true;
     };
-  }, [tab, form.target_audience, form.custom_emails_text, auth]);
+  }, [tab, form.target_audience, form.audience_filters, form.custom_emails_text, auth]);
 
   const filteredCampaigns = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -223,8 +245,12 @@ export default function EmailMarketingHub() {
     });
   }, [campaigns, search, statusFilter]);
 
-  const openNewBuilder = () => {
-    setForm(EMPTY_FORM);
+  const openNewBuilder = (presetAudience = 'all', presetFilters = {}) => {
+    setForm({
+      ...EMPTY_FORM,
+      target_audience: presetAudience,
+      audience_filters: { ...EMPTY_FILTERS, ...presetFilters },
+    });
     setTab('builder');
   };
 
@@ -237,12 +263,36 @@ export default function EmailMarketingHub() {
       preheader: c.preheader || '',
       body: c.body || '',
       target_audience: c.target_audience || 'all',
+      audience_filters: { ...EMPTY_FILTERS, ...(c.audience_filters || {}) },
       custom_emails_text: Array.isArray(c.custom_emails)
         ? c.custom_emails.map((x) => (typeof x === 'string' ? x : x.email)).join('\n')
         : '',
       scheduled_at: c.scheduled_at ? c.scheduled_at.slice(0, 16) : '',
     });
     setTab('builder');
+  };
+
+  const handleCsvUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const matches = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
+      const unique = Array.from(new Set(matches.map((m) => m.trim())));
+      if (unique.length === 0) {
+        toast.error('No valid email addresses found in file');
+        return;
+      }
+      setForm((prev) => ({
+        ...prev,
+        target_audience: 'custom',
+        custom_emails_text: unique.join('\n'),
+      }));
+      toast.success(`Imported ${unique.length} unique emails from ${file.name}`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const applyPreset = (key) => {
@@ -284,6 +334,7 @@ export default function EmailMarketingHub() {
         preheader: form.preheader.trim(),
         body: form.body,
         target_audience: form.target_audience,
+        audience_filters: form.audience_filters || {},
         custom_emails: customEmails,
         scheduled_at: form.scheduled_at ? new Date(form.scheduled_at).toISOString() : null,
       };
@@ -481,10 +532,11 @@ export default function EmailMarketingHub() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <div className="flex items-center gap-2 border-b border-slate-200 pb-2 flex-wrap">
           {[
             { id: 'campaigns', label: 'Campaigns', icon: Mail },
             { id: 'builder', label: form.id ? 'Edit Campaign' : 'Campaign Builder', icon: Sparkles },
+            { id: 'audiences', label: 'CRM Audiences', icon: Layers },
             { id: 'unsubscribes', label: `Suppression List (${unsubscribes.length})`, icon: Ban },
           ].map((t) => (
             <Button
@@ -663,7 +715,7 @@ export default function EmailMarketingHub() {
               </div>
 
               <div>
-                <Label>Target Audience</Label>
+                <Label>Target Audience (CRM Segregated)</Label>
                 <Select
                   value={form.target_audience}
                   onValueChange={(v) => setForm({ ...form, target_audience: v })}
@@ -672,29 +724,196 @@ export default function EmailMarketingHub() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All Active Users</SelectItem>
+                    <SelectItem value="leads">CRM Enquiries / Leads</SelectItem>
+                    <SelectItem value="navratri">Navratri Offer Enquiries</SelectItem>
+                    <SelectItem value="pre_assessments">Pre-Assessments</SelectItem>
+                    <SelectItem value="cases">Active &amp; All Cases</SelectItem>
                     <SelectItem value="clients">Clients Only</SelectItem>
                     <SelectItem value="partners">Partners Only</SelectItem>
-                    <SelectItem value="leads">Marketing Leads</SelectItem>
-                    <SelectItem value="custom">Custom Email List</SelectItem>
+                    <SelectItem value="all">All Active Users</SelectItem>
+                    <SelectItem value="custom">Custom Email List / CSV</SelectItem>
                   </SelectContent>
                 </Select>
-                <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500">
-                  <Users className="h-3.5 w-3.5 text-[#2a777a]" />
-                  <span>
-                    Estimated recipients: <strong className="text-slate-800">{audiencePreview.count}</strong>
-                  </span>
-                  {audiencePreview.unsubscribed_excluded > 0 && (
-                    <span className="text-amber-600">
-                      ({audiencePreview.unsubscribed_excluded} unsubscribed excluded)
+
+                {/* Dynamic CRM Sub-Filters */}
+                {(form.target_audience === 'leads' ||
+                  form.target_audience === 'navratri' ||
+                  form.target_audience === 'pre_assessments' ||
+                  form.target_audience === 'cases') && (
+                  <div className="mt-3 p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <Filter className="h-3.5 w-3.5 text-[#2a777a]" />
+                      <span>Segment Filters</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {form.target_audience === 'leads' && (
+                        <>
+                          <Select
+                            value={form.audience_filters?.lead_status || 'all'}
+                            onValueChange={(v) =>
+                              setForm({ ...form, audience_filters: { ...form.audience_filters, lead_status: v } })
+                            }
+                          >
+                            <SelectTrigger className="h-8 text-xs bg-white">
+                              <SelectValue placeholder="Lead Status" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="all">All Lead Statuses</SelectItem>
+                              <SelectItem value="new">New</SelectItem>
+                              <SelectItem value="contacted">Contacted</SelectItem>
+                              <SelectItem value="qualified">Qualified</SelectItem>
+                              <SelectItem value="converted">Converted</SelectItem>
+                              <SelectItem value="lost">Lost</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Select
+                            value={form.audience_filters?.source || 'all'}
+                            onValueChange={(v) =>
+                              setForm({ ...form, audience_filters: { ...form.audience_filters, source: v } })
+                            }
+                          >
+                            <SelectTrigger className="h-8 text-xs bg-white">
+                              <SelectValue placeholder="Enquiry Source" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="all">All Enquiry Sources</SelectItem>
+                              <SelectItem value="website">Website</SelectItem>
+                              <SelectItem value="whatsapp">WhatsApp</SelectItem>
+                              <SelectItem value="google_ads">Google Ads</SelectItem>
+                              <SelectItem value="facebook">Facebook</SelectItem>
+                              <SelectItem value="instagram">Instagram</SelectItem>
+                              <SelectItem value="referral">Referral</SelectItem>
+                              <SelectItem value="walk_in">Walk-in</SelectItem>
+                              <SelectItem value="manual">Manual</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </>
+                      )}
+
+                      {form.target_audience === 'navratri' && (
+                        <Select
+                          value={form.audience_filters?.navratri_status || 'all'}
+                          onValueChange={(v) =>
+                            setForm({ ...form, audience_filters: { ...form.audience_filters, navratri_status: v } })
+                          }
+                        >
+                          <SelectTrigger className="h-8 text-xs bg-white">
+                            <SelectValue placeholder="Navratri Category" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Navratri Enquiries</SelectItem>
+                            <SelectItem value="paid_resume_received">Paid &amp; Resume Received</SelectItem>
+                            <SelectItem value="paid_resume_pending">Paid &amp; Resume Pending</SelectItem>
+                            <SelectItem value="unpaid">Unpaid / Payment Pending</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+
+                      {form.target_audience === 'pre_assessments' && (
+                        <Select
+                          value={form.audience_filters?.pa_stage || 'all'}
+                          onValueChange={(v) =>
+                            setForm({ ...form, audience_filters: { ...form.audience_filters, pa_stage: v } })
+                          }
+                        >
+                          <SelectTrigger className="h-8 text-xs bg-white">
+                            <SelectValue placeholder="PA Stage / Payment" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Pre-Assessments</SelectItem>
+                            <SelectItem value="paid">Fee Paid</SelectItem>
+                            <SelectItem value="unpaid">Fee Unpaid</SelectItem>
+                            <SelectItem value="approved">Approved</SelectItem>
+                            <SelectItem value="pending">Pending</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+
+                      {form.target_audience === 'cases' && (
+                        <Select
+                          value={form.audience_filters?.case_status || 'all'}
+                          onValueChange={(v) =>
+                            setForm({ ...form, audience_filters: { ...form.audience_filters, case_status: v } })
+                          }
+                        >
+                          <SelectTrigger className="h-8 text-xs bg-white">
+                            <SelectValue placeholder="Case Status" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Cases</SelectItem>
+                            <SelectItem value="active">Active</SelectItem>
+                            <SelectItem value="pending">Pending</SelectItem>
+                            <SelectItem value="completed">Completed</SelectItem>
+                            <SelectItem value="on_hold">On Hold</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+
+                      <Select
+                        value={form.audience_filters?.country || 'all'}
+                        onValueChange={(v) =>
+                          setForm({ ...form, audience_filters: { ...form.audience_filters, country: v } })
+                        }
+                      >
+                        <SelectTrigger className="h-8 text-xs bg-white">
+                          <SelectValue placeholder="Country" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Countries</SelectItem>
+                          <SelectItem value="AU">Australia</SelectItem>
+                          <SelectItem value="CA">Canada</SelectItem>
+                          <SelectItem value="UK">United Kingdom</SelectItem>
+                          <SelectItem value="DE">Germany</SelectItem>
+                          <SelectItem value="US">United States</SelectItem>
+                          <SelectItem value="NZ">New Zealand</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-2 space-y-1">
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <Users className="h-3.5 w-3.5 text-[#2a777a]" />
+                    <span>
+                      Estimated recipients: <strong className="text-slate-800">{audiencePreview.count}</strong>
                     </span>
+                    {audiencePreview.unsubscribed_excluded > 0 && (
+                      <span className="text-amber-600">
+                        ({audiencePreview.unsubscribed_excluded} unsubscribed excluded)
+                      </span>
+                    )}
+                  </div>
+                  {(audiencePreview.sample || []).length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {audiencePreview.sample.slice(0, 4).map((s) => (
+                        <span
+                          key={s.email}
+                          className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200"
+                        >
+                          {s.name ? `${s.name} (${s.email})` : s.email}
+                        </span>
+                      ))}
+                      {audiencePreview.count > 4 && (
+                        <span className="text-[11px] px-2 py-0.5 text-slate-400">
+                          +{audiencePreview.count - 4} more
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
 
               {form.target_audience === 'custom' && (
-                <div>
-                  <Label>Custom Recipient Emails (comma or newline separated)</Label>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Label>Custom Recipient Emails (comma or newline separated)</Label>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2a777a] hover:underline cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload CSV / TXT
+                      <input type="file" accept=".csv,.txt" className="hidden" onChange={handleCsvUpload} />
+                    </label>
+                  </div>
                   <Textarea
                     rows={3}
                     value={form.custom_emails_text}
@@ -823,7 +1042,103 @@ export default function EmailMarketingHub() {
           </div>
         )}
 
-        {/* TAB 3: SUPPRESSION / UNSUBSCRIBES */}
+        {/* TAB 3: CRM AUDIENCES */}
+        {tab === 'audiences' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">Segregated CRM Email Lists</h2>
+              <p className="text-sm text-slate-500">
+                Click any CRM segment below to launch a targeted email campaign with live deduplication and opt-out protection.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                {
+                  title: 'Navratri Offer — All',
+                  count: segments?.navratri?.all ?? 0,
+                  desc: 'All Navratri offer enquiries with email',
+                  audience: 'navratri',
+                  filters: { navratri_status: 'all' },
+                  accent: 'border-l-4 border-l-orange-500',
+                },
+                {
+                  title: 'Navratri — Paid + Resume',
+                  count: segments?.navratri?.paid_resume_received ?? 0,
+                  desc: 'Paid & resume uploaded (ready for report)',
+                  audience: 'navratri',
+                  filters: { navratri_status: 'paid_resume_received' },
+                  accent: 'border-l-4 border-l-emerald-500',
+                },
+                {
+                  title: 'Navratri — Paid (No Resume)',
+                  count: segments?.navratri?.paid_resume_pending ?? 0,
+                  desc: 'Paid, awaiting resume upload reminder',
+                  audience: 'navratri',
+                  filters: { navratri_status: 'paid_resume_pending' },
+                  accent: 'border-l-4 border-l-amber-500',
+                },
+                {
+                  title: 'Navratri — Unpaid',
+                  count: segments?.navratri?.unpaid ?? 0,
+                  desc: 'Unpaid / payment pending enquiries',
+                  audience: 'navratri',
+                  filters: { navratri_status: 'unpaid' },
+                  accent: 'border-l-4 border-l-rose-500',
+                },
+                {
+                  title: 'CRM Enquiries / Leads',
+                  count: segments?.leads ?? 0,
+                  desc: 'Filterable by status, source & country',
+                  audience: 'leads',
+                  filters: {},
+                  accent: 'border-l-4 border-l-[#2a777a]',
+                },
+                {
+                  title: 'Pre-Assessments',
+                  count: segments?.pre_assessments ?? 0,
+                  desc: 'Filterable by paid/unpaid, stage & country',
+                  audience: 'pre_assessments',
+                  filters: {},
+                  accent: 'border-l-4 border-l-blue-500',
+                },
+                {
+                  title: 'Active & All Cases',
+                  count: segments?.cases ?? 0,
+                  desc: 'Filterable by case status & country',
+                  audience: 'cases',
+                  filters: {},
+                  accent: 'border-l-4 border-l-indigo-500',
+                },
+                {
+                  title: 'Clients & Partners',
+                  count: (segments?.clients ?? 0) + (segments?.partners ?? 0),
+                  desc: `${segments?.clients ?? 0} Clients · ${segments?.partners ?? 0} Partners`,
+                  audience: 'clients',
+                  filters: {},
+                  accent: 'border-l-4 border-l-slate-500',
+                },
+              ].map((seg) => (
+                <Card key={seg.title} className={`p-4 border-slate-200 flex flex-col justify-between ${seg.accent}`}>
+                  <div>
+                    <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">{seg.title}</p>
+                    <p className="text-3xl font-bold text-slate-900 mt-1 tabular-nums">{seg.count}</p>
+                    <p className="text-xs text-slate-500 mt-1">{seg.desc}</p>
+                  </div>
+                  <Button
+                    size="sm"
+                    className="mt-4 w-full bg-[#2a777a] hover:bg-[#1d5658] text-white"
+                    onClick={() => openNewBuilder(seg.audience, seg.filters)}
+                  >
+                    <Send className="h-3.5 w-3.5 mr-1.5" /> Compose Email
+                  </Button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: SUPPRESSION / UNSUBSCRIBES */}
         {tab === 'unsubscribes' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <Card className="p-5 border-slate-200 h-fit">

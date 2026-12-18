@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from core.auth import get_current_user
 from core.database import db
+from core.navratri_automation import get_navratri_category
 from core.rbac.dependencies import require_any_permission
 from services.email_service import RESEND_KEY_ENV, send_email
 
@@ -25,6 +26,8 @@ campaign_recipients_col = db["campaign_recipients"]
 email_unsubscribes_col = db["email_unsubscribes"]
 users_col = db["users"]
 leads_col = db["leads"]
+pre_assessments_col = db["pre_assessments"]
+cases_col = db["cases"]
 
 # Phase 21.N — RBAC migration
 _CAMP_VIEW = require_any_permission("campaign.view.all", "marketing.view.all", "content.view.all", _legacy_role="admin")
@@ -147,12 +150,35 @@ async def _get_unsubscribed_set() -> set[str]:
     return {d["email"].strip().lower() for d in docs if d.get("email")}
 
 
+def _matches_country(doc: Dict[str, Any], country_filter: Optional[str]) -> bool:
+    if not country_filter or country_filter == "all":
+        return True
+    cf = country_filter.strip().lower()
+    aliases = {
+        "au": {"au", "aus", "australia"},
+        "ca": {"ca", "can", "canada"},
+        "uk": {"uk", "gb", "united kingdom", "england"},
+        "de": {"de", "deu", "germany"},
+        "us": {"us", "usa", "united states"},
+        "nz": {"nz", "nzl", "new zealand"},
+    }
+    accepted = aliases.get(cf, {cf})
+    for key in ("country", "country_of_interest", "target_country", "country_code"):
+        val = str(doc.get(key) or "").strip().lower()
+        if val in accepted or any(a in val for a in accepted if len(a) > 2):
+            return True
+    return False
+
+
 async def _resolve_recipients(
     target_audience: str,
     target_roles: Optional[List[str]] = None,
     custom_emails: Optional[List[Any]] = None,
+    audience_filters: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Resolve deduplicated recipients and count excluded unsubscribes."""
+    """Resolve deduplicated CRM recipients across Users, Leads, Navratri, Pre-Assessments, Cases, or Custom lists."""
+    filters = audience_filters or {}
+    country_filter = filters.get("country")
     raw: List[Dict[str, Any]] = []
 
     if target_audience == "custom":
@@ -163,20 +189,87 @@ async def _resolve_recipients(
                     raw.append({"email": email, "name": email.split("@")[0]})
             elif isinstance(item, dict) and item.get("email") and "@" in item["email"]:
                 raw.append({"email": item["email"].strip(), "name": (item.get("name") or "").strip()})
+
     elif target_audience == "leads":
-        leads = await leads_col.find({}, {"_id": 0, "email": 1, "name": 1, "id": 1}).to_list(2000)
+        query: Dict[str, Any] = {}
+        lead_status = filters.get("lead_status")
+        source = filters.get("source")
+        if lead_status and lead_status != "all":
+            query["status"] = lead_status
+        if source and source != "all":
+            query["source"] = {"$regex": re.escape(source.strip()), "$options": "i"}
+        leads = await leads_col.find(
+            query,
+            {"_id": 0, "email": 1, "name": 1, "id": 1, "country": 1, "country_of_interest": 1},
+        ).to_list(3000)
         for lead in leads:
-            if lead.get("email") and "@" in lead["email"]:
+            if lead.get("email") and "@" in lead["email"] and _matches_country(lead, country_filter):
                 raw.append({"email": lead["email"].strip(), "name": lead.get("name", ""), "lead_id": lead.get("id")})
+
+    elif target_audience == "navratri":
+        nav_status = filters.get("navratri_status")
+        leads = await leads_col.find({}, {"_id": 0}).to_list(3000)
+        for lead in leads:
+            if not (lead.get("email") and "@" in lead["email"]):
+                continue
+            if not _matches_country(lead, country_filter):
+                continue
+            cat = get_navratri_category(lead)
+            if nav_status and nav_status != "all" and cat != nav_status:
+                continue
+            raw.append({
+                "email": lead["email"].strip(),
+                "name": lead.get("name", ""),
+                "lead_id": lead.get("id"),
+                "segment": cat,
+            })
+
+    elif target_audience == "pre_assessments":
+        pa_stage = filters.get("pa_stage")
+        pas = await pre_assessments_col.find(
+            {},
+            {"_id": 0, "id": 1, "client_email": 1, "client_name": 1, "stage": 1, "fee_payment_status": 1, "country": 1, "target_country": 1},
+        ).to_list(3000)
+        for pa in pas:
+            email = (pa.get("client_email") or "").strip()
+            if not email or "@" not in email:
+                continue
+            if not _matches_country(pa, country_filter):
+                continue
+            if pa_stage and pa_stage != "all":
+                if pa_stage in ("paid", "unpaid"):
+                    if (pa.get("fee_payment_status") or "").lower() != pa_stage:
+                        continue
+                elif (pa.get("stage") or "").lower() != pa_stage.lower():
+                    continue
+            raw.append({"email": email, "name": pa.get("client_name", ""), "pa_id": pa.get("id")})
+
+    elif target_audience == "cases":
+        case_status = filters.get("case_status")
+        case_query: Dict[str, Any] = {}
+        if case_status and case_status != "all":
+            case_query["status"] = case_status
+        cases = await cases_col.find(
+            case_query,
+            {"_id": 0, "id": 1, "client_email": 1, "client_name": 1, "status": 1, "country": 1, "target_country": 1},
+        ).to_list(3000)
+        for c in cases:
+            email = (c.get("client_email") or "").strip()
+            if not email or "@" not in email:
+                continue
+            if not _matches_country(c, country_filter):
+                continue
+            raw.append({"email": email, "name": c.get("client_name", ""), "case_id": c.get("id")})
+
     else:
-        query: Dict[str, Any] = {"status": "active"}
+        query = {"status": "active"}
         if target_audience == "clients":
             query["role"] = "client"
         elif target_audience == "partners":
             query["role"] = "partner"
         if target_roles:
             query["role"] = {"$in": target_roles}
-        users = await users_col.find(query, {"_id": 0, "email": 1, "name": 1, "id": 1, "role": 1}).to_list(2000)
+        users = await users_col.find(query, {"_id": 0, "email": 1, "name": 1, "id": 1, "role": 1}).to_list(3000)
         for u in users:
             if u.get("email") and "@" in u["email"]:
                 raw.append({"email": u["email"].strip(), "name": u.get("name", ""), "user_id": u.get("id")})
@@ -214,6 +307,7 @@ async def create_campaign(data: dict, current_user: dict = Depends(_CAMP_WRITE))
         "target_audience": data.get("target_audience", "all"),
         "target_roles": data.get("target_roles", []),
         "target_tags": data.get("target_tags", []),
+        "audience_filters": data.get("audience_filters", {}),
         "custom_emails": data.get("custom_emails", []),
         "template_key": data.get("template_key"),
         "status": "scheduled" if data.get("scheduled_at") else "draft",
@@ -286,16 +380,59 @@ async def campaign_stats(current_user: dict = Depends(_CAMP_VIEW)):
 async def preview_audience(
     target_audience: str = Query("all"),
     target_roles: Optional[str] = Query(None),
+    lead_status: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
+    country: Optional[str] = Query(None),
+    navratri_status: Optional[str] = Query(None),
+    pa_stage: Optional[str] = Query(None),
+    case_status: Optional[str] = Query(None),
     current_user: dict = Depends(_CAMP_VIEW),
 ):
-    """Preview recipient count and sample for a target audience segment."""
+    """Preview recipient count and sample for a target CRM audience segment."""
     roles_list = [r.strip() for r in target_roles.split(",") if r.strip()] if target_roles else []
-    resolved = await _resolve_recipients(target_audience, roles_list)
+    filters = {
+        "lead_status": lead_status,
+        "source": source,
+        "country": country,
+        "navratri_status": navratri_status,
+        "pa_stage": pa_stage,
+        "case_status": case_status,
+    }
+    resolved = await _resolve_recipients(target_audience, roles_list, audience_filters=filters)
     recipients = resolved["recipients"]
     return {
         "count": len(recipients),
         "unsubscribed_excluded": resolved["unsubscribed_excluded"],
         "sample": [{"email": r["email"], "name": r.get("name", "")} for r in recipients[:8]],
+    }
+
+
+@router.get("/audience/segments")
+async def get_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
+    """Return segregated CRM audience counts for quick targeting."""
+    all_users = await _resolve_recipients("all")
+    clients = await _resolve_recipients("clients")
+    partners = await _resolve_recipients("partners")
+    leads = await _resolve_recipients("leads")
+    nav_all = await _resolve_recipients("navratri")
+    nav_paid_resume = await _resolve_recipients("navratri", audience_filters={"navratri_status": "paid_resume_received"})
+    nav_paid_pending = await _resolve_recipients("navratri", audience_filters={"navratri_status": "paid_resume_pending"})
+    nav_unpaid = await _resolve_recipients("navratri", audience_filters={"navratri_status": "unpaid"})
+    pas = await _resolve_recipients("pre_assessments")
+    cases = await _resolve_recipients("cases")
+    return {
+        "all": len(all_users["recipients"]),
+        "clients": len(clients["recipients"]),
+        "partners": len(partners["recipients"]),
+        "leads": len(leads["recipients"]),
+        "navratri": {
+            "all": len(nav_all["recipients"]),
+            "paid_resume_received": len(nav_paid_resume["recipients"]),
+            "paid_resume_pending": len(nav_paid_pending["recipients"]),
+            "unpaid": len(nav_unpaid["recipients"]),
+        },
+        "pre_assessments": len(pas["recipients"]),
+        "cases": len(cases["recipients"]),
     }
 
 
@@ -502,6 +639,7 @@ async def send_campaign(campaign_id: str, request: Request, current_user: dict =
         target_audience=campaign.get("target_audience", "all"),
         target_roles=campaign.get("target_roles") or [],
         custom_emails=campaign.get("custom_emails") or [],
+        audience_filters=campaign.get("audience_filters") or {},
     )
     recipients = resolved["recipients"]
     base_url = str(request.base_url).rstrip("/")
