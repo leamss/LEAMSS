@@ -7,7 +7,15 @@ from core.attendance_activity_service import (
     compute_activity_summary,
     splice_activity_interval,
 )
-from core.attendance_logic import IST_TIMEZONE, compute_net_working_minutes
+from core.attendance_logic import (
+    IST_TIMEZONE,
+    compute_net_working_minutes,
+    classify_attendance_status,
+    compute_multi_session_gross_minutes,
+    compute_daily_overtime,
+    get_shift_inclusive_hours,
+    compute_productive_minutes_from_log,
+)
 from routers.attendance import (
     ActivityChangeRequest,
     AdminActivityAdjustRequest,
@@ -132,10 +140,104 @@ def test_net_working_minutes_accounts_for_spliced_personal_work():
         actual_break_minutes=45,
         personal_work_minutes=45,
     )
-    assert net["meal_break_minutes"] == 60
+    assert net["meal_break_minutes"] == 45
+    assert net["excess_break_minutes"] == 0
     assert net["personal_work_minutes"] == 45
     assert net["extra_required_minutes"] == 45
-    assert net["net_minutes"] == 435  # 7h 15m (45m short of 8h)
+    assert net["net_minutes"] == 495  # 540 - 0 excess break - 45 personal = 8h 15m
+
+
+def test_net_working_minutes_screenshot_case_and_excess_break():
+    # 9:41 AM to 3:34 PM = 353m gross, 31m tracked break (<= 1h included) -> 353m / 540m (9h)
+    net = compute_net_working_minutes(
+        gross_span_minutes=353,
+        meal_break_minutes=60,
+        exclude_meal_break=True,
+        actual_break_minutes=31,
+        personal_work_minutes=0,
+    )
+    assert net["meal_break_minutes"] == 31
+    assert net["excess_break_minutes"] == 0
+    assert net["net_minutes"] == 353
+
+    # 75m break -> 60m included + 15m excess deducted -> 525m / 540m (15m short of 9h)
+    net_excess = compute_net_working_minutes(
+        gross_span_minutes=540,
+        meal_break_minutes=60,
+        exclude_meal_break=True,
+        actual_break_minutes=75,
+        personal_work_minutes=0,
+    )
+    assert net_excess["meal_break_minutes"] == 60
+    assert net_excess["excess_break_minutes"] == 15
+    assert net_excess["net_minutes"] == 525
+
+    # OT calculation for 9h shift:
+    # 1m, 2m, 15m, 59m after 9h -> NOT marked as OT
+    for extra in (1, 2, 15, 59):
+        no_ot = compute_daily_overtime(540 + extra, daily_target_hours=9.0, grace_minutes=0, overtime_enabled=True)
+        assert no_ot["overtime_minutes"] == 0
+        assert no_ot["is_overtime"] is False
+
+    # >= 60m (1h+) after 9h -> marked as OT (e.g. 10h = 60m OT, 10h 30m = 90m OT)
+    ot = compute_daily_overtime(600, daily_target_hours=9.0, grace_minutes=0, overtime_enabled=True)
+    assert ot["daily_target_minutes"] == 540
+    assert ot["overtime_minutes"] == 60
+    assert ot["is_overtime"] is True
+
+    ot_more = compute_daily_overtime(630, daily_target_hours=9.0, grace_minutes=0, overtime_enabled=True)
+    assert ot_more["overtime_minutes"] == 90
+    assert ot_more["is_overtime"] is True
+
+    # All shifts (10-7, 11-8, 9:30-6:30) resolve to 9.0h even if DB had legacy 8.0
+    assert get_shift_inclusive_hours({"start_time": "10:00", "end_time": "19:00", "total_span_hours": 8.0}) == 9.0
+    assert get_shift_inclusive_hours({"start_time": "11:00", "end_time": "20:00", "total_span_hours": 8.0}) == 9.0
+    assert get_shift_inclusive_hours({"start_time": "09:30", "end_time": "18:30", "total_span_hours": 8.0}) == 9.0
+
+
+def test_half_day_and_multi_session_classification():
+    # Full day (>= 540m / 9h incl. 1h break)
+    full = classify_attendance_status(net_minutes=540, gross_minutes=540, daily_target_minutes=540)
+    assert full["status"] == "complete"
+    assert full["is_half_day"] is False
+    assert full["attendance_day_value"] == 1.0
+
+    # Half day (>= 300m / 5h incl. break, < 540m / 9h)
+    half = classify_attendance_status(net_minutes=300, gross_minutes=300, daily_target_minutes=540)
+    assert half["status"] == "half_day"
+    assert half["is_half_day"] is True
+    assert half["short_hours"] is True
+    assert half["attendance_day_value"] == 0.5
+
+    # Half day from >3 late marks (even if full 9h worked)
+    late_half = classify_attendance_status(net_minutes=540, gross_minutes=540, daily_target_minutes=540, force_half_day=True)
+    assert late_half["status"] == "half_day"
+    assert late_half["is_half_day"] is True
+    assert late_half["attendance_day_value"] == 0.5
+
+    # Short hours (< 300m / 5h incl. break)
+    short = classify_attendance_status(net_minutes=240, gross_minutes=240, daily_target_minutes=540)
+    assert short["status"] == "short_hours"
+    assert short["is_half_day"] is False
+    assert short["attendance_day_value"] == 0.0
+
+    # Multi-session gross minutes (excludes punched-out gap)
+    log = {
+        "punch_in_at": _ist(10, 0).isoformat(),
+        "sessions": [
+            {"session_number": 1, "punch_in_at": _ist(10, 0).isoformat(), "punch_out_at": _ist(15, 0).isoformat()},  # 300m
+            {"session_number": 2, "punch_in_at": _ist(16, 0).isoformat(), "punch_out_at": None},  # 120m up to 18:00
+        ],
+    }
+    assert compute_multi_session_gross_minutes(log, _ist(18, 0)) == 420
+
+    # Legacy single-session log (no sessions array)
+    legacy_log = {"punch_in_at": _ist(10, 0).isoformat()}
+    assert compute_multi_session_gross_minutes(legacy_log, _ist(15, 30)) == 330
+
+    # Weekly productive minutes: excludes actual break if taken; if 0m break, all gross is productive
+    assert compute_productive_minutes_from_log({"gross_minutes": 555, "actual_break_minutes": 31, "personal_work_minutes": 0}) == 524
+    assert compute_productive_minutes_from_log({"gross_minutes": 555, "actual_break_minutes": 0, "personal_work_minutes": 0}) == 555
 
 
 def test_request_schemas_accept_offline_and_activity_fields():

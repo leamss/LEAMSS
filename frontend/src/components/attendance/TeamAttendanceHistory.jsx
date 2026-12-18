@@ -512,6 +512,8 @@ export default function TeamAttendanceHistory() {
               >
                 <option value="all">All Statuses</option>
                 <option value="completed">Completed Shift</option>
+                <option value="complete">Full Day (Complete)</option>
+                <option value="half_day">Half Day (0.5d)</option>
                 <option value="in_progress">In Progress</option>
                 <option value="short_hours">Short Hours</option>
               </select>
@@ -795,9 +797,18 @@ export default function TeamAttendanceHistory() {
                           <p className="font-bold text-slate-900 font-mono text-xs">
                             {rec.work_hours_str}
                           </p>
-                          {rec.short_hours && (
+                          {(rec.status === 'half_day' || rec.is_half_day) ? (
+                            <Badge className="bg-orange-100 text-orange-800 text-[10px] mt-0.5 border border-orange-300">
+                              Half Day (0.5d)
+                            </Badge>
+                          ) : rec.short_hours ? (
                             <Badge className="bg-rose-100 text-rose-800 text-[10px] mt-0.5 border-rose-300">
-                              Short Hours (&lt;8h)
+                              Short Hours (&lt;5h)
+                            </Badge>
+                          ) : null}
+                          {rec.re_punch_count > 0 && (
+                            <Badge className="bg-sky-100 text-sky-800 text-[10px] mt-0.5 ml-1 border border-sky-300">
+                              {rec.re_punch_count + 1} Sessions
                             </Badge>
                           )}
                           {rec.is_overtime && rec.overtime_minutes > 0 && (
@@ -805,8 +816,8 @@ export default function TeamAttendanceHistory() {
                               +{rec.overtime_str} OT
                             </Badge>
                           )}
-                          {isComplete && !rec.short_hours && !rec.is_overtime && (
-                            <span className="text-[10px] text-emerald-700 font-medium">✓ 8h Target Met</span>
+                          {(isComplete || rec.status === 'complete') && !rec.short_hours && !rec.is_half_day && !rec.is_overtime && (
+                            <span className="text-[10px] text-emerald-700 font-medium">✓ 9h Target Met</span>
                           )}
                         </div>
                       </td>
