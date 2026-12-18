@@ -905,11 +905,16 @@ const MarketingDashboard = () => {
         {/* ===== CAMPAIGNS TAB ===== */}
         {activeTab === 'campaigns' && (
           <div className="space-y-6">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-lg font-semibold">Email Campaigns</h3>
-              <Button className="bg-[#2a777a] hover:bg-[#236466] text-white" onClick={() => setCampaignDialog({ open: true, data: { target_audience: 'all' }, mode: 'create' })} data-testid="create-campaign-btn">
-                <Plus className="h-4 w-4 mr-2" />New Campaign
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" onClick={() => navigate('/admin/marketing/email')}>
+                  <Mail className="h-4 w-4 mr-2" />Open Email Marketing Studio
+                </Button>
+                <Button className="bg-[#2a777a] hover:bg-[#236466] text-white" onClick={() => setCampaignDialog({ open: true, data: { target_audience: 'all' }, mode: 'create' })} data-testid="create-campaign-btn">
+                  <Plus className="h-4 w-4 mr-2" />New Campaign
+                </Button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

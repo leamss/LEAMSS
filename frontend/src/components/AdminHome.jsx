@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import {
   ClipboardList, Briefcase, Users, TrendingUp, ArrowRight,
   Sparkles, AlertCircle, CheckCircle, UserCheck, Package, DollarSign, Shield,
-  CalendarClock, Link2, UsersRound, MessageSquare
+  CalendarClock, Link2, UsersRound, MessageSquare, Mail
 } from 'lucide-react';
 import DropoffRecoveryWidget from '@/components/DropoffRecoveryWidget';
 import DocExpiryWidget from '@/components/DocExpiryWidget';
@@ -285,6 +285,7 @@ onClick={() => navigate('/admin/sales/standard-approvals')}              testId=
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {[
             { icon: MessageSquare, label: 'WhatsApp Live Chat', custom: () => navigate('/sales/whatsapp-chat'), accent: 'emerald' },
+            { icon: Mail, label: 'Email Marketing', custom: () => navigate('/admin/marketing/email'), accent: 'indigo' },
             { icon: ClipboardList, label: 'Pre-Assessments', tab: 'pre-assessments' },
             { icon: Briefcase, label: 'All Cases', tab: 'cases' },
             { icon: Users, label: 'Users', tab: 'users' },

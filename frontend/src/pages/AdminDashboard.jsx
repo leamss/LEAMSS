@@ -1391,6 +1391,7 @@ const AdminDashboard = () => {
       defaultOpen: true,
       items: [
         { id: 'marketing', icon: Megaphone, label: 'Marketing', onClick: () => navigate('/admin/marketing') },
+        { id: 'email-marketing', icon: Mail, label: 'Email Marketing', onClick: () => navigate('/admin/marketing/email') },
         { id: 'public-pages', icon: Globe, label: '🌐 Public Pages', onClick: () => navigate('/admin/public-pages') },
         { id: 'eligibility-scoring', icon: Calculator, label: '🎯 Eligibility Scoring', onClick: () => navigate('/admin/eligibility-scoring') },
         { id: 'visa-pathways', icon: Globe, label: '🗺️ Visa Pathways', onClick: () => navigate('/admin/visa-pathways') },

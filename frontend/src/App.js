@@ -23,6 +23,7 @@ import Tasks from '@/pages/portal/Tasks';
 import AnnouncementsPolicies from '@/pages/portal/AnnouncementsPolicies';
 import MyWorkspace from '@/pages/portal/MyWorkspace';
 import MarketingContentStudio from '@/pages/admin/MarketingContentStudio';
+import EmailMarketingHub from '@/pages/admin/EmailMarketingHub';
 import HRAnalyticsDashboard from '@/pages/admin/HRAnalyticsDashboard';
 import SEOToolsHub from '@/pages/admin/SEOToolsHub';
 import AEOToolsHub from '@/pages/admin/AEOToolsHub';
@@ -244,6 +245,16 @@ function App() {
           <Route path="/admin/marketing/content-studio" element={
             <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
               <MarketingContentStudio />
+            </RequirePermission>
+          } />
+          <Route path="/admin/marketing/email" element={
+            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+              <EmailMarketingHub />
+            </RequirePermission>
+          } />
+          <Route path="/portal/marketing/email" element={
+            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+              <EmailMarketingHub />
             </RequirePermission>
           } />
           {/* Phase 21 Slice 3 — SEO/AEO/GEO hubs */}

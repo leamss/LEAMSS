@@ -1,0 +1,160 @@
+"""Unit tests for the upgraded Email Marketing Campaigns router."""
+from __future__ import annotations
+
+import os
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from routers import campaigns as camp_mod
+
+
+class _FakeCursor:
+    def __init__(self, docs):
+        self._docs = list(docs)
+
+    def sort(self, field, direction):
+        return self
+
+    async def to_list(self, limit):
+        return [dict(d) for d in self._docs[:limit]]
+
+
+class _FakeCollection:
+    def __init__(self, initial=None):
+        self.docs = [dict(d) for d in (initial or [])]
+
+    def _matches(self, doc, query):
+        for k, v in (query or {}).items():
+            if k == "$or":
+                if not any(self._matches(doc, sub) for sub in v):
+                    return False
+            elif isinstance(v, dict):
+                if "$in" in v and doc.get(k) not in v["$in"]:
+                    return False
+                if "$ne" in v and doc.get(k) == v["$ne"]:
+                    return False
+            elif doc.get(k) != v:
+                return False
+        return True
+
+    def find(self, query=None, projection=None):
+        matched = [dict(d) for d in self.docs if self._matches(d, query)]
+        return _FakeCursor(matched)
+
+    async def find_one(self, query=None, projection=None):
+        for d in self.docs:
+            if self._matches(d, query):
+                return dict(d)
+        return None
+
+    async def insert_one(self, doc):
+        self.docs.append(dict(doc))
+        return MagicMock(inserted_id=doc.get("id"))
+
+    async def update_one(self, query, update):
+        for d in self.docs:
+            if self._matches(d, query):
+                for k, v in (update.get("$set") or {}).items():
+                    d[k] = v
+                for k, v in (update.get("$inc") or {}).items():
+                    d[k] = (d.get(k) or 0) + v
+                return MagicMock(matched_count=1)
+        return MagicMock(matched_count=0)
+
+    async def delete_one(self, query):
+        for idx, d in enumerate(self.docs):
+            if self._matches(d, query):
+                self.docs.pop(idx)
+                return MagicMock(deleted_count=1)
+        return MagicMock(deleted_count=0)
+
+    async def delete_many(self, query):
+        before = len(self.docs)
+        self.docs = [d for d in self.docs if not self._matches(d, query)]
+        return MagicMock(deleted_count=before - len(self.docs))
+
+    async def count_documents(self, query=None):
+        return sum(1 for d in self.docs if self._matches(d, query))
+
+
+def test_render_placeholders_and_branded_html():
+    recipient = {"name": "Aarav Sharma", "email": "aarav@example.com"}
+    subj = camp_mod._render_placeholders("Hi {{first_name}}!", recipient)
+    assert subj == "Hi Aarav!"
+
+    html_out = camp_mod._wrap_branded_html(
+        subject="Test",
+        body="Hello {{name}}\n\nWelcome to LEAMSS.",
+        unsubscribe_url="https://api.leamss.com/api/campaigns/unsubscribe/123",
+        tracking_pixel_url="https://api.leamss.com/api/campaigns/track/open/123",
+    )
+    assert "LEAMSS" in html_out
+    assert "Unsubscribe here" in html_out
+    assert "track/open/123" in html_out
+
+
+@pytest.mark.asyncio
+async def test_campaign_lifecycle_send_and_tracking():
+    fake_campaigns = _FakeCollection()
+    fake_recipients = _FakeCollection()
+    fake_unsubs = _FakeCollection([{"id": "u0", "email": "optout@example.com"}])
+    fake_users = _FakeCollection([
+        {"id": "1", "email": "alice@example.com", "name": "Alice", "role": "client", "status": "active"},
+        {"id": "2", "email": "optout@example.com", "name": "Opt Out", "role": "client", "status": "active"},
+        {"id": "3", "email": "ALICE@example.com", "name": "Alice Dup", "role": "client", "status": "active"},
+    ])
+    fake_leads = _FakeCollection()
+
+    admin_user = {"id": "admin-1", "email": "admin@leamss.com", "name": "Rohit", "role": "admin"}
+
+    with (
+        patch.object(camp_mod, "campaigns_col", fake_campaigns),
+        patch.object(camp_mod, "campaign_recipients_col", fake_recipients),
+        patch.object(camp_mod, "email_unsubscribes_col", fake_unsubs),
+        patch.object(camp_mod, "users_col", fake_users),
+        patch.object(camp_mod, "leads_col", fake_leads),
+        patch.object(camp_mod, "send_email", new=AsyncMock(return_value={"status": "preview_only", "delivery": "logged"})),
+    ):
+        created = await camp_mod.create_campaign(
+            {
+                "name": "PR Promo",
+                "subject": "Hi {{first_name}}",
+                "body": "Body for {{name}}",
+                "target_audience": "clients",
+            },
+            current_user=admin_user,
+        )
+        cid = created["id"]
+
+        preview = await camp_mod.preview_audience(target_audience="clients", target_roles=None, current_user=admin_user)
+        assert preview["count"] == 1
+        assert preview["unsubscribed_excluded"] == 1
+
+        req = MagicMock()
+        req.base_url = "https://api.leamss.com/"
+        send_res = await camp_mod.send_campaign(cid, req, current_user=admin_user)
+        assert send_res["sent_count"] == 1
+        assert send_res["unsubscribed_excluded"] == 1
+
+        rec_id = fake_recipients.docs[0]["id"]
+        await camp_mod.track_open(rec_id)
+        await camp_mod.track_click(rec_id, url="https://app.leamss.com")
+
+        detail = await camp_mod.get_campaign(cid, current_user=admin_user)
+        assert detail["opened_count"] == 1
+        assert detail["clicked_count"] == 1
+
+        dup = await camp_mod.duplicate_campaign(cid, current_user=admin_user)
+        assert dup["id"] != cid
+
+        del_res = await camp_mod.delete_campaign(dup["id"], current_user=admin_user)
+        assert del_res["message"] == "Campaign deleted"
+
+        stats = await camp_mod.campaign_stats(current_user=admin_user)
+        assert stats["total_campaigns"] == 1
+        assert stats["sent_campaigns"] == 1
+        assert stats["open_rate"] == 100.0

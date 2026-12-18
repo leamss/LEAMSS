@@ -1,70 +1,421 @@
-"""Email Campaign Manager Router"""
-from fastapi import APIRouter, HTTPException, Depends, Query
-from core.database import db
-from core.auth import get_current_user
-from core.rbac.dependencies import require_any_permission
-from datetime import datetime, timezone
+"""Email Campaign Manager & Marketing Router"""
+from __future__ import annotations
+
+import html
+import logging
+import os
+import re
 import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from core.auth import get_current_user
+from core.database import db
+from core.rbac.dependencies import require_any_permission
+from services.email_service import RESEND_KEY_ENV, send_email
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 campaigns_col = db["campaigns"]
 campaign_recipients_col = db["campaign_recipients"]
+email_unsubscribes_col = db["email_unsubscribes"]
 users_col = db["users"]
+leads_col = db["leads"]
 
 # Phase 21.N — RBAC migration
-# All write/admin endpoints require campaign or marketing permission.
-# Legacy `role == 'admin'` is honoured via _legacy_role shim during transition.
 _CAMP_VIEW = require_any_permission("campaign.view.all", "marketing.view.all", "content.view.all", _legacy_role="admin")
 _CAMP_WRITE = require_any_permission("campaign.send.any", "marketing.update.all", "content.create.any", _legacy_role="admin")
+
+# 1x1 transparent GIF for email open tracking
+_TRACKING_GIF = (
+    b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!"
+    b"\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00"
+    b"\x00\x02\x02D\x01\x00;"
+)
+
+
+def _serialize_dates(doc: Dict[str, Any], fields: List[str]) -> Dict[str, Any]:
+    for field in fields:
+        if isinstance(doc.get(field), datetime):
+            doc[field] = doc[field].isoformat()
+    return doc
+
+
+def _render_placeholders(text: str, recipient: Dict[str, Any], unsubscribe_url: str = "") -> str:
+    if not text:
+        return ""
+    name = (recipient.get("name") or "").strip() or "Valued Client"
+    first_name = name.split()[0] if name else "there"
+    email = recipient.get("email") or ""
+    replacements = {
+        "{{name}}": name,
+        "{name}": name,
+        "{{first_name}}": first_name,
+        "{first_name}": first_name,
+        "{{email}}": email,
+        "{email}": email,
+        "{{unsubscribe_url}}": unsubscribe_url,
+        "{unsubscribe_url}": unsubscribe_url,
+    }
+    rendered = text
+    for token, val in replacements.items():
+        rendered = rendered.replace(token, val)
+    return rendered
+
+
+def _looks_like_html(body: str) -> bool:
+    return bool(re.search(r"<(html|body|div|p|table|h[1-6]|br|a)\b", body or "", re.IGNORECASE))
+
+
+def _wrap_branded_html(
+    subject: str,
+    body: str,
+    unsubscribe_url: str = "",
+    tracking_pixel_url: str = "",
+    preheader: str = "",
+) -> str:
+    """Wrap plain text or partial HTML in a clean LEAMSS-branded responsive email shell."""
+    if _looks_like_html(body):
+        inner_html = body
+    else:
+        paragraphs = [
+            f"<p style='margin:0 0 14px 0;line-height:1.6;color:#334155;font-size:15px;'>{html.escape(line).replace(chr(10), '<br/>')}</p>"
+            for line in (body or "").split("\n\n")
+            if line.strip()
+        ]
+        inner_html = "\n".join(paragraphs) or "<p></p>"
+
+    preheader_html = (
+        f"<div style='display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;'>{html.escape(preheader)}</div>"
+        if preheader
+        else ""
+    )
+    unsub_html = (
+        f"<p style='margin:8px 0 0 0;font-size:12px;color:#94a3b8;'>"
+        f"Prefer not to receive marketing emails? <a href='{html.escape(unsubscribe_url)}' style='color:#2a777a;text-decoration:underline;'>Unsubscribe here</a>."
+        f"</p>"
+        if unsubscribe_url
+        else ""
+    )
+    pixel_html = (
+        f"<img src='{html.escape(tracking_pixel_url)}' width='1' height='1' alt='' style='display:none;border:0;' />"
+        if tracking_pixel_url
+        else ""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>{html.escape(subject)}</title></head>
+<body style="margin:0;padding:0;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  {preheader_html}
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(15,23,42,0.04);">
+          <tr>
+            <td style="background:linear-gradient(135deg,#1d5658 0%,#2a777a 100%);padding:24px 32px;text-align:left;">
+              <span style="font-size:20px;font-weight:700;letter-spacing:0.5px;color:#ffffff;">LEAMSS</span>
+              <span style="display:block;font-size:12px;color:#cbd5e1;margin-top:4px;">Migration &amp; Global Mobility Advisory</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px;">
+              {inner_html}
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f1f5f9;padding:20px 32px;text-align:center;border-top:1px solid #e2e8f0;">
+              <p style="margin:0;font-size:12px;color:#64748b;">LEAMSS Advisory &middot; <a href="https://app.leamss.com" style="color:#2a777a;text-decoration:none;">app.leamss.com</a></p>
+              {unsub_html}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+  {pixel_html}
+</body>
+</html>"""
+
+
+async def _get_unsubscribed_set() -> set[str]:
+    docs = await email_unsubscribes_col.find({}, {"_id": 0, "email": 1}).to_list(5000)
+    return {d["email"].strip().lower() for d in docs if d.get("email")}
+
+
+async def _resolve_recipients(
+    target_audience: str,
+    target_roles: Optional[List[str]] = None,
+    custom_emails: Optional[List[Any]] = None,
+) -> Dict[str, Any]:
+    """Resolve deduplicated recipients and count excluded unsubscribes."""
+    raw: List[Dict[str, Any]] = []
+
+    if target_audience == "custom":
+        for item in custom_emails or []:
+            if isinstance(item, str):
+                email = item.strip()
+                if "@" in email:
+                    raw.append({"email": email, "name": email.split("@")[0]})
+            elif isinstance(item, dict) and item.get("email") and "@" in item["email"]:
+                raw.append({"email": item["email"].strip(), "name": (item.get("name") or "").strip()})
+    elif target_audience == "leads":
+        leads = await leads_col.find({}, {"_id": 0, "email": 1, "name": 1, "id": 1}).to_list(2000)
+        for lead in leads:
+            if lead.get("email") and "@" in lead["email"]:
+                raw.append({"email": lead["email"].strip(), "name": lead.get("name", ""), "lead_id": lead.get("id")})
+    else:
+        query: Dict[str, Any] = {"status": "active"}
+        if target_audience == "clients":
+            query["role"] = "client"
+        elif target_audience == "partners":
+            query["role"] = "partner"
+        if target_roles:
+            query["role"] = {"$in": target_roles}
+        users = await users_col.find(query, {"_id": 0, "email": 1, "name": 1, "id": 1, "role": 1}).to_list(2000)
+        for u in users:
+            if u.get("email") and "@" in u["email"]:
+                raw.append({"email": u["email"].strip(), "name": u.get("name", ""), "user_id": u.get("id")})
+
+    unsubscribed = await _get_unsubscribed_set()
+    seen: set[str] = set()
+    recipients: List[Dict[str, Any]] = []
+    excluded_unsub = 0
+
+    for r in raw:
+        norm = r["email"].lower()
+        if norm in seen:
+            continue
+        seen.add(norm)
+        if norm in unsubscribed:
+            excluded_unsub += 1
+            continue
+        recipients.append(r)
+
+    return {"recipients": recipients, "unsubscribed_excluded": excluded_unsub}
 
 
 @router.post("/")
 async def create_campaign(data: dict, current_user: dict = Depends(_CAMP_WRITE)):
     """Create a new email campaign"""
+    now = datetime.now(timezone.utc)
     campaign = {
         "id": str(uuid.uuid4()),
         "name": data.get("name", ""),
         "subject": data.get("subject", ""),
+        "preheader": data.get("preheader", ""),
         "body": data.get("body", ""),
+        "from_name": data.get("from_name", "LEAMSS"),
+        "from_address": data.get("from_address") or None,
         "target_audience": data.get("target_audience", "all"),
         "target_roles": data.get("target_roles", []),
         "target_tags": data.get("target_tags", []),
-        "status": "draft",
+        "custom_emails": data.get("custom_emails", []),
+        "template_key": data.get("template_key"),
+        "status": "scheduled" if data.get("scheduled_at") else "draft",
         "sent_count": 0,
+        "preview_count": 0,
+        "failed_count": 0,
         "opened_count": 0,
         "clicked_count": 0,
+        "unsubscribed_count": 0,
         "created_by": current_user["id"],
-        "created_at": datetime.now(timezone.utc),
+        "created_at": now,
+        "updated_at": now,
         "sent_at": None,
-        "scheduled_at": data.get("scheduled_at")
+        "scheduled_at": data.get("scheduled_at"),
     }
     await campaigns_col.insert_one(campaign)
     return {"message": "Campaign created", "id": campaign["id"]}
 
 
 @router.get("/")
-async def get_campaigns(current_user: dict = Depends(_CAMP_VIEW)):
-    """Get all campaigns"""
-    campaigns = await campaigns_col.find({}, {"_id": 0}).sort("created_at", -1).to_list(100)
+async def get_campaigns(
+    status: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    current_user: dict = Depends(_CAMP_VIEW),
+):
+    """Get all campaigns with optional status or search filter"""
+    query: Dict[str, Any] = {}
+    if status and status != "all":
+        query["status"] = status
+    if q:
+        regex = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [{"name": regex}, {"subject": regex}]
+
+    campaigns = await campaigns_col.find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
     for c in campaigns:
-        for field in ["created_at", "sent_at", "scheduled_at"]:
-            if isinstance(c.get(field), datetime):
-                c[field] = c[field].isoformat()
+        _serialize_dates(c, ["created_at", "updated_at", "sent_at", "scheduled_at"])
     return campaigns
+
+
+@router.get("/stats/overview")
+async def campaign_stats(current_user: dict = Depends(_CAMP_VIEW)):
+    """Get overall email marketing campaign statistics"""
+    total = await campaigns_col.count_documents({})
+    sent = await campaigns_col.count_documents({"status": "sent"})
+    scheduled = await campaigns_col.count_documents({"status": "scheduled"})
+    total_recipients = await campaign_recipients_col.count_documents({})
+    total_opened = await campaign_recipients_col.count_documents({"opened_at": {"$ne": None}})
+    total_clicked = await campaign_recipients_col.count_documents({"clicked_at": {"$ne": None}})
+    total_unsubscribed = await email_unsubscribes_col.count_documents({})
+
+    open_rate = round((total_opened / total_recipients) * 100, 1) if total_recipients else 0.0
+    click_rate = round((total_clicked / total_recipients) * 100, 1) if total_recipients else 0.0
+
+    return {
+        "total_campaigns": total,
+        "sent_campaigns": sent,
+        "draft_campaigns": max(0, total - sent - scheduled),
+        "scheduled_campaigns": scheduled,
+        "total_recipients": total_recipients,
+        "total_opened": total_opened,
+        "total_clicked": total_clicked,
+        "total_unsubscribed": total_unsubscribed,
+        "open_rate": open_rate,
+        "click_rate": click_rate,
+        "email_provider_configured": bool(os.environ.get(RESEND_KEY_ENV)),
+    }
+
+
+@router.get("/audience/preview")
+async def preview_audience(
+    target_audience: str = Query("all"),
+    target_roles: Optional[str] = Query(None),
+    current_user: dict = Depends(_CAMP_VIEW),
+):
+    """Preview recipient count and sample for a target audience segment."""
+    roles_list = [r.strip() for r in target_roles.split(",") if r.strip()] if target_roles else []
+    resolved = await _resolve_recipients(target_audience, roles_list)
+    recipients = resolved["recipients"]
+    return {
+        "count": len(recipients),
+        "unsubscribed_excluded": resolved["unsubscribed_excluded"],
+        "sample": [{"email": r["email"], "name": r.get("name", "")} for r in recipients[:8]],
+    }
+
+
+@router.get("/unsubscribes")
+async def list_unsubscribes(current_user: dict = Depends(_CAMP_VIEW)):
+    """List all unsubscribed/suppressed email addresses."""
+    docs = await email_unsubscribes_col.find({}, {"_id": 0}).sort("unsubscribed_at", -1).to_list(1000)
+    for d in docs:
+        _serialize_dates(d, ["unsubscribed_at"])
+    return docs
+
+
+@router.post("/unsubscribes")
+async def add_unsubscribe(data: dict, current_user: dict = Depends(_CAMP_WRITE)):
+    """Manually add an email to the suppression list."""
+    email = (data.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="Valid email is required")
+    existing = await email_unsubscribes_col.find_one({"email": email}, {"_id": 0})
+    if existing:
+        return {"message": "Email already unsubscribed", "email": email}
+    doc = {
+        "id": str(uuid.uuid4()),
+        "email": email,
+        "reason": data.get("reason") or "Admin suppression",
+        "campaign_id": data.get("campaign_id"),
+        "unsubscribed_at": datetime.now(timezone.utc),
+    }
+    await email_unsubscribes_col.insert_one(doc)
+    return {"message": "Email added to suppression list", "email": email}
+
+
+@router.delete("/unsubscribes/{email}")
+async def remove_unsubscribe(email: str, current_user: dict = Depends(_CAMP_WRITE)):
+    """Remove an email from the suppression list."""
+    res = await email_unsubscribes_col.delete_one({"email": email.strip().lower()})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Email not found in suppression list")
+    return {"message": "Email re-subscribed"}
+
+
+# ── Public tracking & unsubscribe endpoints (must be before /{campaign_id}) ──
+
+@router.get("/track/open/{recipient_id}")
+async def track_open(recipient_id: str):
+    """Record email open via 1x1 tracking pixel."""
+    rec = await campaign_recipients_col.find_one({"id": recipient_id}, {"_id": 0})
+    if rec and not rec.get("opened_at"):
+        now = datetime.now(timezone.utc)
+        await campaign_recipients_col.update_one(
+            {"id": recipient_id, "opened_at": None},
+            {"$set": {"opened_at": now}},
+        )
+        await campaigns_col.update_one({"id": rec["campaign_id"]}, {"$inc": {"opened_count": 1}})
+    return Response(content=_TRACKING_GIF, media_type="image/gif", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/track/click/{recipient_id}")
+async def track_click(recipient_id: str, url: str = Query(...)):
+    """Record link click and redirect to destination URL."""
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(status_code=400, detail="Invalid redirect URL")
+    rec = await campaign_recipients_col.find_one({"id": recipient_id}, {"_id": 0})
+    if rec and not rec.get("clicked_at"):
+        now = datetime.now(timezone.utc)
+        updates: Dict[str, Any] = {"clicked_at": now}
+        inc: Dict[str, int] = {"clicked_count": 1}
+        if not rec.get("opened_at"):
+            updates["opened_at"] = now
+            inc["opened_count"] = 1
+        await campaign_recipients_col.update_one({"id": recipient_id}, {"$set": updates})
+        await campaigns_col.update_one({"id": rec["campaign_id"]}, {"$inc": inc})
+    return RedirectResponse(url=url, status_code=302)
+
+
+@router.get("/unsubscribe/{recipient_id}", response_class=HTMLResponse)
+async def public_unsubscribe(recipient_id: str):
+    """One-click email unsubscribe confirmation page."""
+    rec = await campaign_recipients_col.find_one({"id": recipient_id}, {"_id": 0})
+    if not rec:
+        return HTMLResponse(
+            "<html><body style='font-family:sans-serif;text-align:center;padding:60px;'>"
+            "<h2>Link expired or invalid</h2><p>This unsubscribe link is no longer active.</p>"
+            "</body></html>",
+            status_code=404,
+        )
+    email = rec["email"].strip().lower()
+    now = datetime.now(timezone.utc)
+    if not rec.get("unsubscribed_at"):
+        await campaign_recipients_col.update_one({"id": recipient_id}, {"$set": {"unsubscribed_at": now}})
+        await campaigns_col.update_one({"id": rec["campaign_id"]}, {"$inc": {"unsubscribed_count": 1}})
+    existing = await email_unsubscribes_col.find_one({"email": email}, {"_id": 0})
+    if not existing:
+        await email_unsubscribes_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "email": email,
+            "reason": "One-click unsubscribe",
+            "campaign_id": rec.get("campaign_id"),
+            "unsubscribed_at": now,
+        })
+    return HTMLResponse(
+        "<html><body style='font-family:sans-serif;text-align:center;padding:60px;background:#f8fafc;'>"
+        "<div style='max-width:460px;margin:0 auto;background:#fff;padding:32px;border-radius:12px;border:1px solid #e2e8f0;'>"
+        "<h2 style='color:#1d5658;margin-top:0;'>You have been unsubscribed</h2>"
+        f"<p style='color:#475569;'><strong>{html.escape(email)}</strong> has been removed from LEAMSS marketing emails.</p>"
+        "</div></body></html>"
+    )
 
 
 @router.get("/{campaign_id}")
 async def get_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_VIEW)):
-    """Get campaign details"""
+    """Get campaign details including recipient delivery logs"""
     campaign = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
-    
-    for field in ["created_at", "sent_at", "scheduled_at"]:
-        if isinstance(campaign.get(field), datetime):
-            campaign[field] = campaign[field].isoformat()
-    
-    recipients = await campaign_recipients_col.find({"campaign_id": campaign_id}, {"_id": 0}).to_list(500)
+
+    _serialize_dates(campaign, ["created_at", "updated_at", "sent_at", "scheduled_at"])
+    recipients = await campaign_recipients_col.find({"campaign_id": campaign_id}, {"_id": 0}).to_list(1000)
+    for r in recipients:
+        _serialize_dates(r, ["sent_at", "opened_at", "clicked_at", "unsubscribed_at"])
     campaign["recipients"] = recipients
     return campaign
 
@@ -72,88 +423,172 @@ async def get_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_VIEW
 @router.put("/{campaign_id}")
 async def update_campaign(campaign_id: str, data: dict, current_user: dict = Depends(_CAMP_WRITE)):
     """Update campaign"""
+    existing = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Campaign not found")
     data.pop("id", None)
     data.pop("_id", None)
+    data["updated_at"] = datetime.now(timezone.utc)
+    if data.get("scheduled_at") and existing.get("status") == "draft":
+        data["status"] = "scheduled"
     await campaigns_col.update_one({"id": campaign_id}, {"$set": data})
     return {"message": "Campaign updated"}
 
 
-@router.post("/{campaign_id}/send")
-async def send_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_WRITE)):
-    """Send campaign to target audience (mocked — logs to DB)"""
+@router.post("/{campaign_id}/duplicate")
+async def duplicate_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_WRITE)):
+    """Clone an existing campaign into a new draft"""
+    source = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
+    if not source:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    now = datetime.now(timezone.utc)
+    clone = {
+        **source,
+        "id": str(uuid.uuid4()),
+        "name": f"{source.get('name', 'Campaign')} (Copy)",
+        "status": "draft",
+        "sent_count": 0,
+        "preview_count": 0,
+        "failed_count": 0,
+        "opened_count": 0,
+        "clicked_count": 0,
+        "unsubscribed_count": 0,
+        "created_by": current_user["id"],
+        "created_at": now,
+        "updated_at": now,
+        "sent_at": None,
+        "scheduled_at": None,
+    }
+    await campaigns_col.insert_one(clone)
+    return {"message": "Campaign duplicated", "id": clone["id"]}
+
+
+@router.post("/{campaign_id}/send-test")
+async def send_test_campaign(campaign_id: str, data: dict, current_user: dict = Depends(_CAMP_WRITE)):
+    """Send a test email for this campaign to a specified email address"""
     campaign = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
-    
-    # Determine recipients based on target audience
-    query = {"status": "active"}
-    if campaign.get("target_audience") == "clients":
-        query["role"] = "client"
-    elif campaign.get("target_audience") == "partners":
-        query["role"] = "partner"
-    elif campaign.get("target_audience") == "leads":
-        leads_col = db["leads"]
-        leads = await leads_col.find({}, {"_id": 0, "email": 1, "name": 1}).to_list(500)
-        sent_count = 0
-        for lead in leads:
-            if lead.get("email"):
-                await campaign_recipients_col.insert_one({
-                    "id": str(uuid.uuid4()),
-                    "campaign_id": campaign_id,
-                    "email": lead["email"],
-                    "name": lead.get("name", ""),
-                    "status": "sent",
-                    "sent_at": datetime.now(timezone.utc)
-                })
-                sent_count += 1
-        
-        await campaigns_col.update_one({"id": campaign_id}, {"$set": {
-            "status": "sent", "sent_count": sent_count, "sent_at": datetime.now(timezone.utc)
-        }})
-        return {"message": f"Campaign sent to {sent_count} leads"}
-    
-    if campaign.get("target_roles"):
-        query["role"] = {"$in": campaign["target_roles"]}
-    
-    users = await users_col.find(query, {"_id": 0, "email": 1, "name": 1, "id": 1}).to_list(500)
-    
+    test_email = (data.get("email") or current_user.get("email") or "").strip()
+    if not test_email or "@" not in test_email:
+        raise HTTPException(status_code=400, detail="Valid test email address is required")
+
+    sample_recipient = {"email": test_email, "name": data.get("name") or current_user.get("name") or "Test User"}
+    subject = f"[TEST] {_render_placeholders(campaign.get('subject', ''), sample_recipient)}"
+    body_rendered = _render_placeholders(campaign.get("body", ""), sample_recipient)
+    html_body = _wrap_branded_html(
+        subject=subject,
+        body=body_rendered,
+        preheader=campaign.get("preheader", ""),
+    )
+    result = await send_email(
+        to=test_email,
+        subject=subject,
+        html_body=html_body,
+        from_name=campaign.get("from_name") or "LEAMSS",
+        from_address=campaign.get("from_address") or None,
+    )
+    return {"message": f"Test email processed ({result.get('status')})", "result": result}
+
+
+@router.post("/{campaign_id}/send")
+async def send_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+    """Send campaign to target audience via centralized email_service (Resend or preview_only fallback)"""
+    campaign = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    resolved = await _resolve_recipients(
+        target_audience=campaign.get("target_audience", "all"),
+        target_roles=campaign.get("target_roles") or [],
+        custom_emails=campaign.get("custom_emails") or [],
+    )
+    recipients = resolved["recipients"]
+    base_url = str(request.base_url).rstrip("/")
+
     sent_count = 0
-    for user in users:
+    preview_count = 0
+    failed_count = 0
+    now = datetime.now(timezone.utc)
+
+    for recipient in recipients:
+        recipient_id = str(uuid.uuid4())
+        unsubscribe_url = f"{base_url}/api/campaigns/unsubscribe/{recipient_id}"
+        tracking_pixel_url = f"{base_url}/api/campaigns/track/open/{recipient_id}"
+
+        subject = _render_placeholders(campaign.get("subject", ""), recipient, unsubscribe_url)
+        body_rendered = _render_placeholders(campaign.get("body", ""), recipient, unsubscribe_url)
+        html_body = _wrap_branded_html(
+            subject=subject,
+            body=body_rendered,
+            unsubscribe_url=unsubscribe_url,
+            tracking_pixel_url=tracking_pixel_url,
+            preheader=campaign.get("preheader", ""),
+        )
+
+        res = await send_email(
+            to=recipient["email"],
+            subject=subject,
+            html_body=html_body,
+            from_name=campaign.get("from_name") or "LEAMSS",
+            from_address=campaign.get("from_address") or None,
+        )
+        delivery_status = res.get("status", "preview_only")
+        if delivery_status == "sent":
+            sent_count += 1
+        elif delivery_status == "error":
+            failed_count += 1
+        else:
+            preview_count += 1
+
         await campaign_recipients_col.insert_one({
-            "id": str(uuid.uuid4()),
+            "id": recipient_id,
             "campaign_id": campaign_id,
-            "user_id": user.get("id"),
-            "email": user["email"],
-            "name": user.get("name", ""),
-            "status": "sent",
-            "sent_at": datetime.now(timezone.utc)
+            "user_id": recipient.get("user_id"),
+            "lead_id": recipient.get("lead_id"),
+            "email": recipient["email"],
+            "name": recipient.get("name", ""),
+            "status": delivery_status,
+            "delivery": res.get("delivery", "logged"),
+            "message_id": res.get("message_id"),
+            "error": res.get("error"),
+            "sent_at": now,
+            "opened_at": None,
+            "clicked_at": None,
+            "unsubscribed_at": None,
         })
-        sent_count += 1
-        print(f"[CAMPAIGN MOCK] Sent to {user['email']}: {campaign['subject']}")
-    
-    await campaigns_col.update_one({"id": campaign_id}, {"$set": {
-        "status": "sent",
-        "sent_count": sent_count,
-        "sent_at": datetime.now(timezone.utc)
-    }})
-    
-    return {"message": f"Campaign sent to {sent_count} recipients"}
+
+    total_processed = sent_count + preview_count
+    await campaigns_col.update_one(
+        {"id": campaign_id},
+        {
+            "$set": {
+                "status": "sent",
+                "sent_count": total_processed,
+                "preview_count": preview_count,
+                "failed_count": failed_count,
+                "sent_at": now,
+                "updated_at": now,
+            }
+        },
+    )
+
+    return {
+        "message": f"Campaign processed for {total_processed} recipients"
+        + (f" ({preview_count} preview-logged)" if preview_count else ""),
+        "sent_count": total_processed,
+        "live_sent": sent_count,
+        "preview_count": preview_count,
+        "failed_count": failed_count,
+        "unsubscribed_excluded": resolved["unsubscribed_excluded"],
+    }
 
 
 @router.delete("/{campaign_id}")
 async def delete_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_WRITE)):
-    """Delete a campaign"""
-
-@router.get("/stats/overview")
-async def campaign_stats(current_user: dict = Depends(_CAMP_VIEW)):
-    """Get overall campaign statistics"""
-    total = await campaigns_col.count_documents({})
-    sent = await campaigns_col.count_documents({"status": "sent"})
-    total_recipients = await campaign_recipients_col.count_documents({})
-    
-    return {
-        "total_campaigns": total,
-        "sent_campaigns": sent,
-        "draft_campaigns": total - sent,
-        "total_recipients": total_recipients
-    }
+    """Delete a campaign and its recipient logs"""
+    res = await campaigns_col.delete_one({"id": campaign_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    await campaign_recipients_col.delete_many({"campaign_id": campaign_id})
+    return {"message": "Campaign deleted"}
