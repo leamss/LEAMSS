@@ -2773,6 +2773,157 @@ async def calculate_part_e_incentive(
     return {"department": dept, "e1_eligibility": gate, "calculation": result}
 
 
+@router.get("/my-role-incentive")
+async def get_my_auto_role_incentive(
+    period: str = Query("monthly", description="monthly | quarterly"),
+    year: int = Query(default=2026),
+    month: Optional[int] = Query(None, ge=1, le=12),
+    quarter: Optional[int] = Query(None, ge=1, le=4),
+    user_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+):
+    """System-calculated Role Incentive (₹) from live CRM, Scorecard & Day Factor — zero manual entry."""
+    from core.role_incentives_engine import check_e1_eligibility, compute_marketing_payout
+    from routers.performance import (
+        _get_period_bounds,
+        _is_reporting_manager_of,
+        calculate_employee_performance,
+    )
+
+    caller_role = str(current_user.get("role") or "").lower()
+    caller_rbac = str(current_user.get("rbac_role") or "").lower()
+    caller_perms = current_user.get("permissions") or []
+    is_hr_or_admin = (
+        caller_role in ("admin", "superadmin", "admin_owner", "hr_head")
+        or caller_rbac in ("admin", "superadmin", "admin_owner", "hr_head")
+        or "*" in caller_perms
+        or "system.view.all" in caller_perms
+        or "compensation.manage" in caller_perms
+    )
+    target_user_id = user_id or current_user["id"]
+    if target_user_id != current_user["id"] and not is_hr_or_admin:
+        target_doc = await db["users"].find_one(
+            {"id": target_user_id},
+            {"_id": 0, "reporting_manager_id": 1, "reports_to": 1},
+        )
+        if not _is_reporting_manager_of(current_user, target_doc):
+            raise HTTPException(status_code=403, detail="Access denied")
+
+    bounds = _get_period_bounds(period, year, month, quarter, None)
+    perf = await calculate_employee_performance(target_user_id, bounds)
+    emp = perf.get("user") or {}
+    score_card = perf.get("score_card") or {}
+    day_factor_card = perf.get("day_factor_card") or {}
+
+    dept = str(score_card.get("department_key") or emp.get("department") or "sales").strip().lower()
+    total_score = float(score_card.get("total_score") or 0.0)
+    day_factor = float(day_factor_card.get("day_factor") or 0.0)
+
+    gate = check_e1_eligibility(
+        department=dept,
+        quality_or_quarterly_score=total_score,
+        verified_in_crm=True,
+        employee_id=target_user_id,
+    )
+
+    metrics_observed: Dict[str, Any] = {}
+    if dept == "marketing":
+        rbac_r = str(emp.get("rbac_role") or emp.get("role") or "").lower()
+        is_leader = int(emp.get("hierarchy_level") or 0) >= 3 or rbac_r.endswith(("_head", "_manager"))
+        emp_email = str(emp.get("email") or "").strip().lower()
+
+        def _own(doc: Dict[str, Any]) -> bool:
+            if is_leader:
+                return True
+            if doc.get("assigned_to") == target_user_id or doc.get("created_by") == target_user_id:
+                return True
+            return bool(emp_email and str(doc.get("assigned_to_email") or "").strip().lower() == emp_email)
+
+        all_leads = await db["leads"].find({}, {"_id": 0}).to_list(5000)
+        sql_stages = {"qualified", "converted", "paid", "proposal_sent", "assessment_done"}
+        paid_statuses = {"paid", "success", "completed", "captured"}
+        sql_counts = {"pr": 0, "education": 0, "work_study": 0, "visitor": 0}
+        paid_clients = 0
+
+        for ld in all_leads:
+            pst = str(ld.get("payment_status") or "").strip().lower()
+            is_paid = bool(ld.get("is_paid")) or pst in paid_statuses
+            if is_paid:
+                paid_clients += 1
+            if not _own(ld):
+                continue
+            has_crm_tracking = bool(
+                ld.get("source") or ld.get("utm_source") or ld.get("utm_campaign") or ld.get("campaign_code")
+            )
+            st = str(ld.get("status") or ld.get("stage") or "").strip().lower()
+            if has_crm_tracking and (is_paid or st in sql_stages):
+                txt = f"{ld.get('category') or ''} {ld.get('service_interested') or ''}".lower()
+                if "study" in txt or "student" in txt or "education" in txt:
+                    sql_counts["education" if "education" in txt else "work_study"] += 1
+                elif "visit" in txt or "tourist" in txt:
+                    sql_counts["visitor"] += 1
+                elif "work" in txt or "tr" in txt:
+                    sql_counts["work_study"] += 1
+                else:
+                    sql_counts["pr"] += 1
+
+        pas = await db["pre_assessments"].find({}, {"_id": 0}).to_list(2000)
+        cases = await db["cases"].find({}, {"_id": 0}).to_list(2000)
+        attributed_nrr = 0.0
+        for doc in pas + cases:
+            if doc.get("fee_payment_status") == "paid":
+                paid_clients += 1
+            amt = float(doc.get("amount_received") or 0.0)
+            if amt > 0 and (doc.get("lead_source") or doc.get("source")) and _own(doc):
+                attributed_nrr += amt
+
+        mkt_expenses = await db["company_expenses"].find(
+            {"$or": [
+                {"department": {"$regex": "market", "$options": "i"}},
+                {"category": {"$regex": "market|ad|campaign", "$options": "i"}},
+            ]},
+            {"_id": 0, "amount": 1},
+        ).to_list(1000)
+        total_spend = sum(float(e.get("amount") or 0.0) for e in mkt_expenses)
+        budget_cac = 7500.0
+        actual_cac = round(total_spend / paid_clients, 2) if (total_spend > 0 and paid_clients > 0) else 0.0
+        cac_within_budget = (actual_cac <= budget_cac) if actual_cac > 0 else True
+        cac_saving = max(0.0, (budget_cac - actual_cac) * paid_clients) if (actual_cac > 0 and actual_cac < budget_cac) else 0.0
+
+        calculation = compute_marketing_payout(
+            sql_above_baseline=sql_counts,
+            attributed_nrr_inr=attributed_nrr,
+            cac_within_budget=cac_within_budget,
+            cac_budget_saving_inr=cac_saving,
+            organic_growth_pct=0.0,
+            qualifying_events=0,
+            integrity_breach=False,
+        )
+        metrics_observed = {
+            "sql_counts": sql_counts,
+            "attributed_nrr_inr": round(attributed_nrr, 2),
+            "paid_clients": paid_clients,
+            "actual_cac_inr": actual_cac,
+            "budget_cac_inr": budget_cac,
+        }
+    else:
+        calculation = {"total_payout": 0.0, "note": "Live auto-calculation active for Marketing; other depts use Part E / Commission."}
+
+    return {
+        "user_id": target_user_id,
+        "employee_name": emp.get("name"),
+        "department": dept,
+        "period": bounds.get("label"),
+        "scorecard_points": total_score,
+        "day_factor": day_factor,
+        "e1_eligibility": gate,
+        "metrics_observed": metrics_observed,
+        "calculation": calculation,
+        "total_role_incentive_inr": float(calculation.get("total_payout") or 0.0),
+        "release_channel": "Separate Role Incentive Payout (Independent of Monthly Salary & Quarterly Growth Pool)",
+    }
+
+
 @router.post("/part-e/credit-split/calculate")
 async def calculate_part_e_credit_split(
     payload: Dict[str, Any],

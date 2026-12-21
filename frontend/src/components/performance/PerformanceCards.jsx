@@ -73,6 +73,7 @@ export default function PerformanceCards({ defaultUserId = null, showEmployeePic
 
   // Performance data state (single employee detailed view)
   const [data, setData] = useState(null);
+  const [roleIncentive, setRoleIncentive] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [auditFilter, setAuditFilter] = useState('all'); // 'all' | 'legal' | 'half_day' | 'deductions'
@@ -127,10 +128,16 @@ export default function PerformanceCards({ defaultUserId = null, showEmployeePic
       if (selectedUserId) params.set('user_id', selectedUserId);
       if (selectedDeptOverride) params.set('department', selectedDeptOverride);
 
-      const res = await axios.get(`${API}/performance/overview?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const [res, incRes] = await Promise.all([
+        axios.get(`${API}/performance/overview?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        }),
+        axios.get(`${API}/growth-pool/my-role-incentive?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        }).catch(() => ({ data: null })),
+      ]);
       setData(res.data);
+      setRoleIncentive(incRes?.data || null);
     } catch (err) {
       console.error(err);
       toast.error(err.response?.data?.detail || 'Failed to load performance metrics');
@@ -1535,6 +1542,62 @@ export default function PerformanceCards({ defaultUserId = null, showEmployeePic
                 </CardContent>
               </Card>
             </div>
+          )}
+
+          {/* Auto-Calculated Role Incentive Card (Zero Manual Entry, Separate from Salary & Growth Pool) */}
+          {roleIncentive && (
+            <Card className="border-emerald-200 bg-gradient-to-r from-emerald-50/60 via-white to-teal-50/40 shadow-sm mt-4">
+              <CardHeader className="pb-2">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <span>Auto-Calculated Role Incentive (₹)</span>
+                      <Badge
+                        variant="outline"
+                        className={
+                          roleIncentive.e1_eligibility?.eligible
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border-amber-200'
+                        }
+                      >
+                        {roleIncentive.e1_eligibility?.eligible
+                          ? 'E1 Gate Met'
+                          : `Needs >= 60.0 pts (Current: ${roleIncentive.scorecard_points})`}
+                      </Badge>
+                    </CardTitle>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {roleIncentive.release_channel}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-2xl font-extrabold text-emerald-700 font-mono">
+                      ₹{Number(roleIncentive.total_role_incentive_inr || 0).toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-slate-500">System-calculated from CRM</div>
+                  </div>
+                </div>
+              </CardHeader>
+              {roleIncentive.department === 'marketing' && roleIncentive.calculation && (
+                <CardContent className="pt-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                    {[
+                      { label: 'Qualified Leads (SQL)', val: roleIncentive.calculation.qualified_lead_incentive },
+                      { label: '2% NRR Attribution', val: roleIncentive.calculation.revenue_attribution_share },
+                      { label: 'CAC Gainshare (10%)', val: roleIncentive.calculation.cost_efficiency_gainshare },
+                      { label: 'Organic Growth Bonus', val: roleIncentive.calculation.organic_growth_bonus },
+                      { label: 'Event / Webinar', val: roleIncentive.calculation.event_webinar_bonus },
+                    ].map((row) => (
+                      <div key={row.label} className="p-2.5 rounded-lg bg-white border border-slate-200">
+                        <div className="text-[10px] text-slate-500 font-medium">{row.label}</div>
+                        <div className="text-sm font-bold text-slate-900 font-mono mt-0.5">
+                          ₹{Number(row.val || 0).toLocaleString()}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              )}
+            </Card>
           )}
         </div>
       )}
