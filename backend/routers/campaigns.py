@@ -171,6 +171,21 @@ def _matches_country(doc: Dict[str, Any], country_filter: Optional[str]) -> bool
     return False
 
 
+def _is_strict_navratri_lead(lead: Dict[str, Any]) -> bool:
+    """Return True only for genuine Navratri offer enquiries (not all general CRM leads)."""
+    if lead.get("is_navratri") is True:
+        return True
+    if str(lead.get("unique_id") or "").strip().upper().startswith("NN"):
+        return True
+    for field in ("source", "subsource", "marketing_source", "utm_campaign", "service_interested", "offer_name", "campaign"):
+        if "navratri" in str(lead.get(field) or "").lower():
+            return True
+    for tag in lead.get("tags") or []:
+        if "navratri" in str(tag or "").lower():
+            return True
+    return False
+
+
 async def _resolve_recipients(
     target_audience: str,
     target_roles: Optional[List[str]] = None,
@@ -224,6 +239,8 @@ async def _resolve_recipients(
         leads = await leads_col.find({}, {"_id": 0}).to_list(3000)
         for lead in leads:
             if not (lead.get("email") and "@" in lead["email"]):
+                continue
+            if not _is_strict_navratri_lead(lead):
                 continue
             if not _matches_country(lead, country_filter):
                 continue

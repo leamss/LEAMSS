@@ -175,12 +175,14 @@ async def test_crm_and_navratri_segregation():
         {
             "id": "l1", "email": "paid_res@example.com", "name": "Paid Res",
             "payment_status": "paid", "resume_url": "https://cdn.example.com/cv.pdf",
-            "status": "qualified", "source": "website", "country": "Australia",
+            "status": "qualified", "source": "navratri", "country": "Australia",
+            "is_navratri": True,
         },
         {
             "id": "l2", "email": "paid_nores@example.com", "name": "Paid NoRes",
             "payment_status": "paid", "resume_url": "",
             "status": "contacted", "source": "whatsapp", "country": "Canada",
+            "tags": ["Navratri Offer 2026"],
         },
         {
             "id": "l3", "email": "unpaid@example.com", "name": "Unpaid",
@@ -206,10 +208,11 @@ async def test_crm_and_navratri_segregation():
         patch.object(camp_mod, "cases_col", fake_cases),
     ):
         segs = await camp_mod.get_audience_segments(current_user=admin_user)
-        assert segs["navratri"]["all"] == 3
+        assert segs["leads"] == 3
+        assert segs["navratri"]["all"] == 2
         assert segs["navratri"]["paid_resume_received"] == 1
         assert segs["navratri"]["paid_resume_pending"] == 1
-        assert segs["navratri"]["unpaid"] == 1
+        assert segs["navratri"]["unpaid"] == 0
         assert segs["pre_assessments"] == 2
         assert segs["cases"] == 1
 
@@ -225,7 +228,7 @@ async def test_crm_and_navratri_segregation():
             case_status=None,
             current_user=admin_user,
         )
-        assert au_leads["count"] == 2
+        assert au_leads["count"] == 1
 
         pa_paid = await camp_mod.preview_audience(
             target_audience="pre_assessments",
