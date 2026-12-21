@@ -243,7 +243,10 @@ function App() {
           <Route path="/portal/my-onboarding" element={<MyWorkspace />} />
           {/* Phase 21 Slice 3 — Marketing Content Studio (Claude Sonnet 4.5) */}
           <Route path="/admin/marketing/content-studio" element={
-            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+            <RequirePermission
+              anyOf={['marketing.view.all', 'content.view.all', 'content.create.any', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive']}
+            >
               <MarketingContentStudio />
             </RequirePermission>
           } />
@@ -281,7 +284,10 @@ function App() {
           } />
           {/* Phase 21 Slice 3 Sub-Slice B — /portal/marketing/* canonical aliases */}
           <Route path="/portal/marketing/content-studio" element={
-            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+            <RequirePermission
+              anyOf={['marketing.view.all', 'content.view.all', 'content.create.any', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive']}
+            >
               <MarketingContentStudio />
             </RequirePermission>
           } />
