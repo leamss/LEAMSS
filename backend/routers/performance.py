@@ -746,14 +746,6 @@ async def calculate_employee_performance(
     punctuality_rate = round((on_time_punches / max(1, total_punches)) * 100, 1) if total_punches > 0 else 100.0
 
     # 11. Compute Official Annexure 2 Scorecard (Role KPIs 50 pts + Common KPIs 50 pts = 100 pts)
-    caller_role = str(current_user.get("rbac_role") or current_user.get("role") or "").lower()
-    caller_perms = set(current_user.get("permissions") or [])
-    can_override_dept = (
-        caller_role in ("admin", "superadmin", "admin_owner", "hr_head", "hr")
-        or "*" in caller_perms
-        or "system.view.all" in caller_perms
-        or "compensation.manage" in caller_perms
-    )
     annexure_2_scorecard = await resolve_employee_scorecard(
         user_id=user_id,
         user=user,
@@ -761,7 +753,7 @@ async def calculate_employee_performance(
         day_factor_elapsed=day_factor_elapsed,
         punctuality_rate=punctuality_rate,
         late_penalties=late_penalties_incurred,
-        department_override=department_override if can_override_dept else None,
+        department_override=department_override,
     )
 
     composite_score = annexure_2_scorecard["total_score"]
@@ -986,6 +978,27 @@ class ScorecardOverridePayload(BaseModel):
     notes: Optional[str] = None
 
 
+def _manager_ref_values(manager_user: dict) -> List[str]:
+    refs = []
+    for k in ("id", "employee_id", "email"):
+        val = str(manager_user.get(k) or "").strip()
+        if val:
+            refs.append(val)
+            refs.append(val.lower())
+    return list(dict.fromkeys(refs))
+
+
+def _is_reporting_manager_of(manager_user: dict, target_doc: Optional[dict]) -> bool:
+    if not target_doc:
+        return False
+    refs = {r.lower() for r in _manager_ref_values(manager_user)}
+    for field in ("reporting_manager_id", "reports_to"):
+        val = str(target_doc.get(field) or "").strip().lower()
+        if val and val in refs:
+            return True
+    return False
+
+
 @router.get("/overview")
 async def get_performance_overview(
     period: str = Query("quarterly", description="monthly | quarterly | half_yearly | yearly"),
@@ -999,27 +1012,34 @@ async def get_performance_overview(
 ):
     """Retrieve Score Card and Day Factor Card for the requested timeframe and user."""
     caller_role = str(current_user.get("role") or "").lower()
+    caller_rbac = str(current_user.get("rbac_role") or "").lower()
     caller_perms = current_user.get("permissions") or []
     is_hr_or_admin = (
-        caller_role in ("admin", "superadmin", "hr_head")
+        caller_role in ("admin", "superadmin", "admin_owner", "hr_head")
+        or caller_rbac in ("admin", "superadmin", "admin_owner", "hr_head")
+        or "*" in caller_perms
         or "system.view.all" in caller_perms
         or "attendance.view.all" in caller_perms
+        or "compensation.manage" in caller_perms
     )
 
     target_user_id = user_id or current_user["id"]
 
-    # Access control: Regular users can only inspect their own metrics unless they have management privileges
+    # Access control: Regular users see self; Reporting Managers see self + their own direct reports only
     if target_user_id != current_user["id"] and not is_hr_or_admin:
-        # Check if caller is reporting manager of target user
-        target_doc = await users_col.find_one({"id": target_user_id}, {"reporting_manager_id": 1})
-        if not target_doc or target_doc.get("reporting_manager_id") != current_user["id"]:
+        target_doc = await users_col.find_one(
+            {"id": target_user_id},
+            {"_id": 0, "reporting_manager_id": 1, "reports_to": 1},
+        )
+        if not _is_reporting_manager_of(current_user, target_doc):
             raise HTTPException(
                 status_code=403,
                 detail="Access denied: You may only view your own performance metrics or those of your reporting team members."
             )
 
     bounds = _get_period_bounds(period, year, month, quarter, half)
-    return await calculate_employee_performance(target_user_id, bounds, department_override=department)
+    effective_dept_override = department if is_hr_or_admin else None
+    return await calculate_employee_performance(target_user_id, bounds, department_override=effective_dept_override)
 
 
 @router.get("/scorecard/templates")
@@ -1121,22 +1141,28 @@ async def override_scorecard_metrics(
 async def get_available_employees(current_user: dict = Depends(get_current_user)):
     """Returns the list of employees the caller has permission to view performance for."""
     caller_role = str(current_user.get("role") or "").lower()
+    caller_rbac = str(current_user.get("rbac_role") or "").lower()
     caller_perms = current_user.get("permissions") or []
     is_hr_or_admin = (
-        caller_role in ("admin", "superadmin", "hr_head")
+        caller_role in ("admin", "superadmin", "admin_owner", "hr_head")
+        or caller_rbac in ("admin", "superadmin", "admin_owner", "hr_head")
+        or "*" in caller_perms
         or "system.view.all" in caller_perms
         or "attendance.view.all" in caller_perms
+        or "compensation.manage" in caller_perms
     )
 
     if is_hr_or_admin:
         query = {"status": "active", "user_type": "internal"}
     else:
-        # Manager can view self + subordinates
+        # Reporting Manager can view self + direct subordinates only (via reporting_manager_id or reports_to)
+        refs = _manager_ref_values(current_user)
         query = {
             "status": "active",
             "$or": [
                 {"id": current_user["id"]},
-                {"reporting_manager_id": current_user["id"]},
+                {"reporting_manager_id": {"$in": refs}},
+                {"reports_to": {"$in": refs}},
             ]
         }
 
