@@ -750,7 +750,7 @@ async def calculate_employee_performance(
         user_id=user_id,
         user=user,
         bounds=bounds,
-        day_factor_elapsed=day_factor_elapsed,
+        day_factor_elapsed=day_factor_period,
         punctuality_rate=punctuality_rate,
         late_penalties=late_penalties_incurred,
         department_override=department_override,
