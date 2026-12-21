@@ -55,6 +55,7 @@ from routers.workflows import router as workflows_router
 from routers.marketing import router as marketing_router
 from routers.leads import router as leads_router
 from routers.campaigns import router as campaigns_router
+from routers.multichannel_campaigns import router as multichannel_campaigns_router
 from routers.marketing_tools import router as marketing_tools_router
 from routers.payments import router as payments_router
 from routers.reminders import router as reminders_router
@@ -931,7 +932,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           documents_router, tickets_router, notifications_router, stats_router,
           activity_router, analytics_router, search_router, reports_router, settings_router,
           refunds_router, partner_commissions_router, pdf_reports_router, ai_router,
-          workflows_router, marketing_router, leads_router, campaigns_router, marketing_tools_router,
+          workflows_router, marketing_router, leads_router, campaigns_router, multichannel_campaigns_router, marketing_tools_router,
           payments_router, reminders_router, ai_intel_router, ai_workflow_router, chat_router,
           surveys_router, kb_router, appointments_router,
           timeline_router, case_notes_router, canned_responses_router,

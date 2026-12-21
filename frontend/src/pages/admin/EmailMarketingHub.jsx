@@ -15,7 +15,9 @@ import {
   MousePointerClick, MailOpen, Ban, ArrowLeft, Search, Monitor,
   Smartphone, Sparkles, CheckCircle2, Clock, AlertTriangle, Loader2,
   FlaskConical, RefreshCw, Upload, Filter, Layers, ShieldCheck, History, Settings,
+  MessageSquare, Megaphone,
 } from 'lucide-react';
+import MultiChannelCampaignsPanel from '@/components/marketing/MultiChannelCampaignsPanel';
 
 const BACKEND_URL =
   process.env.REACT_APP_BACKEND_URL ||
@@ -674,9 +676,12 @@ export default function EmailMarketingHub() {
         {/* Navigation Tabs */}
         <div className="flex items-center gap-2 border-b border-slate-200 pb-2 flex-wrap">
           {[
-            { id: 'campaigns', label: 'Campaigns', icon: Mail, show: true },
-            { id: 'builder', label: form.id ? 'Edit Campaign' : 'Campaign Builder', icon: Sparkles, show: perms.can_create },
+            { id: 'campaigns', label: 'Email Campaigns', icon: Mail, show: true },
+            { id: 'whatsapp', label: 'WhatsApp Campaigns', icon: MessageSquare, show: true },
+            { id: 'social', label: 'FB / WA Ads & InstaBoost', icon: Megaphone, show: true },
+            { id: 'builder', label: form.id ? 'Edit Email' : 'Email Builder', icon: Sparkles, show: perms.can_create },
             { id: 'audiences', label: 'CRM Audiences', icon: Layers, show: true },
+            { id: 'channels_config', label: 'Meta & WA Config', icon: Settings, show: perms.can_manage_senders },
             { id: 'senders', label: `Sender Config (${senderProfiles.length})`, icon: Settings, show: perms.can_manage_senders },
             { id: 'audit', label: `Audit Log (${auditData.logs?.length || 0})`, icon: History, show: perms.can_view_audit },
             { id: 'unsubscribes', label: `Suppression List (${unsubscribes.length})`, icon: Ban, show: true },
@@ -1394,6 +1399,15 @@ export default function EmailMarketingHub() {
               </div>
             </div>
           </div>
+        )}
+
+        {(tab === 'whatsapp' || tab === 'social' || tab === 'channels_config') && (
+          <MultiChannelCampaignsPanel
+            mode={tab}
+            auth={auth}
+            perms={perms}
+            segments={segments}
+          />
         )}
 
         {/* TAB 4: SENDER EMAIL ID CONFIGURATION */}
