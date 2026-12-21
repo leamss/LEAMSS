@@ -743,7 +743,7 @@ async def calculate_employee_performance(
     avg_daily_work_hours = round(total_hours_worked / max(1, present_days + half_days), 1) if (present_days + half_days) > 0 else 0.0
 
     total_punches = on_time_punches + late_punches
-    punctuality_rate = round((on_time_punches / max(1, total_punches)) * 100, 1) if total_punches > 0 else 100.0
+    punctuality_rate = round((on_time_punches / max(1, total_punches)) * 100, 1) if total_punches > 0 else 0.0
 
     # 11. Compute Official Annexure 2 Scorecard (Role KPIs 50 pts + Common KPIs 50 pts = 100 pts)
     annexure_2_scorecard = await resolve_employee_scorecard(

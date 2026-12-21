@@ -743,7 +743,12 @@ async def _compute_live_marketing_actuals(user_id: str = "", user: Optional[Dict
         ).to_list(5000)
 
         if not all_leads:
-            return actuals
+            return {
+                "sql_against_plan": 0.0,
+                "cost_per_paid_client": 0.0,
+                "attributed_nrr": 0.0,
+                "organic_growth": 0.0,
+            }
 
         def _is_own_doc(doc: Dict[str, Any]) -> bool:
             if is_leader or not user_id:
@@ -828,17 +833,23 @@ async def _compute_live_marketing_actuals(user_id: str = "", user: Optional[Dict
         total_paid_clients = paid_lead_count + paid_pa_count
         if total_spend > 0 and total_paid_clients > 0:
             actuals["cost_per_paid_client"] = round(total_spend / total_paid_clients, 0)
+        else:
+            actuals["cost_per_paid_client"] = 0.0
+        if actuals["attributed_nrr"] is None:
+            actuals["attributed_nrr"] = 0.0
     except Exception:
         pass
     return actuals
 
 
 async def _compute_live_common_actuals(user_id: str) -> Dict[str, Optional[float]]:
-    """Compute live Tickets/SLA and Peer Rating actuals from MongoDB when available."""
+    """Compute live Tickets/SLA, Peer Rating, Collaboration, and Training actuals from MongoDB (0 when no activity)."""
     out: Dict[str, Optional[float]] = {
-        "ticket_sla_ratio": None,
-        "ticket_error_free_ratio": None,
-        "peer_rating_avg": None,
+        "ticket_sla_ratio": 0.0,
+        "ticket_error_free_ratio": 0.0,
+        "peer_rating_avg": 0.0,
+        "collaboration_pts": 0.0,
+        "training_pts": 0.0,
     }
     try:
         from core.database import db
@@ -860,6 +871,19 @@ async def _compute_live_common_actuals(user_id: str) -> Dict[str, Optional[float
         vals = [float(r.get("rating") or r.get("score") or 0) for r in ratings if (r.get("rating") or r.get("score"))]
         if vals:
             out["peer_rating_avg"] = sum(vals) / len(vals)
+
+        # Collaboration from tasks completed + chat messages sent
+        tasks_done = await db["tasks"].count_documents({"assigned_to": user_id, "status": {"$in": ["done", "completed"]}}) if "tasks" in db else 0
+        msgs_sent = await db["chat_messages"].count_documents({"sender_id": user_id}) if "chat_messages" in db else 0
+        collab_units = tasks_done + min(10, msgs_sent)
+        if collab_units > 0:
+            out["collaboration_pts"] = min(5.0, round((collab_units / 10.0) * 5.0, 2))
+
+        # Training / policy acknowledgements
+        trainings = await db["training_completions"].count_documents({"user_id": user_id}) if "training_completions" in db else 0
+        acks = await db["policy_acknowledgements"].count_documents({"user_id": user_id}) if "policy_acknowledgements" in db else 0
+        if (trainings + acks) > 0:
+            out["training_pts"] = min(5.0, round(((trainings + acks) / 2.0) * 5.0, 2))
     except Exception:
         pass
     return out
@@ -918,11 +942,14 @@ async def resolve_employee_scorecard(
         else:
             actual = float(rk["default_actual"])
             is_live_auto = False
-        pts = compute_kpi_score(rk["type"], rk["max_points"], target, actual)
-
-        achieve_pct = round((actual / target * 100.0), 1) if (rk["type"] == "higher" and target > 0) else (
-            round((target / actual * 100.0), 1) if (rk["type"] == "lower" and actual > 0) else 100.0
-        )
+        if k_key == "cost_per_paid_client" and actual <= 0:
+            pts = 0.0
+            achieve_pct = 0.0
+        else:
+            pts = compute_kpi_score(rk["type"], rk["max_points"], target, actual)
+            achieve_pct = round((actual / target * 100.0), 1) if (rk["type"] == "higher" and target > 0) else (
+                round((target / actual * 100.0), 1) if (rk["type"] == "lower" and actual > 0) else 0.0
+            )
 
         item = {
             "key": k_key,
@@ -958,13 +985,13 @@ async def resolve_employee_scorecard(
     common_blocks = []
     total_common_points = 0.0
 
-    # Common Block 1: Quality and Compliance (default 20 Points)
+    # Common Block 1: Quality and Compliance (default 20 Points — 0 until tickets/audits recorded)
     qc_scale = w_qc / 20.0
     sop_max = round(10.0 * qc_scale, 2)
-    sop_base = (live_common["ticket_sla_ratio"] * 10.0) if live_common.get("ticket_sla_ratio") is not None else 9.5
+    sop_base = float(live_common.get("ticket_sla_ratio") or 0.0) * 10.0
     sop_pts, sop_ach, sop_ovr = _resolve_common_metric_points("sop_compliance", sop_base * qc_scale, sop_max, common_overrides)
     err_max = round(10.0 * qc_scale, 2)
-    err_base = (live_common["ticket_error_free_ratio"] * 10.0) if live_common.get("ticket_error_free_ratio") is not None else 9.5
+    err_base = float(live_common.get("ticket_error_free_ratio") or 0.0) * 10.0
     err_pts, err_ach, err_ovr = _resolve_common_metric_points("error_free_execution", err_base * qc_scale, err_max, common_overrides)
     qc_metrics = [
         {
@@ -998,13 +1025,14 @@ async def resolve_employee_scorecard(
         "metrics": qc_metrics,
     })
 
-    # Common Block 2: One-LEAMSS Teamwork (default 15 Points)
+    # Common Block 2: One-LEAMSS Teamwork (default 15 Points — 0 until peer ratings/collaboration recorded)
     team_scale = w_team / 15.0
     cf_max = round(10.0 * team_scale, 2)
-    peer_base = min(10.0, (live_common["peer_rating_avg"] / 5.0) * 10.0) if live_common.get("peer_rating_avg") is not None else 9.5
+    peer_base = min(10.0, (float(live_common.get("peer_rating_avg") or 0.0) / 5.0) * 10.0)
     cf_pts, cf_ach, cf_ovr = _resolve_common_metric_points("cross_functional_support", peer_base * team_scale, cf_max, common_overrides)
     pr_max = round(5.0 * team_scale, 2)
-    pr_pts, pr_ach, pr_ovr = _resolve_common_metric_points("peer_responsiveness", 4.8 * team_scale, pr_max, common_overrides)
+    collab_base = float(live_common.get("collaboration_pts") or 0.0)
+    pr_pts, pr_ach, pr_ovr = _resolve_common_metric_points("peer_responsiveness", collab_base * team_scale, pr_max, common_overrides)
     teamwork_metrics = [
         {
             "key": "cross_functional_support",
@@ -1050,7 +1078,8 @@ async def resolve_employee_scorecard(
     punct_pts, punct_ach, punct_ovr = _resolve_common_metric_points("punctuality_shift_discipline", punct_default, punct_max, common_overrides)
 
     learn_max = round(5.0 * disc_scale, 2)
-    learn_pts, learn_ach, learn_ovr = _resolve_common_metric_points("learning_skill_development", 4.5 * disc_scale, learn_max, common_overrides)
+    learn_base = float(live_common.get("training_pts") or 0.0)
+    learn_pts, learn_ach, learn_ovr = _resolve_common_metric_points("learning_skill_development", learn_base * disc_scale, learn_max, common_overrides)
 
     discipline_metrics = [
         {

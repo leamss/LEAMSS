@@ -119,3 +119,33 @@ async def test_marketing_scorecard_live_automation_and_day_factor():
     exec_kpis = {k["key"]: k for k in exec_sc["role_kpis"]}
     assert exec_kpis["sql_against_plan"]["actual"] == 0.0
     assert exec_kpis["organic_growth"]["actual"] == 2.0  # 1 own published content + 1 own sent campaign
+
+
+@pytest.mark.asyncio
+async def test_brand_new_joiner_starts_at_zero():
+    empty_db = {
+        "leads": _FakeCol(),
+        "pre_assessments": _FakeCol(),
+        "cases": _FakeCol(),
+        "company_expenses": _FakeCol(),
+        "content_drafts": _FakeCol(),
+        "campaigns": _FakeCol(),
+        "tickets": _FakeCol(),
+        "peer_ratings": _FakeCol(),
+    }
+    with (
+        patch("core.database.db", empty_db),
+        patch.object(st_mod, "scorecard_overrides_col", _FakeCol()),
+        patch.object(st_mod, "growth_pool_policy_col", _FakeCol()),
+    ):
+        sc = await st_mod.resolve_employee_scorecard(
+            user_id="new-emp",
+            user={"id": "new-emp", "department": "marketing", "rbac_role": "marketing_executive", "hierarchy_level": 1},
+            bounds={"label": "Q4 2026", "period_key": "2026-Q4"},
+            day_factor_elapsed=0.0,
+            punctuality_rate=0.0,
+            late_penalties=0,
+        )
+    assert sc["total_score"] == 0.0
+    assert sc["role_kpis_points"] == 0.0
+    assert sc["common_kpis_points"] == 0.0
