@@ -106,11 +106,24 @@ const PLACEHOLDERS = [
 const EMPTY_FILTERS = {
   lead_status: 'all',
   source: 'all',
+  category: 'all',
   country: 'all',
   navratri_status: 'all',
   pa_stage: 'all',
   case_status: 'all',
 };
+
+const CRM_CATEGORY_CARDS = [
+  { key: 'PR', label: 'PR (Permanent Residency)', desc: '189/190/491, Express Entry, PNP', border: 'border-l-emerald-500' },
+  { key: 'TR', label: 'TR (Temporary Residency)', desc: '482/485, work & temp visas', border: 'border-l-indigo-500' },
+  { key: 'Work', label: 'Work Visas', desc: 'Employer-sponsored, Skilled Worker', border: 'border-l-blue-500' },
+  { key: 'Study', label: 'Study Visas', desc: 'Subclass 500, Study Permit', border: 'border-l-purple-500' },
+  { key: 'Tourist', label: 'Tourist / Visitor', desc: 'Subclass 600, Standard Visitor', border: 'border-l-teal-500' },
+  { key: 'Family', label: 'Family / Partner', desc: 'Spouse, partner & parent visas', border: 'border-l-rose-500' },
+  { key: 'General', label: 'General Enquiries', desc: 'Consultations & evaluations', border: 'border-l-amber-500' },
+  { key: 'Registered', label: 'Registered Users', desc: 'Website signups & profile logins', border: 'border-l-violet-500' },
+  { key: 'Atlas', label: 'Migration Atlas', desc: 'ANZSCO/NOC & points calculator', border: 'border-l-cyan-500' },
+];
 
 const EMPTY_FORM = {
   id: null,
@@ -218,6 +231,7 @@ export default function EmailMarketingHub() {
           target_audience: form.target_audience,
           lead_status: f.lead_status,
           source: f.source,
+          category: f.category,
           country: f.country,
           navratri_status: f.navratri_status,
           pa_stage: f.pa_stage,
@@ -749,6 +763,24 @@ export default function EmailMarketingHub() {
                       {form.target_audience === 'leads' && (
                         <>
                           <Select
+                            value={form.audience_filters?.category || 'all'}
+                            onValueChange={(v) =>
+                              setForm({ ...form, audience_filters: { ...form.audience_filters, category: v } })
+                            }
+                          >
+                            <SelectTrigger className="h-8 text-xs bg-white">
+                              <SelectValue placeholder="Visa Category" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="all">All CRM Categories</SelectItem>
+                              {CRM_CATEGORY_CARDS.map((cat) => (
+                                <SelectItem key={cat.key} value={cat.key}>
+                                  {cat.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <Select
                             value={form.audience_filters?.lead_status || 'all'}
                             onValueChange={(v) =>
                               setForm({ ...form, audience_filters: { ...form.audience_filters, lead_status: v } })
@@ -1134,6 +1166,36 @@ export default function EmailMarketingHub() {
                   </Button>
                 </Card>
               ))}
+            </div>
+
+            <div className="pt-2 space-y-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">CRM Enquiries by Category</h3>
+                <p className="text-xs text-slate-500">
+                  Same categories as Website Leads Overview (PR, TR, Work, Study, Tourist, Family, General, Registered Users, Atlas).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {CRM_CATEGORY_CARDS.map((cat) => (
+                  <Card key={cat.key} className={`p-4 border-slate-200 border-l-4 ${cat.border} flex items-center justify-between gap-3`}>
+                    <div>
+                      <p className="text-xs font-semibold text-slate-700">{cat.label}</p>
+                      <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
+                        {segments?.lead_categories?.[cat.key] ?? 0}
+                      </p>
+                      <p className="text-[11px] text-slate-500">{cat.desc}</p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0 border-[#2a777a] text-[#2a777a] hover:bg-[#2a777a] hover:text-white"
+                      onClick={() => openNewBuilder('leads', { category: cat.key })}
+                    >
+                      <Send className="h-3.5 w-3.5 mr-1" /> Email
+                    </Button>
+                  </Card>
+                ))}
+              </div>
             </div>
           </div>
         )}

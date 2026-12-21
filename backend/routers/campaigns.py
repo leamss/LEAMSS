@@ -16,6 +16,7 @@ from core.auth import get_current_user
 from core.database import db
 from core.navratri_automation import get_navratri_category
 from core.rbac.dependencies import require_any_permission
+from routers.crm_website_leads import ALL_CATEGORIES, lead_matches_category
 from services.email_service import RESEND_KEY_ENV, send_email
 
 logger = logging.getLogger(__name__)
@@ -194,17 +195,20 @@ async def _resolve_recipients(
         query: Dict[str, Any] = {}
         lead_status = filters.get("lead_status")
         source = filters.get("source")
+        category = filters.get("category")
         if lead_status and lead_status != "all":
-            query["status"] = lead_status
+            query["$or"] = [{"status": lead_status}, {"stage": lead_status}]
         if source and source != "all":
             query["source"] = {"$regex": re.escape(source.strip()), "$options": "i"}
-        leads = await leads_col.find(
-            query,
-            {"_id": 0, "email": 1, "name": 1, "id": 1, "country": 1, "country_of_interest": 1},
-        ).to_list(3000)
+        leads = await leads_col.find(query, {"_id": 0}).to_list(3000)
         for lead in leads:
-            if lead.get("email") and "@" in lead["email"] and _matches_country(lead, country_filter):
-                raw.append({"email": lead["email"].strip(), "name": lead.get("name", ""), "lead_id": lead.get("id")})
+            if not (lead.get("email") and "@" in lead["email"]):
+                continue
+            if not _matches_country(lead, country_filter):
+                continue
+            if category and category != "all" and not lead_matches_category(lead, category):
+                continue
+            raw.append({"email": lead["email"].strip(), "name": lead.get("name", ""), "lead_id": lead.get("id")})
 
     elif target_audience == "navratri":
         nav_status = filters.get("navratri_status")
@@ -382,6 +386,7 @@ async def preview_audience(
     target_roles: Optional[str] = Query(None),
     lead_status: Optional[str] = Query(None),
     source: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
     country: Optional[str] = Query(None),
     navratri_status: Optional[str] = Query(None),
     pa_stage: Optional[str] = Query(None),
@@ -393,6 +398,7 @@ async def preview_audience(
     filters = {
         "lead_status": lead_status,
         "source": source,
+        "category": category,
         "country": country,
         "navratri_status": navratri_status,
         "pa_stage": pa_stage,
@@ -420,11 +426,27 @@ async def get_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
     nav_unpaid = await _resolve_recipients("navratri", audience_filters={"navratri_status": "unpaid"})
     pas = await _resolve_recipients("pre_assessments")
     cases = await _resolve_recipients("cases")
+
+    # Category-wise breakdown (PR, TR, Work, Study, Tourist, Family, General, Registered, Atlas)
+    unsubscribed = await _get_unsubscribed_set()
+    all_leads_docs = await leads_col.find({}, {"_id": 0}).to_list(3000)
+    lead_categories: Dict[str, int] = {}
+    for cat in ALL_CATEGORIES:
+        seen_cat: set[str] = set()
+        for ld in all_leads_docs:
+            em = (ld.get("email") or "").strip().lower()
+            if not em or "@" not in em or em in unsubscribed or em in seen_cat:
+                continue
+            if lead_matches_category(ld, cat):
+                seen_cat.add(em)
+        lead_categories[cat] = len(seen_cat)
+
     return {
         "all": len(all_users["recipients"]),
         "clients": len(clients["recipients"]),
         "partners": len(partners["recipients"]),
         "leads": len(leads["recipients"]),
+        "lead_categories": lead_categories,
         "navratri": {
             "all": len(nav_all["recipients"]),
             "paid_resume_received": len(nav_paid_resume["recipients"]),

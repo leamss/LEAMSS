@@ -217,6 +217,7 @@ async def test_crm_and_navratri_segregation():
             target_roles=None,
             lead_status=None,
             source="website",
+            category=None,
             country="AU",
             navratri_status=None,
             pa_stage=None,
@@ -230,6 +231,7 @@ async def test_crm_and_navratri_segregation():
             target_roles=None,
             lead_status=None,
             source=None,
+            category=None,
             country=None,
             navratri_status=None,
             pa_stage="paid",
@@ -238,3 +240,5 @@ async def test_crm_and_navratri_segregation():
         )
         assert pa_paid["count"] == 1
         assert pa_paid["sample"][0]["email"] == "pa_paid@example.com"
+        assert "lead_categories" in segs
+        assert "PR" in segs["lead_categories"]
