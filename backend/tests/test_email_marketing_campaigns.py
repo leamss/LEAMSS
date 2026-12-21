@@ -304,3 +304,46 @@ async def test_crm_and_navratri_segregation():
         )
         assert custom_cat["count"] == 1
         assert custom_cat["sample"][0]["email"] == "unpaid@example.com"
+
+
+@pytest.mark.asyncio
+async def test_marketing_hierarchy_and_granular_email_permissions():
+    from core.rbac.seed_data import ROLES, PERMISSIONS
+
+    role_map = {r["key"]: r for r in ROLES}
+    assert "marketing_head" in role_map
+    assert "marketing_manager" in role_map
+    assert "sr_marketing_executive" in role_map
+    assert "marketing_executive" in role_map
+
+    assert role_map["marketing_head"]["hierarchy_level"] > role_map["marketing_manager"]["hierarchy_level"]
+    assert role_map["marketing_manager"]["hierarchy_level"] > role_map["sr_marketing_executive"]["hierarchy_level"]
+    assert role_map["sr_marketing_executive"]["hierarchy_level"] > role_map["marketing_executive"]["hierarchy_level"]
+
+    perm_codes = {p["key"] for p in PERMISSIONS}
+    for code in (
+        "email_campaign.sender.manage",
+        "email_campaign.audit.view",
+        "email_campaign.suppression.manage",
+        "email_campaign.delete.any",
+    ):
+        assert code in perm_codes
+
+    exec_perms = camp_mod._compute_email_permissions({
+        "id": "u-exec", "role": "employee", "rbac_role": "marketing_executive",
+        "permissions": role_map["marketing_executive"]["permissions"],
+    })
+    assert exec_perms["can_create"] is True
+    assert exec_perms["can_view_all"] is False
+    assert exec_perms["can_send"] is False
+    assert exec_perms["can_manage_senders"] is False
+    assert exec_perms["can_view_audit"] is False
+
+    mgr_perms = camp_mod._compute_email_permissions({
+        "id": "u-mgr", "role": "employee", "rbac_role": "marketing_manager",
+        "permissions": role_map["marketing_manager"]["permissions"],
+    })
+    assert mgr_perms["can_view_all"] is True
+    assert mgr_perms["can_send"] is True
+    assert mgr_perms["can_view_audit"] is True
+    assert mgr_perms["can_manage_senders"] is False

@@ -248,12 +248,18 @@ function App() {
             </RequirePermission>
           } />
           <Route path="/admin/marketing/email" element={
-            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+            <RequirePermission
+              anyOf={['email_campaign.view.all', 'email_campaign.view.own', 'email_campaign.create.any', 'marketing.view.all', 'content.view.all', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive', 'sales_head', 'sales_manager']}
+            >
               <EmailMarketingHub />
             </RequirePermission>
           } />
           <Route path="/portal/marketing/email" element={
-            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+            <RequirePermission
+              anyOf={['email_campaign.view.all', 'email_campaign.view.own', 'email_campaign.create.any', 'marketing.view.all', 'content.view.all', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive', 'sales_head', 'sales_manager']}
+            >
               <EmailMarketingHub />
             </RequirePermission>
           } />

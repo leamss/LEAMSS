@@ -32,9 +32,53 @@ leads_col = db["leads"]
 pre_assessments_col = db["pre_assessments"]
 cases_col = db["cases"]
 
-# Phase 21.N — RBAC migration
-_CAMP_VIEW = require_any_permission("campaign.view.all", "marketing.view.all", "content.view.all", _legacy_role="admin")
-_CAMP_WRITE = require_any_permission("campaign.send.any", "marketing.update.all", "content.create.any", _legacy_role="admin")
+# Phase 21.N — Granular RBAC for Email Marketing Hierarchy
+_CAMP_VIEW = require_any_permission(
+    "email_campaign.view.all", "email_campaign.view.own", "email_campaign.create.any",
+    "campaign.view.all", "campaign.view.own", "marketing.view.all", "content.view.all",
+    _legacy_role="admin",
+)
+_CAMP_CREATE = require_any_permission(
+    "email_campaign.create.any", "email_campaign.send.any",
+    "campaign.create.any", "campaign.update.all", "campaign.update.own",
+    "marketing.update.all", "content.create.any",
+    _legacy_role="admin",
+)
+_CAMP_SEND = require_any_permission(
+    "email_campaign.send.any", "campaign.send.any", "marketing.update.all",
+    _legacy_role="admin",
+)
+_CAMP_DELETE = require_any_permission(
+    "email_campaign.delete.any", "campaign.delete.any", "marketing.update.all",
+    _legacy_role="admin",
+)
+_CAMP_SENDER_MANAGE = require_any_permission(
+    "email_campaign.sender.manage", "marketing.update.all",
+    _legacy_role="admin",
+)
+_CAMP_AUDIT_VIEW = require_any_permission(
+    "email_campaign.audit.view", "email_campaign.view.all", "campaign.view.all", "marketing.view.all",
+    _legacy_role="admin",
+)
+_CAMP_SUPPRESSION_MANAGE = require_any_permission(
+    "email_campaign.suppression.manage", "email_campaign.send.any", "marketing.update.all",
+    _legacy_role="admin",
+)
+
+
+def _compute_email_permissions(user: Dict[str, Any]) -> Dict[str, bool]:
+    role = user.get("rbac_role") or user.get("role")
+    perms = set(user.get("permissions") or [])
+    is_admin = role in ("admin", "admin_owner") or "*" in perms
+    return {
+        "can_view_all": is_admin or bool(perms & {"email_campaign.view.all", "campaign.view.all", "marketing.view.all"}),
+        "can_create": is_admin or bool(perms & {"email_campaign.create.any", "email_campaign.send.any", "campaign.create.any", "campaign.update.all", "campaign.update.own", "marketing.update.all", "content.create.any"}),
+        "can_send": is_admin or bool(perms & {"email_campaign.send.any", "campaign.send.any", "marketing.update.all"}),
+        "can_delete": is_admin or bool(perms & {"email_campaign.delete.any", "campaign.delete.any", "marketing.update.all"}),
+        "can_manage_senders": is_admin or bool(perms & {"email_campaign.sender.manage", "marketing.update.all"}),
+        "can_view_audit": is_admin or bool(perms & {"email_campaign.audit.view", "email_campaign.view.all", "campaign.view.all", "marketing.view.all"}),
+        "can_manage_suppression": is_admin or bool(perms & {"email_campaign.suppression.manage", "email_campaign.send.any", "marketing.update.all"}),
+    }
 
 
 async def _record_audit(
@@ -362,8 +406,14 @@ async def _resolve_recipients(
     return {"recipients": recipients, "unsubscribed_excluded": excluded_unsub}
 
 
+@router.get("/my-permissions")
+async def get_my_email_permissions(current_user: dict = Depends(_CAMP_VIEW)):
+    """Return granular Email Marketing UI permissions for the current user."""
+    return _compute_email_permissions(current_user)
+
+
 @router.post("/")
-async def create_campaign(data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def create_campaign(data: dict, request: Request, current_user: dict = Depends(_CAMP_CREATE)):
     """Create a new email campaign"""
     now = datetime.now(timezone.utc)
     campaign = {
@@ -418,8 +468,10 @@ async def get_campaigns(
     q: Optional[str] = Query(None),
     current_user: dict = Depends(_CAMP_VIEW),
 ):
-    """Get all campaigns with optional status or search filter"""
+    """Get campaigns (all for managers/HOD/admin, own for view.own roles)"""
     query: Dict[str, Any] = {}
+    if not _compute_email_permissions(current_user)["can_view_all"]:
+        query["created_by"] = current_user["id"]
     if status and status != "all":
         query["status"] = status
     if q:
@@ -587,7 +639,7 @@ async def list_unsubscribes(current_user: dict = Depends(_CAMP_VIEW)):
 
 
 @router.post("/unsubscribes")
-async def add_unsubscribe(data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def add_unsubscribe(data: dict, request: Request, current_user: dict = Depends(_CAMP_SUPPRESSION_MANAGE)):
     """Manually add an email to the suppression list."""
     email = (data.get("email") or "").strip().lower()
     if not email or "@" not in email:
@@ -613,7 +665,7 @@ async def add_unsubscribe(data: dict, request: Request, current_user: dict = Dep
 
 
 @router.delete("/unsubscribes/{email}")
-async def remove_unsubscribe(email: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def remove_unsubscribe(email: str, request: Request, current_user: dict = Depends(_CAMP_SUPPRESSION_MANAGE)):
     """Remove an email from the suppression list."""
     res = await email_unsubscribes_col.delete_one({"email": email.strip().lower()})
     if res.deleted_count == 0:
@@ -639,7 +691,7 @@ async def list_sender_profiles(current_user: dict = Depends(_CAMP_VIEW)):
 
 
 @router.post("/sender-profiles")
-async def create_sender_profile(data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def create_sender_profile(data: dict, request: Request, current_user: dict = Depends(_CAMP_SENDER_MANAGE)):
     """Create a configured sender email profile (e.g. sales@leamss.com, marketing@leamss.com, rep@leamss.com)."""
     from_name = (data.get("from_name") or "").strip()
     from_address = (data.get("from_address") or "").strip().lower()
@@ -678,7 +730,7 @@ async def create_sender_profile(data: dict, request: Request, current_user: dict
 
 
 @router.put("/sender-profiles/{profile_id}")
-async def update_sender_profile(profile_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def update_sender_profile(profile_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_SENDER_MANAGE)):
     """Update a sender email profile."""
     existing = await sender_profiles_col.find_one({"id": profile_id}, {"_id": 0})
     if not existing:
@@ -699,7 +751,7 @@ async def update_sender_profile(profile_id: str, data: dict, request: Request, c
 
 
 @router.delete("/sender-profiles/{profile_id}")
-async def delete_sender_profile(profile_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def delete_sender_profile(profile_id: str, request: Request, current_user: dict = Depends(_CAMP_SENDER_MANAGE)):
     """Delete a sender email profile."""
     existing = await sender_profiles_col.find_one({"id": profile_id}, {"_id": 0})
     res = await sender_profiles_col.delete_one({"id": profile_id})
@@ -723,7 +775,7 @@ async def list_audit_logs(
     actor_email: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
     limit: int = Query(200, ge=1, le=1000),
-    current_user: dict = Depends(_CAMP_VIEW),
+    current_user: dict = Depends(_CAMP_AUDIT_VIEW),
 ):
     """Return full email marketing audit log & per-user activity summary for HOD/Admin."""
     query: Dict[str, Any] = {}
@@ -849,7 +901,7 @@ async def get_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_VIEW
 
 
 @router.put("/{campaign_id}")
-async def update_campaign(campaign_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def update_campaign(campaign_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_CREATE)):
     """Update campaign"""
     existing = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not existing:
@@ -874,7 +926,7 @@ async def update_campaign(campaign_id: str, data: dict, request: Request, curren
 
 
 @router.post("/{campaign_id}/duplicate")
-async def duplicate_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def duplicate_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_CREATE)):
     """Clone an existing campaign into a new draft"""
     source = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not source:
@@ -915,7 +967,7 @@ async def duplicate_campaign(campaign_id: str, request: Request, current_user: d
 
 
 @router.post("/{campaign_id}/send-test")
-async def send_test_campaign(campaign_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def send_test_campaign(campaign_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_CREATE)):
     """Send a test email for this campaign to a specified email address"""
     campaign = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not campaign:
@@ -954,7 +1006,7 @@ async def send_test_campaign(campaign_id: str, data: dict, request: Request, cur
 
 
 @router.post("/{campaign_id}/send")
-async def send_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def send_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_SEND)):
     """Send campaign to target audience via centralized email_service (Resend or preview_only fallback)"""
     campaign = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not campaign:
@@ -1063,7 +1115,7 @@ async def send_campaign(campaign_id: str, request: Request, current_user: dict =
 
 
 @router.delete("/{campaign_id}")
-async def delete_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+async def delete_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_DELETE)):
     """Delete a campaign and its recipient logs"""
     existing = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     res = await campaigns_col.delete_one({"id": campaign_id})

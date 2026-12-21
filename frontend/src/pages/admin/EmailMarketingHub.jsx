@@ -184,6 +184,15 @@ export default function EmailMarketingHub() {
   const [segments, setSegments] = useState(null);
   const [senderProfiles, setSenderProfiles] = useState([]);
   const [auditData, setAuditData] = useState({ logs: [], by_actor: [] });
+  const [perms, setPerms] = useState({
+    can_view_all: true,
+    can_create: true,
+    can_send: true,
+    can_delete: true,
+    can_manage_senders: true,
+    can_view_audit: true,
+    can_manage_suppression: true,
+  });
   const [auditFilterAction, setAuditFilterAction] = useState('all');
   const [auditSearch, setAuditSearch] = useState('');
   const [senderForm, setSenderForm] = useState({
@@ -214,13 +223,14 @@ export default function EmailMarketingHub() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [campRes, statsRes, unsubRes, segRes, senderRes, auditRes] = await Promise.all([
+      const [campRes, statsRes, unsubRes, segRes, senderRes, auditRes, permRes] = await Promise.all([
         axios.get(`${API}/campaigns/`, auth),
         axios.get(`${API}/campaigns/stats/overview`, auth),
         axios.get(`${API}/campaigns/unsubscribes`, auth),
         axios.get(`${API}/campaigns/audience/segments`, auth).catch(() => ({ data: null })),
         axios.get(`${API}/campaigns/sender-profiles`, auth).catch(() => ({ data: [] })),
         axios.get(`${API}/campaigns/audit-logs`, auth).catch(() => ({ data: { logs: [], by_actor: [] } })),
+        axios.get(`${API}/campaigns/my-permissions`, auth).catch(() => ({ data: null })),
       ]);
       setCampaigns(Array.isArray(campRes.data) ? campRes.data : []);
       setStats(statsRes.data || {});
@@ -228,6 +238,7 @@ export default function EmailMarketingHub() {
       if (segRes?.data) setSegments(segRes.data);
       setSenderProfiles(Array.isArray(senderRes?.data) ? senderRes.data : []);
       setAuditData(auditRes?.data || { logs: [], by_actor: [] });
+      if (permRes?.data) setPerms(permRes.data);
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to load email marketing data');
     } finally {
@@ -632,9 +643,11 @@ export default function EmailMarketingHub() {
             <Button variant="outline" size="sm" onClick={loadAll} disabled={loading}>
               <RefreshCw className={`h-4 w-4 mr-1 ${loading ? 'animate-spin' : ''}`} /> Refresh
             </Button>
-            <Button className="bg-[#2a777a] hover:bg-[#1d5658] text-white" onClick={openNewBuilder}>
-              <Plus className="h-4 w-4 mr-2" /> New Campaign
-            </Button>
+            {perms.can_create && (
+              <Button className="bg-[#2a777a] hover:bg-[#1d5658] text-white" onClick={() => openNewBuilder()}>
+                <Plus className="h-4 w-4 mr-2" /> New Campaign
+              </Button>
+            )}
           </div>
         </div>
 
@@ -661,13 +674,13 @@ export default function EmailMarketingHub() {
         {/* Navigation Tabs */}
         <div className="flex items-center gap-2 border-b border-slate-200 pb-2 flex-wrap">
           {[
-            { id: 'campaigns', label: 'Campaigns', icon: Mail },
-            { id: 'builder', label: form.id ? 'Edit Campaign' : 'Campaign Builder', icon: Sparkles },
-            { id: 'audiences', label: 'CRM Audiences', icon: Layers },
-            { id: 'senders', label: `Sender Config (${senderProfiles.length})`, icon: Settings },
-            { id: 'audit', label: `Audit Log (${auditData.logs?.length || 0})`, icon: History },
-            { id: 'unsubscribes', label: `Suppression List (${unsubscribes.length})`, icon: Ban },
-          ].map((t) => (
+            { id: 'campaigns', label: 'Campaigns', icon: Mail, show: true },
+            { id: 'builder', label: form.id ? 'Edit Campaign' : 'Campaign Builder', icon: Sparkles, show: perms.can_create },
+            { id: 'audiences', label: 'CRM Audiences', icon: Layers, show: true },
+            { id: 'senders', label: `Sender Config (${senderProfiles.length})`, icon: Settings, show: perms.can_manage_senders },
+            { id: 'audit', label: `Audit Log (${auditData.logs?.length || 0})`, icon: History, show: perms.can_view_audit },
+            { id: 'unsubscribes', label: `Suppression List (${unsubscribes.length})`, icon: Ban, show: true },
+          ].filter((t) => t.show).map((t) => (
             <Button
               key={t.id}
               variant={tab === t.id ? 'default' : 'ghost'}
@@ -758,49 +771,59 @@ export default function EmailMarketingHub() {
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap shrink-0">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setTestModal({ open: true, campaignId: c.id, email: '' })}
-                          title="Send Test Email"
-                        >
-                          <FlaskConical className="h-3.5 w-3.5 mr-1" /> Test
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => handleDuplicate(c.id)} title="Duplicate">
-                          <Copy className="h-3.5 w-3.5 mr-1" /> Clone
-                        </Button>
-                        {c.status !== 'sent' ? (
+                        {perms.can_create && (
                           <>
-                            <Button size="sm" variant="outline" onClick={() => openEditBuilder(c)}>
-                              <Edit className="h-3.5 w-3.5 mr-1" /> Edit
-                            </Button>
                             <Button
                               size="sm"
-                              className="bg-[#2a777a] hover:bg-[#1d5658] text-white"
-                              disabled={sendingId === c.id}
-                              onClick={() => handleSendCampaign(c)}
+                              variant="outline"
+                              onClick={() => setTestModal({ open: true, campaignId: c.id, email: '' })}
+                              title="Send Test Email"
                             >
-                              {sendingId === c.id ? (
-                                <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
-                              ) : (
-                                <Send className="h-3.5 w-3.5 mr-1" />
-                              )}
-                              Send
+                              <FlaskConical className="h-3.5 w-3.5 mr-1" /> Test
                             </Button>
+                            <Button size="sm" variant="outline" onClick={() => handleDuplicate(c.id)} title="Duplicate">
+                              <Copy className="h-3.5 w-3.5 mr-1" /> Clone
+                            </Button>
+                          </>
+                        )}
+                        {c.status !== 'sent' ? (
+                          <>
+                            {perms.can_create && (
+                              <Button size="sm" variant="outline" onClick={() => openEditBuilder(c)}>
+                                <Edit className="h-3.5 w-3.5 mr-1" /> Edit
+                              </Button>
+                            )}
+                            {perms.can_send && (
+                              <Button
+                                size="sm"
+                                className="bg-[#2a777a] hover:bg-[#1d5658] text-white"
+                                disabled={sendingId === c.id}
+                                onClick={() => handleSendCampaign(c)}
+                              >
+                                {sendingId === c.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
+                                ) : (
+                                  <Send className="h-3.5 w-3.5 mr-1" />
+                                )}
+                                Send
+                              </Button>
+                            )}
                           </>
                         ) : (
                           <Button size="sm" variant="outline" onClick={() => openAnalytics(c)}>
                             <BarChart3 className="h-3.5 w-3.5 mr-1" /> Analytics
                           </Button>
                         )}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
-                          onClick={() => handleDelete(c.id)}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {perms.can_delete && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                            onClick={() => handleDelete(c.id)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </Card>
@@ -1173,13 +1196,15 @@ export default function EmailMarketingHub() {
                   {saving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : null}
                   Save Draft
                 </Button>
-                <Button
-                  className="bg-[#2a777a] hover:bg-[#1d5658] text-white"
-                  onClick={() => saveCampaign(true)}
-                  disabled={saving}
-                >
-                  <Send className="h-4 w-4 mr-1.5" /> Save &amp; Send Now
-                </Button>
+                {perms.can_send && (
+                  <Button
+                    className="bg-[#2a777a] hover:bg-[#1d5658] text-white"
+                    onClick={() => saveCampaign(true)}
+                    disabled={saving}
+                  >
+                    <Send className="h-4 w-4 mr-1.5" /> Save &amp; Send Now
+                  </Button>
+                )}
               </div>
             </Card>
 
