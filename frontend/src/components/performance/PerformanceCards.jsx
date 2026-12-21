@@ -1158,26 +1158,32 @@ export default function PerformanceCards({ defaultUserId = null, showEmployeePic
                     </div>
                   </div>
 
-                  {/* Department Switcher Dropdown */}
+                  {/* Department Template (Switcher for Admin/HR only; locked badge for employees) */}
                   <div className="pt-2 mt-2 border-t border-slate-200/60 flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
                       <Layers className="h-3.5 w-3.5 text-slate-400" />
                       <span className="text-slate-500 font-medium">Department Role Template:</span>
-                      <select
-                        value={selectedDeptOverride || scoreCard?.department_key || 'sales'}
-                        onChange={e => setSelectedDeptOverride(e.target.value)}
-                        className="h-7 text-xs font-semibold border border-slate-200 rounded bg-white text-slate-800 px-2"
-                      >
-                        <option value="sales">Sales (20-10-10-10)</option>
-                        <option value="case_management">Case Management (15-15-10-10)</option>
-                        <option value="operations">Operations (15-15-10-10)</option>
-                        <option value="marketing">Marketing (15-15-10-10)</option>
-                        <option value="it">IT (15-15-10-10)</option>
-                        <option value="accounts">Accounts (15-15-10-10)</option>
-                        <option value="hr">HR (15-15-10-10)</option>
-                        <option value="trainers">Trainers (20-10-10-10)</option>
-                        <option value="front_office">Front Office (20-10-10-10)</option>
-                      </select>
+                      {isAdminOrHr ? (
+                        <select
+                          value={selectedDeptOverride || scoreCard?.department_key || 'sales'}
+                          onChange={e => setSelectedDeptOverride(e.target.value)}
+                          className="h-7 text-xs font-semibold border border-slate-200 rounded bg-white text-slate-800 px-2"
+                        >
+                          <option value="sales">Sales (20-10-10-10)</option>
+                          <option value="case_management">Case Management (15-15-10-10)</option>
+                          <option value="operations">Operations (15-15-10-10)</option>
+                          <option value="marketing">Marketing (15-15-10-10)</option>
+                          <option value="it">IT (15-15-10-10)</option>
+                          <option value="accounts">Accounts (15-15-10-10)</option>
+                          <option value="hr">HR (15-15-10-10)</option>
+                          <option value="trainers">Trainers (20-10-10-10)</option>
+                          <option value="front_office">Front Office (20-10-10-10)</option>
+                        </select>
+                      ) : (
+                        <Badge variant="outline" className="h-6 text-xs font-semibold bg-slate-50 text-slate-800 border-slate-200">
+                          {scoreCard?.department_name || scoreCard?.department || 'Assigned Role'}
+                        </Badge>
+                      )}
                     </div>
 
                     <div className="text-[11px] text-slate-500 font-mono">

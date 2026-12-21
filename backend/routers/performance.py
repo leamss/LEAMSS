@@ -746,6 +746,14 @@ async def calculate_employee_performance(
     punctuality_rate = round((on_time_punches / max(1, total_punches)) * 100, 1) if total_punches > 0 else 100.0
 
     # 11. Compute Official Annexure 2 Scorecard (Role KPIs 50 pts + Common KPIs 50 pts = 100 pts)
+    caller_role = str(current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    caller_perms = set(current_user.get("permissions") or [])
+    can_override_dept = (
+        caller_role in ("admin", "superadmin", "admin_owner", "hr_head", "hr")
+        or "*" in caller_perms
+        or "system.view.all" in caller_perms
+        or "compensation.manage" in caller_perms
+    )
     annexure_2_scorecard = await resolve_employee_scorecard(
         user_id=user_id,
         user=user,
@@ -753,7 +761,7 @@ async def calculate_employee_performance(
         day_factor_elapsed=day_factor_elapsed,
         punctuality_rate=punctuality_rate,
         late_penalties=late_penalties_incurred,
-        department_override=department_override,
+        department_override=department_override if can_override_dept else None,
     )
 
     composite_score = annexure_2_scorecard["total_score"]
