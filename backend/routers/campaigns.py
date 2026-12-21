@@ -16,7 +16,7 @@ from core.auth import get_current_user
 from core.database import db
 from core.navratri_automation import get_navratri_category
 from core.rbac.dependencies import require_any_permission
-from routers.crm_website_leads import ALL_CATEGORIES, lead_matches_category
+from routers.crm_website_leads import ALL_CATEGORIES, CATEGORY_METADATA, lead_matches_category
 from services.email_service import RESEND_KEY_ENV, send_email
 
 logger = logging.getLogger(__name__)
@@ -206,8 +206,17 @@ async def _resolve_recipients(
                 continue
             if not _matches_country(lead, country_filter):
                 continue
-            if category and category != "all" and not lead_matches_category(lead, category):
-                continue
+            if category and category != "all":
+                known_cats = {c.lower() for c in ALL_CATEGORIES}
+                if category.strip().lower() in known_cats:
+                    if not lead_matches_category(lead, category):
+                        continue
+                else:
+                    lead_cat = str(
+                        lead.get("category") or lead.get("lead_category") or lead.get("enquiry_category") or ""
+                    ).strip().lower()
+                    if lead_cat != category.strip().lower():
+                        continue
             raw.append({"email": lead["email"].strip(), "name": lead.get("name", ""), "lead_id": lead.get("id")})
 
     elif target_audience == "navratri":
@@ -427,10 +436,13 @@ async def get_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
     pas = await _resolve_recipients("pre_assessments")
     cases = await _resolve_recipients("cases")
 
-    # Category-wise breakdown (PR, TR, Work, Study, Tourist, Family, General, Registered, Atlas)
+    # Category-wise breakdown (dynamic from ALL_CATEGORIES + any custom category on leads)
     unsubscribed = await _get_unsubscribed_set()
     all_leads_docs = await leads_col.find({}, {"_id": 0}).to_list(3000)
     lead_categories: Dict[str, int] = {}
+    lead_category_list: List[Dict[str, Any]] = []
+    known_lower = {c.lower() for c in ALL_CATEGORIES}
+
     for cat in ALL_CATEGORIES:
         seen_cat: set[str] = set()
         for ld in all_leads_docs:
@@ -439,7 +451,41 @@ async def get_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
                 continue
             if lead_matches_category(ld, cat):
                 seen_cat.add(em)
-        lead_categories[cat] = len(seen_cat)
+        count = len(seen_cat)
+        lead_categories[cat] = count
+        meta = CATEGORY_METADATA.get(cat, {})
+        lead_category_list.append({
+            "key": cat,
+            "label": meta.get("label") or cat,
+            "description": meta.get("description") or f"{cat} enquiries",
+            "badge_color": meta.get("badge_color") or "teal",
+            "count": count,
+        })
+
+    # Discover any additional custom categories stored on leads
+    custom_cat_emails: Dict[str, set[str]] = {}
+    custom_cat_labels: Dict[str, str] = {}
+    for ld in all_leads_docs:
+        em = (ld.get("email") or "").strip().lower()
+        if not em or "@" not in em or em in unsubscribed:
+            continue
+        raw_cat = str(ld.get("category") or ld.get("lead_category") or ld.get("enquiry_category") or "").strip()
+        if not raw_cat or raw_cat.lower() in known_lower:
+            continue
+        norm_key = raw_cat.lower()
+        custom_cat_labels.setdefault(norm_key, raw_cat)
+        custom_cat_emails.setdefault(norm_key, set()).add(em)
+
+    for norm_key, emails_set in sorted(custom_cat_emails.items()):
+        label = custom_cat_labels[norm_key]
+        lead_categories[label] = len(emails_set)
+        lead_category_list.append({
+            "key": label,
+            "label": label,
+            "description": "Custom CRM enquiry category",
+            "badge_color": "slate",
+            "count": len(emails_set),
+        })
 
     return {
         "all": len(all_users["recipients"]),
@@ -447,6 +493,7 @@ async def get_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
         "partners": len(partners["recipients"]),
         "leads": len(leads["recipients"]),
         "lead_categories": lead_categories,
+        "lead_category_list": lead_category_list,
         "navratri": {
             "all": len(nav_all["recipients"]),
             "paid_resume_received": len(nav_paid_resume["recipients"]),

@@ -113,16 +113,29 @@ const EMPTY_FILTERS = {
   case_status: 'all',
 };
 
-const CRM_CATEGORY_CARDS = [
-  { key: 'PR', label: 'PR (Permanent Residency)', desc: '189/190/491, Express Entry, PNP', border: 'border-l-emerald-500' },
-  { key: 'TR', label: 'TR (Temporary Residency)', desc: '482/485, work & temp visas', border: 'border-l-indigo-500' },
-  { key: 'Work', label: 'Work Visas', desc: 'Employer-sponsored, Skilled Worker', border: 'border-l-blue-500' },
-  { key: 'Study', label: 'Study Visas', desc: 'Subclass 500, Study Permit', border: 'border-l-purple-500' },
-  { key: 'Tourist', label: 'Tourist / Visitor', desc: 'Subclass 600, Standard Visitor', border: 'border-l-teal-500' },
-  { key: 'Family', label: 'Family / Partner', desc: 'Spouse, partner & parent visas', border: 'border-l-rose-500' },
-  { key: 'General', label: 'General Enquiries', desc: 'Consultations & evaluations', border: 'border-l-amber-500' },
-  { key: 'Registered', label: 'Registered Users', desc: 'Website signups & profile logins', border: 'border-l-violet-500' },
-  { key: 'Atlas', label: 'Migration Atlas', desc: 'ANZSCO/NOC & points calculator', border: 'border-l-cyan-500' },
+const BADGE_BORDER_MAP = {
+  emerald: 'border-l-emerald-500',
+  indigo: 'border-l-indigo-500',
+  blue: 'border-l-blue-500',
+  purple: 'border-l-purple-500',
+  teal: 'border-l-teal-500',
+  rose: 'border-l-rose-500',
+  amber: 'border-l-amber-500',
+  violet: 'border-l-violet-500',
+  cyan: 'border-l-cyan-500',
+  slate: 'border-l-slate-500',
+};
+
+const CRM_CATEGORY_FALLBACK = [
+  { key: 'PR', label: 'PR (Permanent Residency)', description: '189/190/491, Express Entry, PNP', badge_color: 'emerald' },
+  { key: 'TR', label: 'TR (Temporary Residency)', description: '482/485, work & temp visas', badge_color: 'indigo' },
+  { key: 'Work', label: 'Work Visas', description: 'Employer-sponsored, Skilled Worker', badge_color: 'blue' },
+  { key: 'Study', label: 'Study Visas', description: 'Subclass 500, Study Permit', badge_color: 'purple' },
+  { key: 'Tourist', label: 'Tourist / Visitor', description: 'Subclass 600, Standard Visitor', badge_color: 'teal' },
+  { key: 'Family', label: 'Family / Partner', description: 'Spouse, partner & parent visas', badge_color: 'rose' },
+  { key: 'General', label: 'General Enquiries', description: 'Consultations & evaluations', badge_color: 'amber' },
+  { key: 'Registered', label: 'Registered Users', description: 'Website signups & profile logins', badge_color: 'violet' },
+  { key: 'Atlas', label: 'Migration Atlas', description: 'ANZSCO/NOC & points calculator', badge_color: 'cyan' },
 ];
 
 const EMPTY_FORM = {
@@ -246,6 +259,16 @@ export default function EmailMarketingHub() {
       cancelled = true;
     };
   }, [tab, form.target_audience, form.audience_filters, form.custom_emails_text, auth]);
+
+  const dynamicCategories = useMemo(() => {
+    if (Array.isArray(segments?.lead_category_list) && segments.lead_category_list.length > 0) {
+      return segments.lead_category_list;
+    }
+    return CRM_CATEGORY_FALLBACK.map((c) => ({
+      ...c,
+      count: segments?.lead_categories?.[c.key] ?? 0,
+    }));
+  }, [segments]);
 
   const filteredCampaigns = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -773,7 +796,7 @@ export default function EmailMarketingHub() {
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="all">All CRM Categories</SelectItem>
-                              {CRM_CATEGORY_CARDS.map((cat) => (
+                              {dynamicCategories.map((cat) => (
                                 <SelectItem key={cat.key} value={cat.key}>
                                   {cat.label}
                                 </SelectItem>
@@ -1176,14 +1199,17 @@ export default function EmailMarketingHub() {
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                {CRM_CATEGORY_CARDS.map((cat) => (
-                  <Card key={cat.key} className={`p-4 border-slate-200 border-l-4 ${cat.border} flex items-center justify-between gap-3`}>
-                    <div>
-                      <p className="text-xs font-semibold text-slate-700">{cat.label}</p>
+                {dynamicCategories.map((cat) => (
+                  <Card
+                    key={cat.key}
+                    className={`p-4 border-slate-200 border-l-4 ${BADGE_BORDER_MAP[cat.badge_color] || 'border-l-teal-500'} flex items-center justify-between gap-3`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-700 truncate">{cat.label}</p>
                       <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
-                        {segments?.lead_categories?.[cat.key] ?? 0}
+                        {cat.count ?? segments?.lead_categories?.[cat.key] ?? 0}
                       </p>
-                      <p className="text-[11px] text-slate-500">{cat.desc}</p>
+                      <p className="text-[11px] text-slate-500 line-clamp-1">{cat.description}</p>
                     </div>
                     <Button
                       size="sm"

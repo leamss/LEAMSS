@@ -185,6 +185,7 @@ async def test_crm_and_navratri_segregation():
         {
             "id": "l3", "email": "unpaid@example.com", "name": "Unpaid",
             "payment_status": "unpaid", "status": "new", "source": "website", "country": "Australia",
+            "category": "Business Investor",
         },
     ])
     fake_pas = _FakeCollection([
@@ -242,3 +243,20 @@ async def test_crm_and_navratri_segregation():
         assert pa_paid["sample"][0]["email"] == "pa_paid@example.com"
         assert "lead_categories" in segs
         assert "PR" in segs["lead_categories"]
+        assert "Business Investor" in segs["lead_categories"]
+        assert any(c["key"] == "Business Investor" and c["count"] == 1 for c in segs["lead_category_list"])
+
+        custom_cat = await camp_mod.preview_audience(
+            target_audience="leads",
+            target_roles=None,
+            lead_status=None,
+            source=None,
+            category="Business Investor",
+            country=None,
+            navratri_status=None,
+            pa_stage=None,
+            case_status=None,
+            current_user=admin_user,
+        )
+        assert custom_cat["count"] == 1
+        assert custom_cat["sample"][0]["email"] == "unpaid@example.com"
