@@ -25,6 +25,8 @@ router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 campaigns_col = db["campaigns"]
 campaign_recipients_col = db["campaign_recipients"]
 email_unsubscribes_col = db["email_unsubscribes"]
+sender_profiles_col = db["email_sender_profiles"]
+audit_logs_col = db["email_marketing_audit_logs"]
 users_col = db["users"]
 leads_col = db["leads"]
 pre_assessments_col = db["pre_assessments"]
@@ -33,6 +35,44 @@ cases_col = db["cases"]
 # Phase 21.N — RBAC migration
 _CAMP_VIEW = require_any_permission("campaign.view.all", "marketing.view.all", "content.view.all", _legacy_role="admin")
 _CAMP_WRITE = require_any_permission("campaign.send.any", "marketing.update.all", "content.create.any", _legacy_role="admin")
+
+
+async def _record_audit(
+    action: str,
+    actor: Optional[Dict[str, Any]] = None,
+    campaign_id: Optional[str] = None,
+    campaign_name: Optional[str] = None,
+    from_address: Optional[str] = None,
+    target_audience: Optional[str] = None,
+    recipient_count: Optional[int] = None,
+    details: Optional[str] = None,
+    request: Optional[Request] = None,
+) -> None:
+    """Persist an immutable audit log entry for HOD & Admin tracking."""
+    actor = actor or {}
+    ip = None
+    if request is not None:
+        ip = request.headers.get("x-forwarded-for") or (request.client.host if request.client else None)
+    doc = {
+        "id": str(uuid.uuid4()),
+        "action": action,
+        "actor_id": actor.get("id"),
+        "actor_name": actor.get("name") or actor.get("email") or "System",
+        "actor_email": actor.get("email") or "",
+        "actor_role": actor.get("rbac_role") or actor.get("role") or "",
+        "campaign_id": campaign_id,
+        "campaign_name": campaign_name,
+        "from_address": from_address,
+        "target_audience": target_audience,
+        "recipient_count": recipient_count,
+        "details": details or "",
+        "ip_address": ip,
+        "created_at": datetime.now(timezone.utc),
+    }
+    try:
+        await audit_logs_col.insert_one(doc)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[campaigns] Failed to write audit log: {exc!r}")
 
 # 1x1 transparent GIF for email open tracking
 _TRACKING_GIF = (
@@ -323,7 +363,7 @@ async def _resolve_recipients(
 
 
 @router.post("/")
-async def create_campaign(data: dict, current_user: dict = Depends(_CAMP_WRITE)):
+async def create_campaign(data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
     """Create a new email campaign"""
     now = datetime.now(timezone.utc)
     campaign = {
@@ -332,8 +372,10 @@ async def create_campaign(data: dict, current_user: dict = Depends(_CAMP_WRITE))
         "subject": data.get("subject", ""),
         "preheader": data.get("preheader", ""),
         "body": data.get("body", ""),
+        "sender_profile_id": data.get("sender_profile_id") or None,
         "from_name": data.get("from_name", "LEAMSS"),
         "from_address": data.get("from_address") or None,
+        "reply_to": data.get("reply_to") or None,
         "target_audience": data.get("target_audience", "all"),
         "target_roles": data.get("target_roles", []),
         "target_tags": data.get("target_tags", []),
@@ -348,12 +390,25 @@ async def create_campaign(data: dict, current_user: dict = Depends(_CAMP_WRITE))
         "clicked_count": 0,
         "unsubscribed_count": 0,
         "created_by": current_user["id"],
+        "created_by_name": current_user.get("name") or current_user.get("email") or "",
+        "created_by_email": current_user.get("email") or "",
+        "created_by_role": current_user.get("rbac_role") or current_user.get("role") or "",
         "created_at": now,
         "updated_at": now,
         "sent_at": None,
         "scheduled_at": data.get("scheduled_at"),
     }
     await campaigns_col.insert_one(campaign)
+    await _record_audit(
+        action="campaign.created",
+        actor=current_user,
+        campaign_id=campaign["id"],
+        campaign_name=campaign["name"],
+        from_address=campaign["from_address"] or "hello@leamss.com",
+        target_audience=campaign["target_audience"],
+        details=f"Subject: {campaign['subject']}",
+        request=request,
+    )
     return {"message": "Campaign created", "id": campaign["id"]}
 
 
@@ -532,7 +587,7 @@ async def list_unsubscribes(current_user: dict = Depends(_CAMP_VIEW)):
 
 
 @router.post("/unsubscribes")
-async def add_unsubscribe(data: dict, current_user: dict = Depends(_CAMP_WRITE)):
+async def add_unsubscribe(data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
     """Manually add an email to the suppression list."""
     email = (data.get("email") or "").strip().lower()
     if not email or "@" not in email:
@@ -548,16 +603,166 @@ async def add_unsubscribe(data: dict, current_user: dict = Depends(_CAMP_WRITE))
         "unsubscribed_at": datetime.now(timezone.utc),
     }
     await email_unsubscribes_col.insert_one(doc)
+    await _record_audit(
+        action="unsubscribe.added",
+        actor=current_user,
+        details=f"Suppressed {email} ({doc['reason']})",
+        request=request,
+    )
     return {"message": "Email added to suppression list", "email": email}
 
 
 @router.delete("/unsubscribes/{email}")
-async def remove_unsubscribe(email: str, current_user: dict = Depends(_CAMP_WRITE)):
+async def remove_unsubscribe(email: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
     """Remove an email from the suppression list."""
     res = await email_unsubscribes_col.delete_one({"email": email.strip().lower()})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Email not found in suppression list")
+    await _record_audit(
+        action="unsubscribe.removed",
+        actor=current_user,
+        details=f"Re-subscribed {email.strip().lower()}",
+        request=request,
+    )
     return {"message": "Email re-subscribed"}
+
+
+# ── Sender Email ID Configuration (Sales & Marketing) ────────────────────────
+
+@router.get("/sender-profiles")
+async def list_sender_profiles(current_user: dict = Depends(_CAMP_VIEW)):
+    """List configured sender email identities for Sales & Marketing."""
+    docs = await sender_profiles_col.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    for d in docs:
+        _serialize_dates(d, ["created_at", "updated_at"])
+    return docs
+
+
+@router.post("/sender-profiles")
+async def create_sender_profile(data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+    """Create a configured sender email profile (e.g. sales@leamss.com, marketing@leamss.com, rep@leamss.com)."""
+    from_name = (data.get("from_name") or "").strip()
+    from_address = (data.get("from_address") or "").strip().lower()
+    if not from_name or not from_address or "@" not in from_address:
+        raise HTTPException(status_code=400, detail="Valid Sender Name and From Email Address are required")
+
+    if data.get("is_default"):
+        await sender_profiles_col.update_many({}, {"$set": {"is_default": False}})
+
+    now = datetime.now(timezone.utc)
+    doc = {
+        "id": str(uuid.uuid4()),
+        "label": (data.get("label") or f"{from_name} ({from_address})").strip(),
+        "from_name": from_name,
+        "from_address": from_address,
+        "reply_to": (data.get("reply_to") or from_address).strip().lower(),
+        "department": (data.get("department") or "sales").strip().lower(),
+        "assigned_to_email": (data.get("assigned_to_email") or "").strip().lower() or None,
+        "is_default": bool(data.get("is_default", False)),
+        "active": bool(data.get("active", True)),
+        "created_by": current_user["id"],
+        "created_by_name": current_user.get("name") or current_user.get("email") or "",
+        "created_at": now,
+        "updated_at": now,
+    }
+    await sender_profiles_col.insert_one(doc)
+    await _record_audit(
+        action="sender_profile.created",
+        actor=current_user,
+        from_address=from_address,
+        details=f"Added sender {from_name} <{from_address}> ({doc['department']})",
+        request=request,
+    )
+    _serialize_dates(doc, ["created_at", "updated_at"])
+    return {"message": "Sender email profile added", "profile": doc}
+
+
+@router.put("/sender-profiles/{profile_id}")
+async def update_sender_profile(profile_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+    """Update a sender email profile."""
+    existing = await sender_profiles_col.find_one({"id": profile_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Sender profile not found")
+    if data.get("is_default"):
+        await sender_profiles_col.update_many({}, {"$set": {"is_default": False}})
+    updates = {k: v for k, v in data.items() if k not in ("id", "_id", "created_at", "created_by")}
+    updates["updated_at"] = datetime.now(timezone.utc)
+    await sender_profiles_col.update_one({"id": profile_id}, {"$set": updates})
+    await _record_audit(
+        action="sender_profile.updated",
+        actor=current_user,
+        from_address=updates.get("from_address") or existing.get("from_address"),
+        details=f"Updated sender profile {existing.get('label')}",
+        request=request,
+    )
+    return {"message": "Sender profile updated"}
+
+
+@router.delete("/sender-profiles/{profile_id}")
+async def delete_sender_profile(profile_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
+    """Delete a sender email profile."""
+    existing = await sender_profiles_col.find_one({"id": profile_id}, {"_id": 0})
+    res = await sender_profiles_col.delete_one({"id": profile_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Sender profile not found")
+    await _record_audit(
+        action="sender_profile.deleted",
+        actor=current_user,
+        from_address=existing.get("from_address") if existing else None,
+        details=f"Deleted sender profile {existing.get('label') if existing else profile_id}",
+        request=request,
+    )
+    return {"message": "Sender profile deleted"}
+
+
+# ── HOD & Admin Activity Audit Log ───────────────────────────────────────────
+
+@router.get("/audit-logs")
+async def list_audit_logs(
+    action: Optional[str] = Query(None),
+    actor_email: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    limit: int = Query(200, ge=1, le=1000),
+    current_user: dict = Depends(_CAMP_VIEW),
+):
+    """Return full email marketing audit log & per-user activity summary for HOD/Admin."""
+    query: Dict[str, Any] = {}
+    if action and action != "all":
+        query["action"] = action
+    if actor_email and actor_email != "all":
+        query["actor_email"] = actor_email.strip().lower()
+    if q:
+        regex = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [
+            {"actor_name": regex},
+            {"actor_email": regex},
+            {"campaign_name": regex},
+            {"from_address": regex},
+            {"details": regex},
+        ]
+
+    logs = await audit_logs_col.find(query, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    actor_summary: Dict[str, Dict[str, Any]] = {}
+    for entry in logs:
+        _serialize_dates(entry, ["created_at"])
+        em = entry.get("actor_email") or entry.get("actor_name") or "unknown"
+        bucket = actor_summary.setdefault(em, {
+            "actor_email": entry.get("actor_email") or "",
+            "actor_name": entry.get("actor_name") or em,
+            "actor_role": entry.get("actor_role") or "",
+            "actions_count": 0,
+            "campaigns_sent": 0,
+            "emails_dispatched": 0,
+        })
+        bucket["actions_count"] += 1
+        if entry.get("action") == "campaign.sent":
+            bucket["campaigns_sent"] += 1
+            bucket["emails_dispatched"] += int(entry.get("recipient_count") or 0)
+
+    return {
+        "logs": logs,
+        "by_actor": sorted(actor_summary.values(), key=lambda x: x["actions_count"], reverse=True),
+    }
 
 
 # ── Public tracking & unsubscribe endpoints (must be before /{campaign_id}) ──
@@ -644,7 +849,7 @@ async def get_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_VIEW
 
 
 @router.put("/{campaign_id}")
-async def update_campaign(campaign_id: str, data: dict, current_user: dict = Depends(_CAMP_WRITE)):
+async def update_campaign(campaign_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
     """Update campaign"""
     existing = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not existing:
@@ -655,11 +860,21 @@ async def update_campaign(campaign_id: str, data: dict, current_user: dict = Dep
     if data.get("scheduled_at") and existing.get("status") == "draft":
         data["status"] = "scheduled"
     await campaigns_col.update_one({"id": campaign_id}, {"$set": data})
+    await _record_audit(
+        action="campaign.updated",
+        actor=current_user,
+        campaign_id=campaign_id,
+        campaign_name=data.get("name") or existing.get("name"),
+        from_address=data.get("from_address") or existing.get("from_address") or "hello@leamss.com",
+        target_audience=data.get("target_audience") or existing.get("target_audience"),
+        details=f"Updated campaign ({data.get('subject') or existing.get('subject')})",
+        request=request,
+    )
     return {"message": "Campaign updated"}
 
 
 @router.post("/{campaign_id}/duplicate")
-async def duplicate_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_WRITE)):
+async def duplicate_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
     """Clone an existing campaign into a new draft"""
     source = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not source:
@@ -677,17 +892,30 @@ async def duplicate_campaign(campaign_id: str, current_user: dict = Depends(_CAM
         "clicked_count": 0,
         "unsubscribed_count": 0,
         "created_by": current_user["id"],
+        "created_by_name": current_user.get("name") or current_user.get("email") or "",
+        "created_by_email": current_user.get("email") or "",
+        "created_by_role": current_user.get("rbac_role") or current_user.get("role") or "",
         "created_at": now,
         "updated_at": now,
         "sent_at": None,
         "scheduled_at": None,
     }
     await campaigns_col.insert_one(clone)
+    await _record_audit(
+        action="campaign.duplicated",
+        actor=current_user,
+        campaign_id=clone["id"],
+        campaign_name=clone["name"],
+        from_address=clone.get("from_address") or "hello@leamss.com",
+        target_audience=clone.get("target_audience"),
+        details=f"Cloned from {source.get('name')} ({campaign_id})",
+        request=request,
+    )
     return {"message": "Campaign duplicated", "id": clone["id"]}
 
 
 @router.post("/{campaign_id}/send-test")
-async def send_test_campaign(campaign_id: str, data: dict, current_user: dict = Depends(_CAMP_WRITE)):
+async def send_test_campaign(campaign_id: str, data: dict, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
     """Send a test email for this campaign to a specified email address"""
     campaign = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not campaign:
@@ -710,6 +938,17 @@ async def send_test_campaign(campaign_id: str, data: dict, current_user: dict = 
         html_body=html_body,
         from_name=campaign.get("from_name") or "LEAMSS",
         from_address=campaign.get("from_address") or None,
+        reply_to=campaign.get("reply_to") or None,
+    )
+    await _record_audit(
+        action="campaign.test_sent",
+        actor=current_user,
+        campaign_id=campaign_id,
+        campaign_name=campaign.get("name"),
+        from_address=campaign.get("from_address") or "hello@leamss.com",
+        recipient_count=1,
+        details=f"Test email to {test_email} ({result.get('status')})",
+        request=request,
     )
     return {"message": f"Test email processed ({result.get('status')})", "result": result}
 
@@ -756,6 +995,7 @@ async def send_campaign(campaign_id: str, request: Request, current_user: dict =
             html_body=html_body,
             from_name=campaign.get("from_name") or "LEAMSS",
             from_address=campaign.get("from_address") or None,
+            reply_to=campaign.get("reply_to") or None,
         )
         delivery_status = res.get("status", "preview_only")
         if delivery_status == "sent":
@@ -791,10 +1031,24 @@ async def send_campaign(campaign_id: str, request: Request, current_user: dict =
                 "sent_count": total_processed,
                 "preview_count": preview_count,
                 "failed_count": failed_count,
+                "last_sent_by": current_user["id"],
+                "last_sent_by_name": current_user.get("name") or current_user.get("email") or "",
+                "last_sent_by_email": current_user.get("email") or "",
                 "sent_at": now,
                 "updated_at": now,
             }
         },
+    )
+    await _record_audit(
+        action="campaign.sent",
+        actor=current_user,
+        campaign_id=campaign_id,
+        campaign_name=campaign.get("name"),
+        from_address=campaign.get("from_address") or "hello@leamss.com",
+        target_audience=campaign.get("target_audience"),
+        recipient_count=total_processed,
+        details=f"Sent={sent_count}, Preview={preview_count}, Failed={failed_count}, ExcludedUnsub={resolved['unsubscribed_excluded']}",
+        request=request,
     )
 
     return {
@@ -809,10 +1063,20 @@ async def send_campaign(campaign_id: str, request: Request, current_user: dict =
 
 
 @router.delete("/{campaign_id}")
-async def delete_campaign(campaign_id: str, current_user: dict = Depends(_CAMP_WRITE)):
+async def delete_campaign(campaign_id: str, request: Request, current_user: dict = Depends(_CAMP_WRITE)):
     """Delete a campaign and its recipient logs"""
+    existing = await campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     res = await campaigns_col.delete_one({"id": campaign_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Campaign not found")
     await campaign_recipients_col.delete_many({"campaign_id": campaign_id})
+    await _record_audit(
+        action="campaign.deleted",
+        actor=current_user,
+        campaign_id=campaign_id,
+        campaign_name=existing.get("name") if existing else None,
+        from_address=existing.get("from_address") if existing else None,
+        details="Deleted campaign and recipient logs",
+        request=request,
+    )
     return {"message": "Campaign deleted"}

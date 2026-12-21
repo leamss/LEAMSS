@@ -14,7 +14,7 @@ import {
   Mail, Plus, Send, Trash2, Edit, Copy, Eye, BarChart3, Users,
   MousePointerClick, MailOpen, Ban, ArrowLeft, Search, Monitor,
   Smartphone, Sparkles, CheckCircle2, Clock, AlertTriangle, Loader2,
-  FlaskConical, RefreshCw, Upload, Filter, Layers,
+  FlaskConical, RefreshCw, Upload, Filter, Layers, ShieldCheck, History, Settings,
 } from 'lucide-react';
 
 const BACKEND_URL =
@@ -141,7 +141,10 @@ const CRM_CATEGORY_FALLBACK = [
 const EMPTY_FORM = {
   id: null,
   name: '',
+  sender_profile_id: '',
   from_name: 'LEAMSS',
+  from_address: 'hello@leamss.com',
+  reply_to: '',
   subject: '',
   preheader: '',
   body: '',
@@ -179,6 +182,18 @@ export default function EmailMarketingHub() {
   });
   const [unsubscribes, setUnsubscribes] = useState([]);
   const [segments, setSegments] = useState(null);
+  const [senderProfiles, setSenderProfiles] = useState([]);
+  const [auditData, setAuditData] = useState({ logs: [], by_actor: [] });
+  const [auditFilterAction, setAuditFilterAction] = useState('all');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [senderForm, setSenderForm] = useState({
+    from_name: '',
+    from_address: '',
+    reply_to: '',
+    department: 'sales',
+    assigned_to_email: '',
+    is_default: false,
+  });
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
@@ -199,16 +214,20 @@ export default function EmailMarketingHub() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [campRes, statsRes, unsubRes, segRes] = await Promise.all([
+      const [campRes, statsRes, unsubRes, segRes, senderRes, auditRes] = await Promise.all([
         axios.get(`${API}/campaigns/`, auth),
         axios.get(`${API}/campaigns/stats/overview`, auth),
         axios.get(`${API}/campaigns/unsubscribes`, auth),
         axios.get(`${API}/campaigns/audience/segments`, auth).catch(() => ({ data: null })),
+        axios.get(`${API}/campaigns/sender-profiles`, auth).catch(() => ({ data: [] })),
+        axios.get(`${API}/campaigns/audit-logs`, auth).catch(() => ({ data: { logs: [], by_actor: [] } })),
       ]);
       setCampaigns(Array.isArray(campRes.data) ? campRes.data : []);
       setStats(statsRes.data || {});
       setUnsubscribes(Array.isArray(unsubRes.data) ? unsubRes.data : []);
       if (segRes?.data) setSegments(segRes.data);
+      setSenderProfiles(Array.isArray(senderRes?.data) ? senderRes.data : []);
+      setAuditData(auditRes?.data || { logs: [], by_actor: [] });
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to load email marketing data');
     } finally {
@@ -283,8 +302,13 @@ export default function EmailMarketingHub() {
   }, [campaigns, search, statusFilter]);
 
   const openNewBuilder = (presetAudience = 'all', presetFilters = {}) => {
+    const defaultProfile = senderProfiles.find((p) => p.is_default) || senderProfiles[0];
     setForm({
       ...EMPTY_FORM,
+      sender_profile_id: defaultProfile?.id || '',
+      from_name: defaultProfile?.from_name || 'LEAMSS',
+      from_address: defaultProfile?.from_address || 'hello@leamss.com',
+      reply_to: defaultProfile?.reply_to || '',
       target_audience: presetAudience,
       audience_filters: { ...EMPTY_FILTERS, ...presetFilters },
     });
@@ -295,7 +319,10 @@ export default function EmailMarketingHub() {
     setForm({
       id: c.id,
       name: c.name || '',
+      sender_profile_id: c.sender_profile_id || '',
       from_name: c.from_name || 'LEAMSS',
+      from_address: c.from_address || 'hello@leamss.com',
+      reply_to: c.reply_to || '',
       subject: c.subject || '',
       preheader: c.preheader || '',
       body: c.body || '',
@@ -307,6 +334,66 @@ export default function EmailMarketingHub() {
       scheduled_at: c.scheduled_at ? c.scheduled_at.slice(0, 16) : '',
     });
     setTab('builder');
+  };
+
+  const handleSelectSenderProfile = (profileId) => {
+    if (profileId === 'custom') {
+      setForm((prev) => ({ ...prev, sender_profile_id: '' }));
+      return;
+    }
+    const prof = senderProfiles.find((p) => p.id === profileId);
+    if (!prof) return;
+    setForm((prev) => ({
+      ...prev,
+      sender_profile_id: prof.id,
+      from_name: prof.from_name,
+      from_address: prof.from_address,
+      reply_to: prof.reply_to || prof.from_address,
+    }));
+  };
+
+  const handleAddSenderProfile = async (e) => {
+    e.preventDefault();
+    if (!senderForm.from_name.trim() || !senderForm.from_address.trim()) {
+      toast.error('Sender Name and From Email Address are required');
+      return;
+    }
+    try {
+      await axios.post(`${API}/campaigns/sender-profiles`, senderForm, auth);
+      toast.success('Sender email profile added');
+      setSenderForm({
+        from_name: '',
+        from_address: '',
+        reply_to: '',
+        department: 'sales',
+        assigned_to_email: '',
+        is_default: false,
+      });
+      await loadAll();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to add sender profile');
+    }
+  };
+
+  const handleSetDefaultSender = async (profileId) => {
+    try {
+      await axios.put(`${API}/campaigns/sender-profiles/${profileId}`, { is_default: true }, auth);
+      toast.success('Default sender updated');
+      await loadAll();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to update default');
+    }
+  };
+
+  const handleDeleteSenderProfile = async (profileId) => {
+    if (!window.confirm('Delete this sender email profile?')) return;
+    try {
+      await axios.delete(`${API}/campaigns/sender-profiles/${profileId}`, auth);
+      toast.success('Sender profile deleted');
+      await loadAll();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to delete sender profile');
+    }
   };
 
   const handleCsvUpload = (e) => {
@@ -366,7 +453,10 @@ export default function EmailMarketingHub() {
 
       const payload = {
         name: form.name.trim(),
+        sender_profile_id: form.sender_profile_id || null,
         from_name: form.from_name.trim() || 'LEAMSS',
+        from_address: form.from_address.trim() || null,
+        reply_to: form.reply_to.trim() || null,
         subject: form.subject.trim(),
         preheader: form.preheader.trim(),
         body: form.body,
@@ -574,6 +664,8 @@ export default function EmailMarketingHub() {
             { id: 'campaigns', label: 'Campaigns', icon: Mail },
             { id: 'builder', label: form.id ? 'Edit Campaign' : 'Campaign Builder', icon: Sparkles },
             { id: 'audiences', label: 'CRM Audiences', icon: Layers },
+            { id: 'senders', label: `Sender Config (${senderProfiles.length})`, icon: Settings },
+            { id: 'audit', label: `Audit Log (${auditData.logs?.length || 0})`, icon: History },
             { id: 'unsubscribes', label: `Suppression List (${unsubscribes.length})`, icon: Ban },
           ].map((t) => (
             <Button
@@ -644,6 +736,15 @@ export default function EmailMarketingHub() {
                         <p className="text-sm text-slate-600 truncate">
                           <span className="text-slate-400">Subject:</span> {c.subject || '—'}
                         </p>
+                        <div className="flex items-center gap-3 text-[11px] text-slate-500 flex-wrap">
+                          <span>From: <strong className="text-slate-700">{c.from_name || 'LEAMSS'} &lt;{c.from_address || 'hello@leamss.com'}&gt;</strong></span>
+                          {c.created_by_name && (
+                            <span>By: <strong className="text-slate-700">{c.created_by_name}</strong></span>
+                          )}
+                          {c.last_sent_by_name && (
+                            <span>Sent by: <strong className="text-slate-700">{c.last_sent_by_name}</strong></span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-4 text-xs text-slate-500 pt-1">
                           <span>Sent: <strong className="text-slate-700">{c.sent_count || 0}</strong></span>
                           <span>Opened: <strong className="text-slate-700">{c.opened_count || 0}</strong></span>
@@ -732,7 +833,7 @@ export default function EmailMarketingHub() {
                 </Select>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-3">
                 <div>
                   <Label>Campaign Name *</Label>
                   <Input
@@ -741,13 +842,56 @@ export default function EmailMarketingHub() {
                     placeholder="e.g., Dec 2026 Australia PR Update"
                   />
                 </div>
-                <div>
-                  <Label>Sender Name</Label>
-                  <Input
-                    value={form.from_name}
-                    onChange={(e) => setForm({ ...form, from_name: e.target.value })}
-                    placeholder="LEAMSS"
-                  />
+
+                {senderProfiles.length > 0 && (
+                  <div>
+                    <Label>Configured Sender Email ID (Sales / Marketing)</Label>
+                    <Select
+                      value={form.sender_profile_id || 'custom'}
+                      onValueChange={handleSelectSenderProfile}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Choose configured sender..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {senderProfiles.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.from_name} &lt;{p.from_address}&gt; · {p.department}
+                          </SelectItem>
+                        ))}
+                        <SelectItem value="custom">Custom / Manual Sender</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <Label>Sender Name</Label>
+                    <Input
+                      value={form.from_name}
+                      onChange={(e) => setForm({ ...form, from_name: e.target.value })}
+                      placeholder="LEAMSS"
+                    />
+                  </div>
+                  <div>
+                    <Label>From Email ID</Label>
+                    <Input
+                      type="email"
+                      value={form.from_address}
+                      onChange={(e) => setForm({ ...form, from_address: e.target.value, sender_profile_id: '' })}
+                      placeholder="hello@leamss.com"
+                    />
+                  </div>
+                  <div>
+                    <Label>Reply-To Email</Label>
+                    <Input
+                      type="email"
+                      value={form.reply_to}
+                      onChange={(e) => setForm({ ...form, reply_to: e.target.value })}
+                      placeholder="sales@leamss.com"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1067,7 +1211,8 @@ export default function EmailMarketingHub() {
               </div>
 
               <div className="bg-white rounded-lg border border-slate-200 p-3 mb-3 text-xs space-y-1">
-                <div><span className="text-slate-400">From:</span> <strong className="text-slate-700">{form.from_name || 'LEAMSS'} &lt;hello@leamss.com&gt;</strong></div>
+                <div><span className="text-slate-400">From:</span> <strong className="text-slate-700">{form.from_name || 'LEAMSS'} &lt;{form.from_address || 'hello@leamss.com'}&gt;</strong></div>
+                {form.reply_to && <div><span className="text-slate-400">Reply-To:</span> <strong className="text-slate-700">{form.reply_to}</strong></div>}
                 <div><span className="text-slate-400">Subject:</span> <strong className="text-slate-800">{previewSubject}</strong></div>
                 {form.preheader && <div className="text-slate-400 truncate">{form.preheader}</div>}
               </div>
@@ -1226,7 +1371,265 @@ export default function EmailMarketingHub() {
           </div>
         )}
 
-        {/* TAB 4: SUPPRESSION / UNSUBSCRIBES */}
+        {/* TAB 4: SENDER EMAIL ID CONFIGURATION */}
+        {tab === 'senders' && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <Card className="p-5 border-slate-200 h-fit">
+              <h3 className="font-semibold text-slate-900 mb-1">Add Sender Email Profile</h3>
+              <p className="text-xs text-slate-500 mb-3">
+                Configure verified sender addresses for Salespersons, Marketing, and Advisory desks.
+              </p>
+              <form onSubmit={handleAddSenderProfile} className="space-y-3">
+                <div>
+                  <Label>Sender Display Name *</Label>
+                  <Input
+                    value={senderForm.from_name}
+                    onChange={(e) => setSenderForm({ ...senderForm, from_name: e.target.value })}
+                    placeholder="e.g., Priya — LEAMSS Sales"
+                    required
+                  />
+                </div>
+                <div>
+                  <Label>From Email Address *</Label>
+                  <Input
+                    type="email"
+                    value={senderForm.from_address}
+                    onChange={(e) => setSenderForm({ ...senderForm, from_address: e.target.value })}
+                    placeholder="e.g., priya@leamss.com"
+                    required
+                  />
+                </div>
+                <div>
+                  <Label>Reply-To Email</Label>
+                  <Input
+                    type="email"
+                    value={senderForm.reply_to}
+                    onChange={(e) => setSenderForm({ ...senderForm, reply_to: e.target.value })}
+                    placeholder="Defaults to From Email"
+                  />
+                </div>
+                <div>
+                  <Label>Department</Label>
+                  <Select
+                    value={senderForm.department}
+                    onValueChange={(v) => setSenderForm({ ...senderForm, department: v })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="sales">Sales</SelectItem>
+                      <SelectItem value="marketing">Marketing</SelectItem>
+                      <SelectItem value="advisory">Advisory</SelectItem>
+                      <SelectItem value="support">Support</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label>Assigned Team Member Email (Optional)</Label>
+                  <Input
+                    type="email"
+                    value={senderForm.assigned_to_email}
+                    onChange={(e) => setSenderForm({ ...senderForm, assigned_to_email: e.target.value })}
+                    placeholder="salesperson@leamss.com"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={senderForm.is_default}
+                    onChange={(e) => setSenderForm({ ...senderForm, is_default: e.target.checked })}
+                  />
+                  Set as default sender for new campaigns
+                </label>
+                <Button type="submit" className="w-full bg-[#2a777a] hover:bg-[#1d5658] text-white">
+                  <Plus className="h-4 w-4 mr-1.5" /> Add Sender Profile
+                </Button>
+              </form>
+            </Card>
+
+            <Card className="md:col-span-2 p-5 border-slate-200">
+              <h3 className="font-semibold text-slate-900 mb-3">
+                Configured Sender Email IDs ({senderProfiles.length})
+              </h3>
+              {senderProfiles.length === 0 ? (
+                <p className="text-sm text-slate-500 py-8 text-center">
+                  No custom sender profiles yet. Default sender is <strong>LEAMSS &lt;hello@leamss.com&gt;</strong>.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {senderProfiles.map((p) => (
+                    <div key={p.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-slate-900">{p.from_name}</span>
+                          <span className="text-xs text-slate-600">&lt;{p.from_address}&gt;</span>
+                          <Badge variant="secondary" className="text-[10px] capitalize">{p.department}</Badge>
+                          {p.is_default && (
+                            <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]" variant="outline">
+                              Default
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Reply-To: {p.reply_to || p.from_address}
+                          {p.assigned_to_email ? ` · Assigned to: ${p.assigned_to_email}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!p.is_default && (
+                          <Button size="sm" variant="outline" onClick={() => handleSetDefaultSender(p.id)}>
+                            Set Default
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-rose-600 hover:bg-rose-50"
+                          onClick={() => handleDeleteSenderProfile(p.id)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+        )}
+
+        {/* TAB 5: HOD & ADMIN AUDIT LOG */}
+        {tab === 'audit' && (
+          <div className="space-y-5">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-[#2a777a]" />
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">HOD &amp; Admin Email Activity Audit Log</h2>
+                <p className="text-xs text-slate-500">
+                  Every campaign creation, edit, test send, bulk dispatch, sender change, and opt-out is logged with actor, role, sender ID, and timestamp.
+                </p>
+              </div>
+            </div>
+
+            {/* Per-Salesperson / Actor Summary */}
+            {(auditData.by_actor || []).length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {auditData.by_actor.map((a) => (
+                  <Card key={a.actor_email || a.actor_name} className="p-4 border-slate-200">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{a.actor_name}</p>
+                      {a.actor_role && (
+                        <Badge variant="outline" className="text-[10px] capitalize">{a.actor_role}</Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 truncate">{a.actor_email}</p>
+                    <div className="mt-3 flex items-center justify-between text-xs text-slate-600 border-t border-slate-100 pt-2">
+                      <span>Actions: <strong>{a.actions_count}</strong></span>
+                      <span>Sent: <strong>{a.campaigns_sent}</strong></span>
+                      <span>Emails: <strong>{a.emails_dispatched}</strong></span>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+              <div className="relative flex-1 max-w-md">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Search by salesperson, email, campaign, sender..."
+                  className="pl-9 bg-white"
+                />
+              </div>
+              <Select value={auditFilterAction} onValueChange={setAuditFilterAction}>
+                <SelectTrigger className="w-56 bg-white">
+                  <SelectValue placeholder="Filter by activity" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Activities</SelectItem>
+                  <SelectItem value="campaign.created">Campaign Created</SelectItem>
+                  <SelectItem value="campaign.updated">Campaign Updated</SelectItem>
+                  <SelectItem value="campaign.sent">Campaign Sent</SelectItem>
+                  <SelectItem value="campaign.test_sent">Test Email Sent</SelectItem>
+                  <SelectItem value="campaign.duplicated">Campaign Duplicated</SelectItem>
+                  <SelectItem value="campaign.deleted">Campaign Deleted</SelectItem>
+                  <SelectItem value="sender_profile.created">Sender Added</SelectItem>
+                  <SelectItem value="sender_profile.deleted">Sender Deleted</SelectItem>
+                  <SelectItem value="unsubscribe.added">Email Suppressed</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <Card className="border-slate-200 overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                    <tr>
+                      <th className="p-3">Time</th>
+                      <th className="p-3">Team Member</th>
+                      <th className="p-3">Activity</th>
+                      <th className="p-3">Campaign / Sender</th>
+                      <th className="p-3">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(auditData.logs || [])
+                      .filter((l) => {
+                        if (auditFilterAction !== 'all' && l.action !== auditFilterAction) return false;
+                        const q = auditSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          (l.actor_name || '').toLowerCase().includes(q) ||
+                          (l.actor_email || '').toLowerCase().includes(q) ||
+                          (l.campaign_name || '').toLowerCase().includes(q) ||
+                          (l.from_address || '').toLowerCase().includes(q) ||
+                          (l.details || '').toLowerCase().includes(q)
+                        );
+                      })
+                      .map((l) => (
+                        <tr key={l.id} className="hover:bg-slate-50/70">
+                          <td className="p-3 whitespace-nowrap text-slate-500">
+                            {l.created_at ? new Date(l.created_at).toLocaleString() : '—'}
+                          </td>
+                          <td className="p-3">
+                            <div className="font-medium text-slate-800">{l.actor_name || '—'}</div>
+                            <div className="text-slate-500">{l.actor_email} {l.actor_role ? `(${l.actor_role})` : ''}</div>
+                          </td>
+                          <td className="p-3">
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              {l.action}
+                            </Badge>
+                          </td>
+                          <td className="p-3">
+                            <div className="font-medium text-slate-800">{l.campaign_name || '—'}</div>
+                            {l.from_address && <div className="text-slate-500">From: {l.from_address}</div>}
+                          </td>
+                          <td className="p-3 text-slate-600 max-w-xs">
+                            {l.recipient_count != null && (
+                              <span className="font-semibold text-slate-800 mr-1.5">[{l.recipient_count} recipients]</span>
+                            )}
+                            {l.details || '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    {(auditData.logs || []).length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-slate-400">
+                          No email marketing audit events recorded yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+        )}
+
+        {/* TAB 6: SUPPRESSION / UNSUBSCRIBES */}
         {tab === 'unsubscribes' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <Card className="p-5 border-slate-200 h-fit">

@@ -70,6 +70,15 @@ class _FakeCollection:
                 return MagicMock(matched_count=1)
         return MagicMock(matched_count=0)
 
+    async def update_many(self, query, update):
+        count = 0
+        for d in self.docs:
+            if self._matches(d, query):
+                for k, v in (update.get("$set") or {}).items():
+                    d[k] = v
+                count += 1
+        return MagicMock(matched_count=count)
+
     async def delete_one(self, query):
         for idx, d in enumerate(self.docs):
             if self._matches(d, query):
@@ -107,6 +116,8 @@ async def test_campaign_lifecycle_send_and_tracking():
     fake_campaigns = _FakeCollection()
     fake_recipients = _FakeCollection()
     fake_unsubs = _FakeCollection([{"id": "u0", "email": "optout@example.com"}])
+    fake_senders = _FakeCollection()
+    fake_audits = _FakeCollection()
     fake_users = _FakeCollection([
         {"id": "1", "email": "alice@example.com", "name": "Alice", "role": "client", "status": "active"},
         {"id": "2", "email": "optout@example.com", "name": "Opt Out", "role": "client", "status": "active"},
@@ -115,22 +126,43 @@ async def test_campaign_lifecycle_send_and_tracking():
     fake_leads = _FakeCollection()
 
     admin_user = {"id": "admin-1", "email": "admin@leamss.com", "name": "Rohit", "role": "admin"}
+    req = MagicMock()
+    req.base_url = "https://api.leamss.com/"
+    req.headers = {}
+    req.client = MagicMock(host="127.0.0.1")
 
     with (
         patch.object(camp_mod, "campaigns_col", fake_campaigns),
         patch.object(camp_mod, "campaign_recipients_col", fake_recipients),
         patch.object(camp_mod, "email_unsubscribes_col", fake_unsubs),
+        patch.object(camp_mod, "sender_profiles_col", fake_senders),
+        patch.object(camp_mod, "audit_logs_col", fake_audits),
         patch.object(camp_mod, "users_col", fake_users),
         patch.object(camp_mod, "leads_col", fake_leads),
         patch.object(camp_mod, "send_email", new=AsyncMock(return_value={"status": "preview_only", "delivery": "logged"})),
     ):
+        sender_res = await camp_mod.create_sender_profile(
+            {
+                "from_name": "Priya — Sales",
+                "from_address": "priya@leamss.com",
+                "department": "sales",
+                "is_default": True,
+            },
+            request=req,
+            current_user=admin_user,
+        )
+        assert sender_res["profile"]["from_address"] == "priya@leamss.com"
+
         created = await camp_mod.create_campaign(
             {
                 "name": "PR Promo",
                 "subject": "Hi {{first_name}}",
                 "body": "Body for {{name}}",
+                "from_name": "Priya — Sales",
+                "from_address": "priya@leamss.com",
                 "target_audience": "clients",
             },
+            request=req,
             current_user=admin_user,
         )
         cid = created["id"]
@@ -139,8 +171,6 @@ async def test_campaign_lifecycle_send_and_tracking():
         assert preview["count"] == 1
         assert preview["unsubscribed_excluded"] == 1
 
-        req = MagicMock()
-        req.base_url = "https://api.leamss.com/"
         send_res = await camp_mod.send_campaign(cid, req, current_user=admin_user)
         assert send_res["sent_count"] == 1
         assert send_res["unsubscribed_excluded"] == 1
@@ -153,11 +183,22 @@ async def test_campaign_lifecycle_send_and_tracking():
         assert detail["opened_count"] == 1
         assert detail["clicked_count"] == 1
 
-        dup = await camp_mod.duplicate_campaign(cid, current_user=admin_user)
+        dup = await camp_mod.duplicate_campaign(cid, request=req, current_user=admin_user)
         assert dup["id"] != cid
 
-        del_res = await camp_mod.delete_campaign(dup["id"], current_user=admin_user)
+        del_res = await camp_mod.delete_campaign(dup["id"], request=req, current_user=admin_user)
         assert del_res["message"] == "Campaign deleted"
+
+        audit_res = await camp_mod.list_audit_logs(
+            action=None, actor_email=None, q=None, limit=200, current_user=admin_user
+        )
+        actions = [l["action"] for l in audit_res["logs"]]
+        assert "sender_profile.created" in actions
+        assert "campaign.created" in actions
+        assert "campaign.sent" in actions
+        assert "campaign.duplicated" in actions
+        assert "campaign.deleted" in actions
+        assert audit_res["by_actor"][0]["emails_dispatched"] == 1
 
         stats = await camp_mod.campaign_stats(current_user=admin_user)
         assert stats["total_campaigns"] == 1
