@@ -31,7 +31,17 @@ class _FakeCol:
         return dict(self.docs[0]) if self.docs else None
 
     async def count_documents(self, query=None):
-        return sum(1 for d in self.docs if d.get("published") or d.get("status") == "published")
+        q = query or {}
+        if q.get("status") == "sent":
+            return sum(
+                1 for d in self.docs
+                if d.get("status") == "sent" and (not q.get("created_by") or d.get("created_by") == q["created_by"])
+            )
+        return sum(
+            1 for d in self.docs
+            if (d.get("published") or d.get("status") == "published")
+            and (not q.get("created_by") or d.get("created_by") == q["created_by"])
+        )
 
 
 @pytest.mark.asyncio
@@ -52,7 +62,10 @@ async def test_marketing_scorecard_live_automation_and_day_factor():
             {"department": "marketing", "amount": 15000.0},
         ]),
         "content_drafts": _FakeCol([
-            {"status": "published", "published": True},
+            {"status": "published", "published": True, "created_by": "yash-1"},
+        ]),
+        "campaigns": _FakeCol([
+            {"status": "sent", "created_by": "yash-1"},
         ]),
         "tickets": _FakeCol([
             {"sla_breached": False, "reopened": False},
@@ -87,4 +100,22 @@ async def test_marketing_scorecard_live_automation_and_day_factor():
     assert kpi_map["sql_against_plan"]["is_live_auto"] is True
     assert kpi_map["cost_per_paid_client"]["actual"] == 5000.0
     assert kpi_map["attributed_nrr"]["actual"] == 2.0
-    assert kpi_map["organic_growth"]["actual"] == 3.0
+    assert kpi_map["organic_growth"]["actual"] == 4.0
+
+    # Individual Marketing Executive (yash-1) only gets own leads/content/campaigns
+    with (
+        patch("core.database.db", fake_db),
+        patch.object(st_mod, "scorecard_overrides_col", _FakeCol()),
+        patch.object(st_mod, "growth_pool_policy_col", _FakeCol()),
+    ):
+        exec_sc = await st_mod.resolve_employee_scorecard(
+            user_id="yash-1",
+            user={"id": "yash-1", "email": "yash@leamss.com", "department": "marketing", "rbac_role": "marketing_executive", "hierarchy_level": 1},
+            bounds={"label": "Q4 2026", "period_key": "2026-Q4"},
+            day_factor_elapsed=1.0,
+            punctuality_rate=100.0,
+            late_penalties=0,
+        )
+    exec_kpis = {k["key"]: k for k in exec_sc["role_kpis"]}
+    assert exec_kpis["sql_against_plan"]["actual"] == 0.0
+    assert exec_kpis["organic_growth"]["actual"] == 2.0  # 1 own published content + 1 own sent campaign

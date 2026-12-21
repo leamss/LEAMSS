@@ -714,8 +714,8 @@ def _resolve_common_metric_points(
     return pts, ach, is_overridden
 
 
-async def _compute_live_marketing_actuals() -> Dict[str, Optional[float]]:
-    """Compute live Marketing KPI actuals from CRM leads, pre-assessments, expenses, and content drafts."""
+async def _compute_live_marketing_actuals(user_id: str = "", user: Optional[Dict[str, Any]] = None) -> Dict[str, Optional[float]]:
+    """Compute live Marketing KPI actuals (individual-scoped for Executives, dept-scoped for Managers/HOD)."""
     actuals: Dict[str, Optional[float]] = {
         "sql_against_plan": None,
         "cost_per_paid_client": None,
@@ -724,19 +724,35 @@ async def _compute_live_marketing_actuals() -> Dict[str, Optional[float]]:
     }
     try:
         from core.database import db
+        user = user or {}
+        rbac_role = str(user.get("rbac_role") or user.get("role") or "").lower()
+        is_leader = int(user.get("hierarchy_level") or 0) >= 3 or rbac_role.endswith(("_head", "_manager"))
+        user_email = str(user.get("email") or "").strip().lower()
+
         leads_col = db["leads"]
         pas_col = db["pre_assessments"]
         cases_col = db["cases"]
         expenses_col = db["company_expenses"]
         drafts_col = db["content_drafts"]
+        campaigns_col = db["campaigns"]
 
         all_leads = await leads_col.find(
             {},
-            {"_id": 0, "status": 1, "stage": 1, "is_paid": 1, "payment_status": 1, "source": 1},
+            {"_id": 0, "status": 1, "stage": 1, "is_paid": 1, "payment_status": 1, "source": 1,
+             "assigned_to": 1, "assigned_to_email": 1, "created_by": 1},
         ).to_list(5000)
 
         if not all_leads:
             return actuals
+
+        def _is_own_doc(doc: Dict[str, Any]) -> bool:
+            if is_leader or not user_id:
+                return True
+            if doc.get("assigned_to") == user_id or doc.get("created_by") == user_id:
+                return True
+            if user_email and str(doc.get("assigned_to_email") or "").strip().lower() == user_email:
+                return True
+            return False
 
         sql_stages = {"qualified", "converted", "paid", "proposal_sent", "assessment_done"}
         paid_statuses = {"paid", "success", "completed", "captured"}
@@ -746,29 +762,42 @@ async def _compute_live_marketing_actuals() -> Dict[str, Optional[float]]:
         paid_lead_count = 0
         organic_count = 0
         for ld in all_leads:
-            st = str(ld.get("status") or ld.get("stage") or "").strip().lower()
             pst = str(ld.get("payment_status") or "").strip().lower()
-            src = str(ld.get("source") or "").strip().lower()
             is_paid = bool(ld.get("is_paid")) or (pst in paid_statuses)
-            if is_paid or st in sql_stages:
-                sql_count += 1
             if is_paid:
                 paid_lead_count += 1
+            if not _is_own_doc(ld):
+                continue
+            st = str(ld.get("status") or ld.get("stage") or "").strip().lower()
+            src = str(ld.get("source") or "").strip().lower()
+            if is_paid or st in sql_stages:
+                sql_count += 1
             if any(tok in src for tok in organic_sources):
                 organic_count += 1
 
-        published_content = await drafts_col.count_documents({"$or": [{"status": "published"}, {"published": True}]})
+        draft_q: Dict[str, Any] = {"$or": [{"status": "published"}, {"published": True}]}
+        if not is_leader and user_id:
+            draft_q["created_by"] = user_id
+        published_content = await drafts_col.count_documents(draft_q)
+
+        camp_q: Dict[str, Any] = {"status": "sent"}
+        if not is_leader and user_id:
+            camp_q["created_by"] = user_id
+        sent_campaigns = await campaigns_col.count_documents(camp_q) if hasattr(campaigns_col, "count_documents") else 0
+
         actuals["sql_against_plan"] = float(sql_count)
-        actuals["organic_growth"] = float(organic_count + published_content)
+        actuals["organic_growth"] = float(organic_count + published_content + sent_campaigns)
 
         # Attributed NRR (in ₹ Lakhs) & paid pre-assessments
         pas = await pas_col.find(
             {},
-            {"_id": 0, "fee_payment_status": 1, "amount_received": 1, "fee_amount": 1, "lead_source": 1},
+            {"_id": 0, "fee_payment_status": 1, "amount_received": 1, "fee_amount": 1, "lead_source": 1,
+             "assigned_to": 1, "created_by": 1},
         ).to_list(2000)
         cases = await cases_col.find(
             {},
-            {"_id": 0, "amount_received": 1, "fee_amount": 1, "lead_source": 1},
+            {"_id": 0, "amount_received": 1, "fee_amount": 1, "lead_source": 1,
+             "assigned_to": 1, "created_by": 1},
         ).to_list(2000)
 
         paid_pa_count = 0
@@ -777,14 +806,14 @@ async def _compute_live_marketing_actuals() -> Dict[str, Optional[float]]:
             if str(pa.get("fee_payment_status") or "").lower() == "paid":
                 paid_pa_count += 1
             amt = float(pa.get("amount_received") or 0.0)
-            if amt > 0 and pa.get("lead_source"):
+            if amt > 0 and pa.get("lead_source") and _is_own_doc(pa):
                 nrr_inr += amt
         for c in cases:
             amt = float(c.get("amount_received") or 0.0)
-            if amt > 0 and c.get("lead_source"):
+            if amt > 0 and c.get("lead_source") and _is_own_doc(c):
                 nrr_inr += amt
 
-        if nrr_inr > 0:
+        if nrr_inr > 0 or not is_leader:
             actuals["attributed_nrr"] = round(nrr_inr / 100000.0, 2)
 
         # Cost per paid client (₹)
@@ -870,7 +899,7 @@ async def resolve_employee_scorecard(
     common_overrides = saved_override.get("common_kpis", {}) or {}
 
     # 3. Evaluate Role KPIs (50 Points)
-    live_marketing = await _compute_live_marketing_actuals() if dept_key == "marketing" else {}
+    live_marketing = await _compute_live_marketing_actuals(user_id=user_id, user=user) if dept_key == "marketing" else {}
     live_common = await _compute_live_common_actuals(user_id)
     evaluated_role_kpis = []
     total_role_points = 0.0
