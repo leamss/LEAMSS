@@ -71,6 +71,21 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
   const [templateVerifyResult, setTemplateVerifyResult] = useState(null);
   const [testWaPhone, setTestWaPhone] = useState('');
   const [sendingTestWa, setSendingTestWa] = useState(false);
+  const [showCreateTemplate, setShowCreateTemplate] = useState(false);
+  const [creatingTemplate, setCreatingTemplate] = useState(false);
+  const [newTemplateForm, setNewTemplateForm] = useState({
+    name: '',
+    category: 'MARKETING',
+    language: 'en',
+    body: 'Hi {{1}}, greetings from LEAMSS! Claim your consultation slot today.',
+  });
+  const [showWaSetup, setShowWaSetup] = useState(false);
+  const [savingWaSetup, setSavingWaSetup] = useState(false);
+  const [waSetupForm, setWaSetupForm] = useState({
+    whatsapp_phone_number_id: '',
+    whatsapp_waba_id: '',
+    whatsapp_access_token: '',
+  });
   const [waForm, setWaForm] = useState({
     name: '',
     message_type: 'text',
@@ -279,6 +294,48 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       toast.error(err.response?.data?.detail || 'Test WhatsApp failed');
     } finally {
       setSendingTestWa(false);
+    }
+  };
+
+  const handleCreateTemplate = async () => {
+    if (!newTemplateForm.name.trim() || !newTemplateForm.body.trim()) {
+      toast.error('Enter template name and body text');
+      return;
+    }
+    setCreatingTemplate(true);
+    try {
+      const res = await axios.post(
+        `${API}/campaigns/multichannel/whatsapp/templates/create-and-submit`,
+        { ...newTemplateForm, submit_to_meta: true },
+        auth
+      );
+      toast.success(res.data?.message || 'Template created!');
+      if (Array.isArray(res.data?.templates)) setWaTemplates(res.data.templates);
+      if (res.data?.template?.name) {
+        setWaForm((p) => ({ ...p, message_type: 'template', template_name: res.data.template.name }));
+      }
+      setShowCreateTemplate(false);
+      setNewTemplateForm((p) => ({ ...p, name: '' }));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to create template');
+    } finally {
+      setCreatingTemplate(false);
+    }
+  };
+
+  const handleSaveWaSetup = async (e) => {
+    e.preventDefault();
+    setSavingWaSetup(true);
+    try {
+      const res = await axios.put(`${API}/campaigns/multichannel/whatsapp/config`, waSetupForm, auth);
+      toast.success(res.data?.message || 'WhatsApp API configured!');
+      setShowWaSetup(false);
+      setWaSetupForm((p) => ({ ...p, whatsapp_access_token: '' }));
+      await loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to save WhatsApp API config');
+    } finally {
+      setSavingWaSetup(false);
     }
   };
 
@@ -565,10 +622,59 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                 : 'WhatsApp provider not configured in Settings — configure Meta WhatsApp Cloud API or Twilio to send live.'}
             </span>
           </div>
-          <Button variant="ghost" size="sm" onClick={loadData} className="h-7 text-xs">
-            <RefreshCw className="h-3.5 w-3.5 mr-1" /> Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            {perms?.can_manage_senders && (
+              <Button variant="outline" size="sm" onClick={() => setShowWaSetup((s) => !s)} className="h-7 text-xs bg-white">
+                <Settings className="h-3.5 w-3.5 mr-1" /> {showWaSetup ? 'Hide API Setup' : 'Configure WhatsApp API'}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={loadData} className="h-7 text-xs">
+              <RefreshCw className="h-3.5 w-3.5 mr-1" /> Refresh
+            </Button>
+          </div>
         </div>
+
+        {showWaSetup && perms?.can_manage_senders && (
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm">Configure Meta WhatsApp Cloud API (Right Here)</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSaveWaSetup} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">WhatsApp Phone Number ID *</label>
+                  <Input
+                    value={waSetupForm.whatsapp_phone_number_id}
+                    onChange={(e) => setWaSetupForm((p) => ({ ...p, whatsapp_phone_number_id: e.target.value }))}
+                    placeholder="e.g. 491234567890123"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">WhatsApp Business Account (WABA) ID *</label>
+                  <Input
+                    value={waSetupForm.whatsapp_waba_id}
+                    onChange={(e) => setWaSetupForm((p) => ({ ...p, whatsapp_waba_id: e.target.value }))}
+                    placeholder="e.g. 102938475612345"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Permanent Access Token *</label>
+                  <Input
+                    type="password"
+                    value={waSetupForm.whatsapp_access_token}
+                    onChange={(e) => setWaSetupForm((p) => ({ ...p, whatsapp_access_token: e.target.value }))}
+                    placeholder="Paste EAAB... token"
+                  />
+                </div>
+                <div className="md:col-span-3 flex justify-end">
+                  <Button type="submit" size="sm" disabled={savingWaSetup} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                    {savingWaSetup ? 'Saving...' : 'Save WhatsApp Cloud API'}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        )}
 
         {perms?.can_create && (
           <Card>
@@ -642,14 +748,23 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-xs font-medium text-slate-600">Select Template</label>
-                          <button
-                            type="button"
-                            onClick={handleSyncMetaTemplates}
-                            disabled={syncingTemplates}
-                            className="text-[11px] font-medium text-emerald-700 hover:underline disabled:opacity-50"
-                          >
-                            {syncingTemplates ? 'Syncing...' : 'Sync Templates from Meta'}
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setShowCreateTemplate((s) => !s)}
+                              className="text-[11px] font-medium text-indigo-700 hover:underline"
+                            >
+                              {showCreateTemplate ? 'Close Builder' : '+ Create & Submit Template'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSyncMetaTemplates}
+                              disabled={syncingTemplates}
+                              className="text-[11px] font-medium text-emerald-700 hover:underline disabled:opacity-50"
+                            >
+                              {syncingTemplates ? 'Syncing...' : 'Sync from Meta'}
+                            </button>
+                          </div>
                         </div>
                         <select
                           className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
@@ -690,6 +805,64 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                         </div>
                       </div>
                     </div>
+                    {showCreateTemplate && (
+                      <div className="border border-indigo-200 bg-indigo-50/40 rounded-lg p-3 space-y-3">
+                        <div className="text-xs font-semibold text-indigo-900">
+                          Create &amp; Submit WhatsApp Template to Meta (or Save Locally)
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          <div>
+                            <label className="text-[11px] font-medium text-slate-600">Template Name (snake_case) *</label>
+                            <Input
+                              value={newTemplateForm.name}
+                              onChange={(e) => setNewTemplateForm((p) => ({ ...p, name: e.target.value }))}
+                              placeholder="e.g. navratri_offer_2026"
+                              className="h-8 text-xs bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-medium text-slate-600">Category</label>
+                            <select
+                              className="w-full h-8 rounded-md border border-slate-200 px-2 text-xs bg-white"
+                              value={newTemplateForm.category}
+                              onChange={(e) => setNewTemplateForm((p) => ({ ...p, category: e.target.value }))}
+                            >
+                              <option value="MARKETING">MARKETING</option>
+                              <option value="UTILITY">UTILITY</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-medium text-slate-600">Language</label>
+                            <Input
+                              value={newTemplateForm.language}
+                              onChange={(e) => setNewTemplateForm((p) => ({ ...p, language: e.target.value }))}
+                              placeholder="en"
+                              className="h-8 text-xs bg-white"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-medium text-slate-600">Body Text (use {'{{1}}'} for name)</label>
+                          <textarea
+                            rows={2}
+                            className="w-full rounded-md border border-slate-200 p-2 text-xs bg-white"
+                            value={newTemplateForm.body}
+                            onChange={(e) => setNewTemplateForm((p) => ({ ...p, body: e.target.value }))}
+                          />
+                        </div>
+                        <div className="flex justify-end">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={handleCreateTemplate}
+                            disabled={creatingTemplate}
+                            className="bg-indigo-600 hover:bg-indigo-700 text-white h-8 text-xs"
+                          >
+                            {creatingTemplate ? 'Submitting...' : 'Create & Submit Template'}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                     {templateVerifyResult && (
                       <div
                         className={`text-xs rounded-lg border px-3 py-2 flex items-center justify-between ${

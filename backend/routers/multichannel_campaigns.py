@@ -528,6 +528,120 @@ async def send_whatsapp_test_message(
     return {"message": f"Test WhatsApp sent to {phone}", "message_id": res.get("message_id")}
 
 
+@router.put("/whatsapp/config")
+async def save_whatsapp_inline_config(
+    payload: Dict[str, Any],
+    request: Request,
+    current_user: dict = Depends(_CAMP_SENDER_MANAGE),
+):
+    """Save Meta WhatsApp Cloud API credentials directly into email_settings (global)."""
+    existing = await db["email_settings"].find_one({"id": "global"}, {"_id": 0}) or {}
+    phone_number_id = str(payload.get("whatsapp_phone_number_id") or existing.get("whatsapp_phone_number_id") or "").strip()
+    waba_id = str(payload.get("whatsapp_waba_id") or existing.get("whatsapp_waba_id") or "").strip()
+    token_in = str(payload.get("whatsapp_access_token") or "").strip()
+    access_token = token_in if token_in else (existing.get("whatsapp_access_token") or "")
+
+    await db["email_settings"].update_one(
+        {"id": "global"},
+        {
+            "$set": {
+                "id": "global",
+                "whatsapp_provider": "meta_cloud",
+                "whatsapp_phone_number_id": phone_number_id,
+                "whatsapp_waba_id": waba_id,
+                "whatsapp_access_token": access_token,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+        upsert=True,
+    )
+    await _record_audit(
+        action="whatsapp_campaign.config_saved",
+        actor=current_user,
+        details=f"Channel=whatsapp, PhoneNumberID={phone_number_id or 'unset'}, WABA={waba_id or 'unset'}",
+        request=request,
+    )
+    return {
+        "message": "WhatsApp Cloud API credentials saved",
+        "configured": bool(phone_number_id and access_token),
+    }
+
+
+@router.post("/whatsapp/templates/create-and-submit")
+async def create_and_submit_whatsapp_template(
+    payload: Dict[str, Any],
+    request: Request,
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    raw_name = str(payload.get("name") or "").strip()
+    t_name = _slugify(raw_name)
+    if not raw_name:
+        raise HTTPException(status_code=400, detail="Template name is required")
+    body_text = str(payload.get("body") or "").strip()
+    if not body_text:
+        raise HTTPException(status_code=400, detail="Template body text is required")
+
+    category = str(payload.get("category") or "MARKETING").strip().upper()
+    if category not in ("MARKETING", "UTILITY", "AUTHENTICATION"):
+        category = "MARKETING"
+    language = str(payload.get("language") or "en").strip() or "en"
+    submit_to_meta = bool(payload.get("submit_to_meta", True))
+
+    wa_cfg = await get_whatsapp_config()
+    waba_id = wa_cfg.get("waba_id") or ""
+    token = wa_cfg.get("access_token") or ""
+
+    meta_status = "LOCAL_ONLY"
+    meta_id = None
+    msg = "Template saved locally in LEAMSS (configure Meta WABA ID & Token to submit directly to Meta for approval)."
+
+    if submit_to_meta and waba_id and token:
+        body_comp: Dict[str, Any] = {"type": "BODY", "text": body_text}
+        if "{{1}}" in body_text:
+            body_comp["example"] = {"body_text": [["Rahul"]]}
+        url = f"https://graph.facebook.com/v20.0/{waba_id}/message_templates"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                url,
+                json={
+                    "name": t_name,
+                    "category": category,
+                    "language": language,
+                    "components": [body_comp],
+                },
+                params={"access_token": token},
+            )
+        data = resp.json() if resp.content else {}
+        if resp.status_code >= 400 or "error" in data:
+            err_msg = (data.get("error") or {}).get("message") or resp.text
+            raise HTTPException(status_code=400, detail=f"Meta template submission failed: {err_msg}")
+        meta_id = data.get("id")
+        meta_status = data.get("status") or "PENDING"
+        msg = f"Template '{t_name}' submitted to Meta! Status: {meta_status}"
+
+    now = datetime.now(timezone.utc)
+    doc = {
+        "id": meta_id or str(uuid.uuid4()),
+        "name": t_name,
+        "category": category.lower(),
+        "language": language,
+        "meta_status": meta_status,
+        "body": body_text,
+        "created_by": current_user["id"],
+        "updated_at": now,
+    }
+    await wa_templates_col.update_one({"name": t_name}, {"$set": doc}, upsert=True)
+    await _record_audit(
+        action="whatsapp_campaign.template_created",
+        actor=current_user,
+        campaign_name=t_name,
+        details=f"Channel=whatsapp, Category={category}, Status={meta_status}",
+        request=request,
+    )
+    templates = await wa_templates_col.find({}, {"_id": 0}).sort("name", 1).to_list(200)
+    return {"message": msg, "template": doc, "templates": templates}
+
+
 @router.get("/whatsapp/audience-preview")
 async def preview_whatsapp_audience(
     target_audience: str = Query("leads"),
