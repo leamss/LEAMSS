@@ -66,6 +66,11 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
   const [waTemplates, setWaTemplates] = useState([]);
   const [waAudienceCount, setWaAudienceCount] = useState(null);
   const [sendingWaId, setSendingWaId] = useState(null);
+  const [verifyingTemplate, setVerifyingTemplate] = useState(false);
+  const [syncingTemplates, setSyncingTemplates] = useState(false);
+  const [templateVerifyResult, setTemplateVerifyResult] = useState(null);
+  const [testWaPhone, setTestWaPhone] = useState('');
+  const [sendingTestWa, setSendingTestWa] = useState(false);
   const [waForm, setWaForm] = useState({
     name: '',
     message_type: 'text',
@@ -209,6 +214,71 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       await loadData();
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to delete');
+    }
+  };
+
+  const handleSyncMetaTemplates = async () => {
+    setSyncingTemplates(true);
+    try {
+      const res = await axios.post(`${API}/campaigns/multichannel/whatsapp/sync-meta-templates`, {}, auth);
+      toast.success(res.data?.message || 'Templates synced from Meta');
+      if (Array.isArray(res.data?.templates)) setWaTemplates(res.data.templates);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to sync Meta templates');
+    } finally {
+      setSyncingTemplates(false);
+    }
+  };
+
+  const handleVerifyTemplate = async () => {
+    if (!waForm.template_name.trim()) {
+      toast.error('Select or enter a template name first');
+      return;
+    }
+    setVerifyingTemplate(true);
+    setTemplateVerifyResult(null);
+    try {
+      const res = await axios.post(
+        `${API}/campaigns/multichannel/whatsapp/verify-template`,
+        { template_name: waForm.template_name.trim() },
+        auth
+      );
+      setTemplateVerifyResult(res.data);
+      if (res.data?.language) {
+        setWaForm((p) => ({ ...p, language_code: res.data.language }));
+      }
+      if (res.data?.status === 'APPROVED') toast.success(res.data.message);
+      else toast.info(res.data?.message || 'Verification checked');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Template verification failed');
+    } finally {
+      setVerifyingTemplate(false);
+    }
+  };
+
+  const handleSendTestWa = async () => {
+    if (!testWaPhone.trim()) {
+      toast.error('Enter a test phone number with country code');
+      return;
+    }
+    setSendingTestWa(true);
+    try {
+      const res = await axios.post(
+        `${API}/campaigns/multichannel/whatsapp/send-test`,
+        {
+          test_phone: testWaPhone.trim(),
+          message_type: waForm.message_type,
+          template_name: waForm.template_name,
+          language_code: waForm.language_code,
+          body: waForm.body,
+        },
+        auth
+      );
+      toast.success(res.data?.message || 'Test WhatsApp sent!');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Test WhatsApp failed');
+    } finally {
+      setSendingTestWa(false);
     }
   };
 
@@ -567,30 +637,73 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                 </div>
 
                 {waForm.message_type === 'template' ? (
-                  <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-xs font-medium text-slate-600">Select Template</label>
-                      <select
-                        className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
-                        value={waForm.template_name}
-                        onChange={(e) => setWaForm((p) => ({ ...p, template_name: e.target.value }))}
+                  <div className="md:col-span-2 space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-medium text-slate-600">Select Template</label>
+                          <button
+                            type="button"
+                            onClick={handleSyncMetaTemplates}
+                            disabled={syncingTemplates}
+                            className="text-[11px] font-medium text-emerald-700 hover:underline disabled:opacity-50"
+                          >
+                            {syncingTemplates ? 'Syncing...' : 'Sync Templates from Meta'}
+                          </button>
+                        </div>
+                        <select
+                          className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
+                          value={waForm.template_name}
+                          onChange={(e) => {
+                            setWaForm((p) => ({ ...p, template_name: e.target.value }));
+                            setTemplateVerifyResult(null);
+                          }}
+                        >
+                          <option value="">-- Choose WhatsApp Template --</option>
+                          {waTemplates.map((t) => (
+                            <option key={t.id || t.name} value={t.name}>
+                              {t.name} ({t.meta_status || t.category || 'marketing'})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium text-slate-600">Or Enter Meta Template Name &amp; Verify</label>
+                        <div className="flex gap-2 mt-1">
+                          <Input
+                            value={waForm.template_name}
+                            onChange={(e) => {
+                              setWaForm((p) => ({ ...p, template_name: e.target.value }));
+                              setTemplateVerifyResult(null);
+                            }}
+                            placeholder="e.g. navratri_offer_2026"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleVerifyTemplate}
+                            disabled={verifyingTemplate}
+                            className="shrink-0"
+                          >
+                            {verifyingTemplate ? 'Checking...' : 'Verify Template'}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                    {templateVerifyResult && (
+                      <div
+                        className={`text-xs rounded-lg border px-3 py-2 flex items-center justify-between ${
+                          templateVerifyResult.status === 'APPROVED'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : templateVerifyResult.status === 'PENDING' || templateVerifyResult.status === 'LOCAL_ONLY'
+                            ? 'bg-amber-50 border-amber-200 text-amber-800'
+                            : 'bg-rose-50 border-rose-200 text-rose-800'
+                        }`}
                       >
-                        <option value="">-- Choose WhatsApp Template --</option>
-                        {waTemplates.map((t) => (
-                          <option key={t.id || t.name} value={t.name}>
-                            {t.name} ({t.category || 'marketing'})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-slate-600">Or Enter Meta Template Name</label>
-                      <Input
-                        value={waForm.template_name}
-                        onChange={(e) => setWaForm((p) => ({ ...p, template_name: e.target.value }))}
-                        placeholder="e.g. navratri_offer_2026"
-                      />
-                    </div>
+                        <span>{templateVerifyResult.message}</span>
+                        <Badge variant="outline" className="text-[11px]">{templateVerifyResult.status}</Badge>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="md:col-span-2">
@@ -603,6 +716,27 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                     />
                   </div>
                 )}
+
+                <div className="md:col-span-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                  <span className="text-xs font-medium text-slate-600 shrink-0">Verify Delivery on Your Phone:</span>
+                  <Input
+                    value={testWaPhone}
+                    onChange={(e) => setTestWaPhone(e.target.value)}
+                    placeholder="+919876543210"
+                    className="h-8 text-xs bg-white max-w-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleSendTestWa}
+                    disabled={sendingTestWa}
+                    className="h-8 text-xs shrink-0"
+                  >
+                    <Send className="h-3 w-3 mr-1" />
+                    {sendingTestWa ? 'Sending Test...' : 'Send Test WhatsApp'}
+                  </Button>
+                </div>
 
                 {waForm.target_audience === 'custom' && (
                   <div className="md:col-span-2">

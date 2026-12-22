@@ -365,6 +365,169 @@ async def list_whatsapp_campaign_templates(current_user: dict = Depends(_CAMP_VI
     return {"templates": templates, "whatsapp_configured": bool(wa_cfg.get("configured"))}
 
 
+@router.post("/whatsapp/sync-meta-templates")
+async def sync_whatsapp_templates_from_meta(
+    request: Request,
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    wa_cfg = await get_whatsapp_config()
+    waba_id = wa_cfg.get("waba_id") or ""
+    token = wa_cfg.get("access_token") or ""
+    if not waba_id or not token:
+        raise HTTPException(
+            status_code=400,
+            detail="WhatsApp WABA ID and Access Token are required in Settings to sync templates from Meta.",
+        )
+
+    url = f"https://graph.facebook.com/v20.0/{waba_id}/message_templates"
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.get(url, params={"limit": 100, "access_token": token})
+    data = resp.json() if resp.content else {}
+    if resp.status_code >= 400 or "error" in data:
+        err_msg = (data.get("error") or {}).get("message") or resp.text
+        raise HTTPException(status_code=400, detail=f"Meta API error: {err_msg}")
+
+    synced = 0
+    now = datetime.now(timezone.utc)
+    for item in data.get("data") or []:
+        t_name = item.get("name")
+        if not t_name:
+            continue
+        body_text = ""
+        for comp in item.get("components") or []:
+            if comp.get("type") == "BODY" and comp.get("text"):
+                body_text = comp["text"]
+                break
+        await wa_templates_col.update_one(
+            {"name": t_name},
+            {
+                "$set": {
+                    "id": item.get("id") or t_name,
+                    "name": t_name,
+                    "category": (item.get("category") or "marketing").lower(),
+                    "language": item.get("language") or "en",
+                    "meta_status": item.get("status") or "UNKNOWN",
+                    "body": body_text,
+                    "synced_from_meta": True,
+                    "updated_at": now,
+                }
+            },
+            upsert=True,
+        )
+        synced += 1
+
+    await _record_audit(
+        action="whatsapp_campaign.templates_synced",
+        actor=current_user,
+        details=f"Channel=whatsapp, Synced={synced}",
+        request=request,
+    )
+    templates = await wa_templates_col.find({}, {"_id": 0}).sort("name", 1).to_list(200)
+    return {"message": f"Synced {synced} templates from Meta", "synced_count": synced, "templates": templates}
+
+
+@router.post("/whatsapp/verify-template")
+async def verify_whatsapp_template(
+    payload: Dict[str, Any],
+    request: Request,
+    current_user: dict = Depends(_CAMP_VIEW),
+):
+    template_name = str(payload.get("template_name") or "").strip()
+    if not template_name:
+        raise HTTPException(status_code=400, detail="Enter or select a template name to verify")
+
+    wa_cfg = await get_whatsapp_config()
+    waba_id = wa_cfg.get("waba_id") or ""
+    token = wa_cfg.get("access_token") or ""
+
+    if waba_id and token:
+        url = f"https://graph.facebook.com/v20.0/{waba_id}/message_templates"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.get(url, params={"name": template_name, "access_token": token})
+        data = resp.json() if resp.content else {}
+        if resp.status_code >= 400 or "error" in data:
+            err_msg = (data.get("error") or {}).get("message") or resp.text
+            raise HTTPException(status_code=400, detail=f"Meta API error: {err_msg}")
+
+        matches = [m for m in (data.get("data") or []) if m.get("name") == template_name]
+        if not matches:
+            return {
+                "found": False,
+                "status": "NOT_FOUND",
+                "template_name": template_name,
+                "message": f"Template '{template_name}' was not found in Meta WABA ({waba_id}).",
+            }
+        match = matches[0]
+        meta_status = match.get("status") or "UNKNOWN"
+        await _record_audit(
+            action="whatsapp_campaign.template_verified",
+            actor=current_user,
+            campaign_name=template_name,
+            details=f"Channel=whatsapp, MetaStatus={meta_status}, Lang={match.get('language')}",
+            request=request,
+        )
+        return {
+            "found": True,
+            "status": meta_status,
+            "template_name": template_name,
+            "language": match.get("language") or "en",
+            "category": match.get("category") or "",
+            "message": f"Meta status: {meta_status} ({match.get('language') or 'en'})",
+        }
+
+    local_t = await wa_templates_col.find_one({"name": template_name}, {"_id": 0})
+    if local_t:
+        return {
+            "found": True,
+            "status": local_t.get("meta_status") or "LOCAL_ONLY",
+            "template_name": template_name,
+            "language": local_t.get("language") or "en",
+            "category": local_t.get("category") or "",
+            "message": "Found in local LEAMSS templates (connect Meta WABA ID & Token in Settings to verify live Meta approval).",
+        }
+    return {
+        "found": False,
+        "status": "NOT_CONFIGURED",
+        "template_name": template_name,
+        "message": "WhatsApp WABA ID / Token not configured in Settings and template not found locally.",
+    }
+
+
+@router.post("/whatsapp/send-test")
+async def send_whatsapp_test_message(
+    payload: Dict[str, Any],
+    request: Request,
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    raw_phone = str(payload.get("test_phone") or "").strip()
+    phone = normalize_phone_number(raw_phone)
+    if not phone or len(phone) < 10:
+        raise HTTPException(status_code=400, detail="Enter a valid test phone number with country code (e.g. +919876543210)")
+
+    msg_type = str(payload.get("message_type") or "text")
+    template_name = str(payload.get("template_name") or "").strip()
+    lang = str(payload.get("language_code") or "en").strip()
+    body = str(payload.get("body") or "Test message from LEAMSS WhatsApp Campaigns.").replace("{{name}}", current_user.get("name") or "Test User")
+
+    if msg_type == "template":
+        if not template_name:
+            raise HTTPException(status_code=400, detail="Select or enter a Meta template name to test")
+        res = await send_whatsapp_template(to_phone=phone, template_name=template_name, language_code=lang)
+    else:
+        res = await send_whatsapp_text(to_phone=phone, text=body)
+
+    await _record_audit(
+        action="whatsapp_campaign.test_sent",
+        actor=current_user,
+        campaign_name=template_name or "Free-form Test",
+        details=f"Channel=whatsapp, To={phone}, Success={bool(res.get('success'))}, Err={res.get('error') or ''}",
+        request=request,
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "Test WhatsApp send failed")
+    return {"message": f"Test WhatsApp sent to {phone}", "message_id": res.get("message_id")}
+
+
 @router.get("/whatsapp/audience-preview")
 async def preview_whatsapp_audience(
     target_audience: str = Query("leads"),
