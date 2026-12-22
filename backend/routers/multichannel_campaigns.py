@@ -1,4 +1,4 @@
-"""Multi-Channel Campaign Hub: WhatsApp Broadcast + Facebook/Instagram/WhatsApp Ads & InstaBoost"""
+"""Multi-Channel Campaign Hub: WhatsApp Broadcast + Facebook/Instagram/WhatsApp Ads & InstaBoost + Ad-wise Tracking"""
 from __future__ import annotations
 
 import logging
@@ -10,8 +10,8 @@ from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
 
-from core.auth import get_current_user
 from core.database import db
 from core.navratri_automation import get_navratri_category
 from core.whatsapp_service import (
@@ -21,6 +21,7 @@ from core.whatsapp_service import (
     send_whatsapp_text,
 )
 from routers.campaigns import (
+    _CAMP_AUDIT_VIEW,
     _CAMP_CREATE,
     _CAMP_DELETE,
     _CAMP_SEND,
@@ -41,17 +42,20 @@ wa_campaigns_col = db["whatsapp_campaigns"]
 wa_campaign_logs_col = db["whatsapp_campaign_logs"]
 wa_templates_col = db["whatsapp_templates"]
 social_campaigns_col = db["social_ad_campaigns"]
+social_ads_col = db["social_ad_units"]
+social_click_logs_col = db["social_click_logs"]
 channel_configs_col = db["marketing_channel_configs"]
+audit_logs_col = db["email_marketing_audit_logs"]
 leads_col = db["leads"]
 pre_assessments_col = db["pre_assessments"]
 cases_col = db["cases"]
 users_col = db["users"]
 
 SUPPORTED_SOCIAL_CHANNELS = {
-    "facebook_campaign": {"label": "Facebook Campaign", "utm_source": "facebook", "utm_medium": "paid_social"},
-    "facebook_marketing": {"label": "Facebook Marketing", "utm_source": "facebook", "utm_medium": "organic_social"},
-    "whatsapp_ads": {"label": "WhatsApp Ads", "utm_source": "whatsapp_ads", "utm_medium": "click_to_whatsapp"},
-    "instaboost": {"label": "InstaBoost", "utm_source": "instagram", "utm_medium": "instaboost"},
+    "facebook_campaign": {"label": "Facebook Campaign", "group": "facebook", "utm_source": "facebook", "utm_medium": "paid_social"},
+    "facebook_marketing": {"label": "Facebook Marketing", "group": "facebook", "utm_source": "facebook", "utm_medium": "organic_social"},
+    "whatsapp_ads": {"label": "WhatsApp Ads", "group": "whatsapp_ads", "utm_source": "whatsapp_ads", "utm_medium": "click_to_whatsapp"},
+    "instaboost": {"label": "InstaBoost", "group": "instagram", "utm_source": "instagram", "utm_medium": "instaboost"},
 }
 
 
@@ -164,16 +168,130 @@ def _slugify(value: str) -> str:
     return s or f"camp_{uuid.uuid4().hex[:6]}"
 
 
-def _build_utm_url(base_url: str, channel: str, utm_slug: str) -> str:
+def _build_utm_url(base_url: str, channel: str, utm_slug: str, ad_slug: Optional[str] = None) -> str:
     meta = SUPPORTED_SOCIAL_CHANNELS.get(channel, {"utm_source": channel, "utm_medium": "paid"})
     clean_base = (base_url or "https://app.leamss.com").strip()
     sep = "&" if "?" in clean_base else "?"
-    qs = urlencode({
+    params = {
         "utm_source": meta["utm_source"],
         "utm_medium": meta["utm_medium"],
         "utm_campaign": utm_slug,
-    })
-    return f"{clean_base}{sep}{qs}"
+    }
+    if ad_slug:
+        params["utm_content"] = ad_slug
+    return f"{clean_base}{sep}{urlencode(params)}"
+
+
+def _build_click_track_url(request: Request, ad_id: str) -> str:
+    base = str(request.base_url).rstrip("/")
+    return f"{base}/api/campaigns/multichannel/track/click/{ad_id}"
+
+
+async def _push_to_meta_api(camp: Dict[str, Any]) -> Dict[str, Any]:
+    meta_cfg = await channel_configs_col.find_one({"id": "meta_ads"}, {"_id": 0}) or {}
+    ad_account_id = meta_cfg.get("meta_ad_account_id") or ""
+    token = meta_cfg.get("meta_access_token") or ""
+    if not ad_account_id or not token:
+        return {"ok": False, "configured": False, "error": "Meta Marketing API not configured"}
+
+    objective_map = {
+        "LEADS": "OUTCOME_LEADS",
+        "CLICK_TO_WHATSAPP": "OUTCOME_ENGAGEMENT",
+        "BRAND_AWARENESS": "OUTCOME_AWARENESS",
+        "CONVERSIONS": "OUTCOME_SALES",
+        "TRAFFIC": "OUTCOME_TRAFFIC",
+    }
+    meta_obj = objective_map.get((camp.get("objective") or "LEADS").upper(), "OUTCOME_LEADS")
+    meta_status = "ACTIVE" if camp.get("status") == "active" else "PAUSED"
+    url = f"https://graph.facebook.com/v20.0/{ad_account_id}/campaigns"
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.post(
+            url,
+            data={
+                "name": camp["name"],
+                "objective": meta_obj,
+                "status": meta_status,
+                "special_ad_categories": "[]",
+                "access_token": token,
+            },
+        )
+    data = resp.json() if resp.content else {}
+    if resp.status_code >= 400 or "error" in data:
+        err_msg = (data.get("error") or {}).get("message") or resp.text
+        return {"ok": False, "configured": True, "error": err_msg}
+    return {"ok": True, "configured": True, "meta_campaign_id": data.get("id")}
+
+
+# ──────────────────────────────────────────────────────────────
+# Channel-Filtered Audit Log
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/audit-logs")
+async def get_channel_audit_logs(
+    channel: Optional[str] = Query("all"),
+    limit: int = Query(150, ge=1, le=500),
+    current_user: dict = Depends(_CAMP_AUDIT_VIEW),
+):
+    ch = (channel or "all").strip().lower()
+    query: Dict[str, Any] = {}
+    if ch == "email":
+        query["action"] = {"$regex": "^campaign\\.|^sender_profile\\.|^unsubscribes\\."}
+    elif ch == "whatsapp":
+        query["action"] = {"$regex": "^whatsapp_campaign\\."}
+    elif ch == "facebook":
+        query["$and"] = [
+            {"action": {"$regex": "^social_"}},
+            {"details": {"$regex": "facebook", "$options": "i"}},
+        ]
+    elif ch == "instagram":
+        query["$and"] = [
+            {"action": {"$regex": "^social_"}},
+            {"details": {"$regex": "instaboost|instagram", "$options": "i"}},
+        ]
+    elif ch == "whatsapp_ads":
+        query["$and"] = [
+            {"action": {"$regex": "^social_"}},
+            {"details": {"$regex": "whatsapp_ads", "$options": "i"}},
+        ]
+
+    logs = await audit_logs_col.find(query, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    return {"logs": logs}
+
+
+# ──────────────────────────────────────────────────────────────
+# Public Ad Click Tracking Redirect (No Auth)
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/track/click/{ad_id}")
+async def track_ad_click_redirect(ad_id: str, request: Request):
+    ad = await social_ads_col.find_one({"id": ad_id}, {"_id": 0})
+    if not ad:
+        return RedirectResponse(url="https://app.leamss.com", status_code=302)
+
+    now = datetime.now(timezone.utc)
+    await social_ads_col.update_one({"id": ad_id}, {"$inc": {"clicks": 1}, "$set": {"updated_at": now}})
+    if ad.get("campaign_id"):
+        await social_campaigns_col.update_one(
+            {"id": ad["campaign_id"]},
+            {"$inc": {"clicks": 1}, "$set": {"updated_at": now}},
+        )
+    try:
+        await social_click_logs_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "ad_id": ad_id,
+            "campaign_id": ad.get("campaign_id"),
+            "channel": ad.get("channel"),
+            "utm_campaign": ad.get("utm_campaign"),
+            "utm_content": ad.get("utm_content"),
+            "ip_address": request.headers.get("x-forwarded-for") or (request.client.host if request.client else None),
+            "user_agent": request.headers.get("user-agent", ""),
+            "clicked_at": now,
+        })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[track_ad_click] log insert failed: {exc!r}")
+
+    target = ad.get("utm_url") or ad.get("destination_url") or "https://app.leamss.com"
+    return RedirectResponse(url=target, status_code=302)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -279,56 +397,7 @@ async def list_whatsapp_campaigns(current_user: dict = Depends(_CAMP_VIEW)):
     return await wa_campaigns_col.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
 
 
-@router.post("/whatsapp")
-async def create_whatsapp_campaign(
-    payload: Dict[str, Any],
-    request: Request,
-    current_user: dict = Depends(_CAMP_CREATE),
-):
-    name = str(payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Campaign name is required")
-    now = datetime.now(timezone.utc)
-    cid = str(uuid.uuid4())
-    doc = {
-        "id": cid,
-        "name": name,
-        "channel": "whatsapp",
-        "message_type": str(payload.get("message_type") or "text"),
-        "template_name": str(payload.get("template_name") or "").strip(),
-        "language_code": str(payload.get("language_code") or "en").strip(),
-        "body": str(payload.get("body") or "").strip(),
-        "target_audience": str(payload.get("target_audience") or "leads"),
-        "audience_filters": payload.get("audience_filters") or {},
-        "custom_phones": payload.get("custom_phones") or [],
-        "status": "draft",
-        "sent_count": 0,
-        "failed_count": 0,
-        "created_by": current_user["id"],
-        "created_by_name": current_user.get("name") or current_user.get("email") or "",
-        "created_at": now,
-        "updated_at": now,
-    }
-    await wa_campaigns_col.insert_one(doc)
-    doc.pop("_id", None)
-    await _record_audit(
-        action="whatsapp_campaign.created",
-        actor=current_user,
-        campaign_id=cid,
-        campaign_name=name,
-        target_audience=doc["target_audience"],
-        details=f"Type={doc['message_type']}",
-        request=request,
-    )
-    return doc
-
-
-@router.post("/whatsapp/{campaign_id}/send")
-async def send_whatsapp_campaign(
-    campaign_id: str,
-    request: Request,
-    current_user: dict = Depends(_CAMP_SEND),
-):
+async def _execute_whatsapp_send(campaign_id: str, current_user: dict, request: Request) -> Dict[str, Any]:
     camp = await wa_campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
     if not camp:
         raise HTTPException(status_code=404, detail="WhatsApp campaign not found")
@@ -394,10 +463,74 @@ async def send_whatsapp_campaign(
         campaign_name=camp.get("name"),
         target_audience=camp.get("target_audience"),
         recipient_count=sent_count + failed_count,
-        details=f"Sent={sent_count}, Failed={failed_count}",
+        details=f"Channel=whatsapp, Sent={sent_count}, Failed={failed_count}",
         request=request,
     )
-    return {"message": f"WhatsApp campaign processed: {sent_count} sent, {failed_count} failed", "sent_count": sent_count, "failed_count": failed_count}
+    return {
+        "message": f"WhatsApp campaign processed: {sent_count} sent, {failed_count} failed",
+        "sent_count": sent_count,
+        "failed_count": failed_count,
+    }
+
+
+@router.post("/whatsapp")
+async def create_whatsapp_campaign(
+    payload: Dict[str, Any],
+    request: Request,
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Campaign name is required")
+    now = datetime.now(timezone.utc)
+    cid = str(uuid.uuid4())
+    doc = {
+        "id": cid,
+        "name": name,
+        "channel": "whatsapp",
+        "message_type": str(payload.get("message_type") or "text"),
+        "template_name": str(payload.get("template_name") or "").strip(),
+        "language_code": str(payload.get("language_code") or "en").strip(),
+        "body": str(payload.get("body") or "").strip(),
+        "target_audience": str(payload.get("target_audience") or "leads"),
+        "audience_filters": payload.get("audience_filters") or {},
+        "custom_phones": payload.get("custom_phones") or [],
+        "status": "draft",
+        "sent_count": 0,
+        "failed_count": 0,
+        "created_by": current_user["id"],
+        "created_by_name": current_user.get("name") or current_user.get("email") or "",
+        "created_at": now,
+        "updated_at": now,
+    }
+    await wa_campaigns_col.insert_one(doc)
+    doc.pop("_id", None)
+    await _record_audit(
+        action="whatsapp_campaign.created",
+        actor=current_user,
+        campaign_id=cid,
+        campaign_name=name,
+        target_audience=doc["target_audience"],
+        details=f"Channel=whatsapp, Type={doc['message_type']}",
+        request=request,
+    )
+
+    if payload.get("save_and_run"):
+        send_res = await _execute_whatsapp_send(cid, current_user, request)
+        doc["status"] = "sent"
+        doc["sent_count"] = send_res["sent_count"]
+        doc["failed_count"] = send_res["failed_count"]
+        doc["run_message"] = send_res["message"]
+    return doc
+
+
+@router.post("/whatsapp/{campaign_id}/send")
+async def send_whatsapp_campaign(
+    campaign_id: str,
+    request: Request,
+    current_user: dict = Depends(_CAMP_SEND),
+):
+    return await _execute_whatsapp_send(campaign_id, current_user, request)
 
 
 @router.delete("/whatsapp/{campaign_id}")
@@ -416,19 +549,31 @@ async def delete_whatsapp_campaign(
         actor=current_user,
         campaign_id=campaign_id,
         campaign_name=existing.get("name") if existing else None,
+        details="Channel=whatsapp",
         request=request,
     )
     return {"message": "WhatsApp campaign deleted"}
 
 
 # ──────────────────────────────────────────────────────────────
-# Social & Paid Ads (Facebook, WhatsApp Ads, InstaBoost)
+# Social & Paid Ads (Facebook, WhatsApp Ads, InstaBoost) + Ad-wise Tracking
 # ──────────────────────────────────────────────────────────────
 
 @router.get("/social")
-async def list_social_campaigns(current_user: dict = Depends(_CAMP_VIEW)):
+async def list_social_campaigns(
+    channel: Optional[str] = Query(None),
+    current_user: dict = Depends(_CAMP_VIEW),
+):
     perms = _compute_email_permissions(current_user)
-    q = {} if perms["can_view_all"] else {"created_by": current_user["id"]}
+    q: Dict[str, Any] = {} if perms["can_view_all"] else {"created_by": current_user["id"]}
+    if channel and channel != "all":
+        if channel == "facebook":
+            q["channel"] = {"$in": ["facebook_campaign", "facebook_marketing"]}
+        elif channel == "instagram":
+            q["channel"] = "instaboost"
+        else:
+            q["channel"] = channel
+
     rows = await social_campaigns_col.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
     for row in rows:
         slug = row.get("utm_slug")
@@ -437,11 +582,39 @@ async def list_social_campaigns(current_user: dict = Depends(_CAMP_VIEW)):
             crm_leads = await leads_col.count_documents({
                 "$or": [{"utm_campaign": slug}, {"campaign": slug}, {"campaign_id": row["id"]}]
             })
+
+        ads = await social_ads_col.find({"campaign_id": row["id"]}, {"_id": 0}).sort("created_at", 1).to_list(100)
+        ad_clicks_sum = 0
+        ad_impr_sum = 0
+        ad_spend_sum = 0.0
+        for ad in ads:
+            ad_slug = ad.get("utm_content")
+            ad_crm_leads = 0
+            if ad_slug:
+                ad_crm_leads = await leads_col.count_documents({
+                    "$or": [{"utm_content": ad_slug}, {"ad_id": ad["id"]}]
+                })
+            ad["crm_leads_attributed"] = ad_crm_leads
+            ad_eff_leads = max(int(ad.get("leads_count") or 0), ad_crm_leads)
+            ad["effective_leads"] = ad_eff_leads
+            ad_spend = float(ad.get("spend_inr") or 0.0)
+            ad_clicks = int(ad.get("clicks") or 0)
+            ad_impr = int(ad.get("impressions") or 0)
+            ad["cpl_inr"] = round(ad_spend / ad_eff_leads, 2) if ad_eff_leads > 0 else 0.0
+            ad["ctr_pct"] = round((ad_clicks / ad_impr) * 100.0, 2) if ad_impr > 0 else 0.0
+            ad_clicks_sum += ad_clicks
+            ad_impr_sum += ad_impr
+            ad_spend_sum += ad_spend
+
+        row["ads"] = ads
         row["crm_leads_attributed"] = crm_leads
-        total_leads = max(int(row.get("leads_count") or 0), crm_leads)
-        row["effective_leads"] = total_leads
-        spend = float(row.get("spend_inr") or 0.0)
-        row["cpl_inr"] = round(spend / total_leads, 2) if total_leads > 0 else 0.0
+        row["effective_leads"] = max(int(row.get("leads_count") or 0), crm_leads, sum(a["effective_leads"] for a in ads))
+        row["clicks"] = max(int(row.get("clicks") or 0), ad_clicks_sum)
+        row["impressions"] = max(int(row.get("impressions") or 0), ad_impr_sum)
+        spend = max(float(row.get("spend_inr") or 0.0), ad_spend_sum)
+        row["spend_inr"] = spend
+        row["cpl_inr"] = round(spend / row["effective_leads"], 2) if row["effective_leads"] > 0 else 0.0
+        row["ctr_pct"] = round((row["clicks"] / row["impressions"]) * 100.0, 2) if row["impressions"] > 0 else 0.0
     return rows
 
 
@@ -463,6 +636,7 @@ async def create_social_campaign(
     utm_slug = _slugify(payload.get("utm_slug") or name)
     dest_url = str(payload.get("destination_url") or "https://app.leamss.com").strip()
     tracking_url = _build_utm_url(dest_url, channel, utm_slug)
+    save_and_run = bool(payload.get("save_and_run", True))
 
     doc = {
         "id": cid,
@@ -482,7 +656,7 @@ async def create_social_campaign(
         "destination_url": dest_url,
         "utm_slug": utm_slug,
         "tracking_url": tracking_url,
-        "status": str(payload.get("status") or "active"),
+        "status": "active" if save_and_run else str(payload.get("status") or "draft"),
         "meta_campaign_id": None,
         "created_by": current_user["id"],
         "created_by_name": current_user.get("name") or current_user.get("email") or "",
@@ -491,15 +665,172 @@ async def create_social_campaign(
     }
     await social_campaigns_col.insert_one(doc)
     doc.pop("_id", None)
+
+    # Auto-create first Ad unit so Campaign-wise AND Ad-wise tracking work from second 1
+    ad_id = str(uuid.uuid4())
+    ad_name = str(payload.get("ad_name") or f"{name} — Ad 1").strip()
+    ad_slug = _slugify(f"{utm_slug}_ad1")
+    ad_doc = {
+        "id": ad_id,
+        "campaign_id": cid,
+        "channel": channel,
+        "name": ad_name,
+        "headline": doc["headline"] or name,
+        "ad_copy": doc["ad_copy"],
+        "cta": doc["cta"],
+        "destination_url": dest_url,
+        "utm_campaign": utm_slug,
+        "utm_content": ad_slug,
+        "utm_url": _build_utm_url(dest_url, channel, utm_slug, ad_slug),
+        "tracking_click_url": _build_click_track_url(request, ad_id),
+        "spend_inr": doc["spend_inr"],
+        "impressions": doc["impressions"],
+        "clicks": doc["clicks"],
+        "leads_count": doc["leads_count"],
+        "status": doc["status"],
+        "created_by": current_user["id"],
+        "created_at": now,
+        "updated_at": now,
+    }
+    await social_ads_col.insert_one(ad_doc)
+    ad_doc.pop("_id", None)
+    doc["ads"] = [ad_doc]
+
+    meta_sync_msg = ""
+    if save_and_run:
+        meta_res = await _push_to_meta_api(doc)
+        if meta_res.get("ok"):
+            doc["meta_campaign_id"] = meta_res["meta_campaign_id"]
+            await social_campaigns_col.update_one(
+                {"id": cid},
+                {"$set": {"meta_campaign_id": meta_res["meta_campaign_id"]}},
+            )
+            meta_sync_msg = f", MetaID={meta_res['meta_campaign_id']}"
+        elif not meta_res.get("configured"):
+            meta_sync_msg = ", Mode=Local UTM+Click Tracking (Meta API token not set)"
+        else:
+            meta_sync_msg = f", MetaSyncWarning={meta_res.get('error')}"
+
     await _record_audit(
-        action="social_campaign.created",
+        action="social_campaign.launched" if save_and_run else "social_campaign.created",
         actor=current_user,
         campaign_id=cid,
         campaign_name=name,
-        details=f"Channel={channel}, Budget=₹{doc['budget_inr']}, UTM={utm_slug}",
+        details=f"Channel={channel}, Budget=₹{doc['budget_inr']}, UTM={utm_slug}, Ad={ad_name}{meta_sync_msg}",
         request=request,
     )
+    doc["run_message"] = (
+        f"Campaign launched on Meta Ads (ID: {doc['meta_campaign_id']})"
+        if doc.get("meta_campaign_id")
+        else "Campaign active with live UTM & Ad-wise click tracking (add Meta Token in Channel Config to also push to Meta Ads Manager)"
+    )
     return doc
+
+
+@router.post("/social/{campaign_id}/ads")
+async def create_ad_unit(
+    campaign_id: str,
+    payload: Dict[str, Any],
+    request: Request,
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    camp = await social_campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
+    if not camp:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    existing_count = await social_ads_col.count_documents({"campaign_id": campaign_id})
+    now = datetime.now(timezone.utc)
+    ad_id = str(uuid.uuid4())
+    ad_name = str(payload.get("name") or f"{camp['name']} — Ad {existing_count + 1}").strip()
+    ad_slug = _slugify(f"{camp['utm_slug']}_ad{existing_count + 1}_{uuid.uuid4().hex[:4]}")
+    dest_url = str(payload.get("destination_url") or camp.get("destination_url") or "https://app.leamss.com").strip()
+
+    ad_doc = {
+        "id": ad_id,
+        "campaign_id": campaign_id,
+        "channel": camp.get("channel"),
+        "name": ad_name,
+        "headline": str(payload.get("headline") or ad_name).strip(),
+        "ad_copy": str(payload.get("ad_copy") or "").strip(),
+        "cta": str(payload.get("cta") or camp.get("cta") or "Learn More").strip(),
+        "destination_url": dest_url,
+        "utm_campaign": camp.get("utm_slug"),
+        "utm_content": ad_slug,
+        "utm_url": _build_utm_url(dest_url, camp.get("channel", "facebook_campaign"), camp.get("utm_slug", ""), ad_slug),
+        "tracking_click_url": _build_click_track_url(request, ad_id),
+        "spend_inr": float(payload.get("spend_inr") or 0.0),
+        "impressions": int(payload.get("impressions") or 0),
+        "clicks": int(payload.get("clicks") or 0),
+        "leads_count": int(payload.get("leads_count") or 0),
+        "status": str(payload.get("status") or "active"),
+        "created_by": current_user["id"],
+        "created_at": now,
+        "updated_at": now,
+    }
+    await social_ads_col.insert_one(ad_doc)
+    ad_doc.pop("_id", None)
+    await _record_audit(
+        action="social_ad.created",
+        actor=current_user,
+        campaign_id=campaign_id,
+        campaign_name=camp.get("name"),
+        details=f"Channel={camp.get('channel')}, Ad={ad_name}, UTMContent={ad_slug}",
+        request=request,
+    )
+    return ad_doc
+
+
+@router.put("/social/ads/{ad_id}")
+async def update_ad_unit(
+    ad_id: str,
+    payload: Dict[str, Any],
+    request: Request,
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    existing = await social_ads_col.find_one({"id": ad_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Ad unit not found")
+    updates: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    for f in ("name", "headline", "ad_copy", "cta", "status"):
+        if f in payload and payload[f] is not None:
+            updates[f] = str(payload[f]).strip()
+    for nf in ("spend_inr",):
+        if nf in payload and payload[nf] is not None:
+            updates[nf] = float(payload[nf])
+    for inf in ("impressions", "clicks", "leads_count"):
+        if inf in payload and payload[inf] is not None:
+            updates[inf] = int(payload[inf])
+    await social_ads_col.update_one({"id": ad_id}, {"$set": updates})
+    await _record_audit(
+        action="social_ad.updated",
+        actor=current_user,
+        campaign_id=existing.get("campaign_id"),
+        campaign_name=existing.get("name"),
+        details=f"Channel={existing.get('channel')}, Ad={existing.get('name')}, Spend=₹{updates.get('spend_inr', existing.get('spend_inr'))}",
+        request=request,
+    )
+    return await social_ads_col.find_one({"id": ad_id}, {"_id": 0})
+
+
+@router.delete("/social/ads/{ad_id}")
+async def delete_ad_unit(
+    ad_id: str,
+    request: Request,
+    current_user: dict = Depends(_CAMP_DELETE),
+):
+    existing = await social_ads_col.find_one({"id": ad_id}, {"_id": 0})
+    res = await social_ads_col.delete_one({"id": ad_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Ad unit not found")
+    await _record_audit(
+        action="social_ad.deleted",
+        actor=current_user,
+        campaign_id=existing.get("campaign_id") if existing else None,
+        campaign_name=existing.get("name") if existing else None,
+        details=f"Channel={existing.get('channel') if existing else ''}",
+        request=request,
+    )
+    return {"message": "Ad deleted"}
 
 
 @router.put("/social/{campaign_id}")
@@ -537,7 +868,7 @@ async def update_social_campaign(
         actor=current_user,
         campaign_id=campaign_id,
         campaign_name=updates.get("name") or existing.get("name"),
-        details=f"Status={updates.get('status', existing.get('status'))}, Spend=₹{updates.get('spend_inr', existing.get('spend_inr'))}",
+        details=f"Channel={existing.get('channel')}, Status={updates.get('status', existing.get('status'))}, Spend=₹{updates.get('spend_inr', existing.get('spend_inr'))}",
         request=request,
     )
     return await social_campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
@@ -553,43 +884,16 @@ async def sync_campaign_to_meta(
     if not camp:
         raise HTTPException(status_code=404, detail="Social campaign not found")
 
-    meta_cfg = await channel_configs_col.find_one({"id": "meta_ads"}, {"_id": 0}) or {}
-    ad_account_id = meta_cfg.get("meta_ad_account_id") or ""
-    token = meta_cfg.get("meta_access_token") or ""
-    if not ad_account_id or not token:
+    meta_res = await _push_to_meta_api(camp)
+    if not meta_res.get("configured"):
         raise HTTPException(
             status_code=400,
             detail="Meta Marketing API is not configured yet. Add your Meta Ad Account ID & Access Token in the Channel Config tab.",
         )
+    if not meta_res.get("ok"):
+        raise HTTPException(status_code=400, detail=f"Meta API error: {meta_res.get('error')}")
 
-    objective_map = {
-        "LEADS": "OUTCOME_LEADS",
-        "CLICK_TO_WHATSAPP": "OUTCOME_ENGAGEMENT",
-        "BRAND_AWARENESS": "OUTCOME_AWARENESS",
-        "CONVERSIONS": "OUTCOME_SALES",
-        "TRAFFIC": "OUTCOME_TRAFFIC",
-    }
-    meta_obj = objective_map.get((camp.get("objective") or "LEADS").upper(), "OUTCOME_LEADS")
-    meta_status = "ACTIVE" if camp.get("status") == "active" else "PAUSED"
-
-    url = f"https://graph.facebook.com/v20.0/{ad_account_id}/campaigns"
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(
-            url,
-            data={
-                "name": camp["name"],
-                "objective": meta_obj,
-                "status": meta_status,
-                "special_ad_categories": "[]",
-                "access_token": token,
-            },
-        )
-    data = resp.json() if resp.content else {}
-    if resp.status_code >= 400 or "error" in data:
-        err_msg = (data.get("error") or {}).get("message") or resp.text
-        raise HTTPException(status_code=400, detail=f"Meta API error: {err_msg}")
-
-    meta_id = data.get("id")
+    meta_id = meta_res.get("meta_campaign_id")
     await social_campaigns_col.update_one(
         {"id": campaign_id},
         {"$set": {"meta_campaign_id": meta_id, "updated_at": datetime.now(timezone.utc)}},
@@ -599,10 +903,59 @@ async def sync_campaign_to_meta(
         actor=current_user,
         campaign_id=campaign_id,
         campaign_name=camp["name"],
-        details=f"Meta Campaign ID={meta_id}",
+        details=f"Channel={camp.get('channel')}, Meta Campaign ID={meta_id}",
         request=request,
     )
     return {"message": f"Synced to Meta Ads (ID: {meta_id})", "meta_campaign_id": meta_id}
+
+
+@router.post("/social/{campaign_id}/pull-meta-insights")
+async def pull_meta_insights(
+    campaign_id: str,
+    request: Request,
+    current_user: dict = Depends(_CAMP_VIEW),
+):
+    camp = await social_campaigns_col.find_one({"id": campaign_id}, {"_id": 0})
+    if not camp:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    if not camp.get("meta_campaign_id"):
+        raise HTTPException(status_code=400, detail="Sync this campaign to Meta Ads first to pull Meta Insights")
+
+    meta_cfg = await channel_configs_col.find_one({"id": "meta_ads"}, {"_id": 0}) or {}
+    token = meta_cfg.get("meta_access_token") or ""
+    if not token:
+        raise HTTPException(status_code=400, detail="Meta Access Token not configured")
+
+    url = f"https://graph.facebook.com/v20.0/{camp['meta_campaign_id']}/insights"
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.get(url, params={"fields": "impressions,clicks,spend", "access_token": token})
+    data = resp.json() if resp.content else {}
+    if resp.status_code >= 400 or "error" in data:
+        raise HTTPException(status_code=400, detail=(data.get("error") or {}).get("message") or "Meta Insights error")
+
+    rows = data.get("data") or []
+    if rows:
+        row = rows[0]
+        await social_campaigns_col.update_one(
+            {"id": campaign_id},
+            {
+                "$set": {
+                    "impressions": int(row.get("impressions") or 0),
+                    "clicks": int(row.get("clicks") or 0),
+                    "spend_inr": float(row.get("spend") or 0.0),
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+    await _record_audit(
+        action="social_campaign.insights_pulled",
+        actor=current_user,
+        campaign_id=campaign_id,
+        campaign_name=camp["name"],
+        details=f"Channel={camp.get('channel')}, Rows={len(rows)}",
+        request=request,
+    )
+    return {"message": "Meta Insights refreshed", "insights": rows[0] if rows else {}}
 
 
 @router.delete("/social/{campaign_id}")
@@ -615,11 +968,13 @@ async def delete_social_campaign(
     res = await social_campaigns_col.delete_one({"id": campaign_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Social campaign not found")
+    await social_ads_col.delete_many({"campaign_id": campaign_id})
     await _record_audit(
         action="social_campaign.deleted",
         actor=current_user,
         campaign_id=campaign_id,
         campaign_name=existing.get("name") if existing else None,
+        details=f"Channel={existing.get('channel') if existing else ''}",
         request=request,
     )
-    return {"message": "Social campaign deleted"}
+    return {"message": "Social campaign and its ads deleted"}

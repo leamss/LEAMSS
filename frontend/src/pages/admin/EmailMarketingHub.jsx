@@ -15,7 +15,7 @@ import {
   MousePointerClick, MailOpen, Ban, ArrowLeft, Search, Monitor,
   Smartphone, Sparkles, CheckCircle2, Clock, AlertTriangle, Loader2,
   FlaskConical, RefreshCw, Upload, Filter, Layers, ShieldCheck, History, Settings,
-  MessageSquare, Megaphone,
+  MessageSquare, Megaphone, Facebook, Instagram,
 } from 'lucide-react';
 import MultiChannelCampaignsPanel from '@/components/marketing/MultiChannelCampaignsPanel';
 
@@ -167,6 +167,7 @@ export default function EmailMarketingHub() {
   const token = localStorage.getItem('token');
   const auth = useMemo(() => ({ headers: { Authorization: `Bearer ${token}` } }), [token]);
 
+  const [activeChannel, setActiveChannel] = useState('email');
   const [tab, setTab] = useState('campaigns');
   const [loading, setLoading] = useState(true);
   const [campaigns, setCampaigns] = useState([]);
@@ -653,6 +654,32 @@ export default function EmailMarketingHub() {
           </div>
         </div>
 
+        {/* Top-Level Channel Switcher */}
+        <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl p-2 flex-wrap">
+          {[
+            { id: 'email', label: 'Email', icon: Mail, show: true },
+            { id: 'whatsapp', label: 'WhatsApp', icon: MessageSquare, show: true },
+            { id: 'facebook', label: 'Facebook', icon: Facebook, show: true },
+            { id: 'instagram', label: 'Instagram / InstaBoost', icon: Instagram, show: true },
+            { id: 'whatsapp_ads', label: 'WhatsApp Ads', icon: Megaphone, show: true },
+            { id: 'audit', label: 'All Audit Logs', icon: History, show: perms.can_view_audit },
+            { id: 'config', label: 'Channel API Config', icon: Settings, show: perms.can_manage_senders },
+          ].filter((c) => c.show).map((c) => (
+            <Button
+              key={c.id}
+              variant={activeChannel === c.id ? 'default' : 'ghost'}
+              size="sm"
+              className={activeChannel === c.id ? 'bg-slate-900 hover:bg-slate-800 text-white' : 'text-slate-600'}
+              onClick={() => setActiveChannel(c.id)}
+            >
+              <c.icon className="h-4 w-4 mr-1.5" />
+              {c.label}
+            </Button>
+          ))}
+        </div>
+
+        {activeChannel === 'email' && (
+          <>
         {/* KPI Cards */}
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
           {[
@@ -673,17 +700,14 @@ export default function EmailMarketingHub() {
           ))}
         </div>
 
-        {/* Navigation Tabs */}
+        {/* Email Sub-Tabs */}
         <div className="flex items-center gap-2 border-b border-slate-200 pb-2 flex-wrap">
           {[
             { id: 'campaigns', label: 'Email Campaigns', icon: Mail, show: true },
-            { id: 'whatsapp', label: 'WhatsApp Campaigns', icon: MessageSquare, show: true },
-            { id: 'social', label: 'FB / WA Ads & InstaBoost', icon: Megaphone, show: true },
             { id: 'builder', label: form.id ? 'Edit Email' : 'Email Builder', icon: Sparkles, show: perms.can_create },
             { id: 'audiences', label: 'CRM Audiences', icon: Layers, show: true },
-            { id: 'channels_config', label: 'Meta & WA Config', icon: Settings, show: perms.can_manage_senders },
             { id: 'senders', label: `Sender Config (${senderProfiles.length})`, icon: Settings, show: perms.can_manage_senders },
-            { id: 'audit', label: `Audit Log (${auditData.logs?.length || 0})`, icon: History, show: perms.can_view_audit },
+            { id: 'audit', label: `Email Audit Log (${auditData.logs?.length || 0})`, icon: History, show: perms.can_view_audit },
             { id: 'unsubscribes', label: `Suppression List (${unsubscribes.length})`, icon: Ban, show: true },
           ].filter((t) => t.show).map((t) => (
             <Button
@@ -1401,15 +1425,6 @@ export default function EmailMarketingHub() {
           </div>
         )}
 
-        {(tab === 'whatsapp' || tab === 'social' || tab === 'channels_config') && (
-          <MultiChannelCampaignsPanel
-            mode={tab}
-            auth={auth}
-            perms={perms}
-            segments={segments}
-          />
-        )}
-
         {/* TAB 4: SENDER EMAIL ID CONFIGURATION */}
         {tab === 'senders' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -1722,6 +1737,17 @@ export default function EmailMarketingHub() {
               )}
             </Card>
           </div>
+        )}
+          </>
+        )}
+
+        {activeChannel !== 'email' && (
+          <MultiChannelCampaignsPanel
+            mode={activeChannel}
+            auth={auth}
+            perms={perms}
+            segments={segments}
+          />
         )}
       </div>
 

@@ -21,20 +21,45 @@ import {
   Settings,
   ExternalLink,
   Users,
+  History,
+  Play,
+  BarChart3,
 } from 'lucide-react';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
-const SOCIAL_CHANNELS = [
-  { id: 'facebook_campaign', label: 'Facebook Campaign', badge: 'bg-blue-50 text-blue-700 border-blue-200', icon: Facebook },
-  { id: 'facebook_marketing', label: 'Facebook Marketing', badge: 'bg-indigo-50 text-indigo-700 border-indigo-200', icon: Megaphone },
-  { id: 'whatsapp_ads', label: 'WhatsApp Ads', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', icon: MessageSquare },
-  { id: 'instaboost', label: 'InstaBoost', badge: 'bg-pink-50 text-pink-700 border-pink-200', icon: Instagram },
-];
+const CHANNEL_META = {
+  facebook: {
+    title: 'Facebook Campaigns & Facebook Marketing',
+    defaultChannel: 'facebook_campaign',
+    channelOptions: [
+      { id: 'facebook_campaign', label: 'Facebook Campaign (Paid Ads)' },
+      { id: 'facebook_marketing', label: 'Facebook Marketing (Page / Organic)' },
+    ],
+    badge: 'bg-blue-50 text-blue-700 border-blue-200',
+    icon: Facebook,
+  },
+  instagram: {
+    title: 'Instagram & InstaBoost Campaigns',
+    defaultChannel: 'instaboost',
+    channelOptions: [{ id: 'instaboost', label: 'InstaBoost (Instagram Boost)' }],
+    badge: 'bg-pink-50 text-pink-700 border-pink-200',
+    icon: Instagram,
+  },
+  whatsapp_ads: {
+    title: 'WhatsApp Ads (Click-to-WhatsApp)',
+    defaultChannel: 'whatsapp_ads',
+    channelOptions: [{ id: 'whatsapp_ads', label: 'WhatsApp Ads (Click-to-WhatsApp)' }],
+    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    icon: MessageSquare,
+  },
+};
 
 export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, perms, segments }) {
   const [loading, setLoading] = useState(true);
   const [config, setConfig] = useState({ whatsapp: {}, meta_ads: {} });
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditChannelFilter, setAuditChannelFilter] = useState('all');
 
   // WhatsApp Campaigns state
   const [waCampaigns, setWaCampaigns] = useState([]);
@@ -52,19 +77,16 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     custom_phones_text: '',
   });
 
-  // Social & Ads state (Facebook, WhatsApp Ads, InstaBoost)
+  // Social & Ads state (Facebook / Instagram / WhatsApp Ads)
   const [socialCampaigns, setSocialCampaigns] = useState([]);
-  const [channelFilter, setChannelFilter] = useState('all');
   const [syncingMetaId, setSyncingMetaId] = useState(null);
   const [socialForm, setSocialForm] = useState({
     name: '',
+    ad_name: '',
     channel: 'facebook_campaign',
     objective: 'LEADS',
     budget_inr: '5000',
     spend_inr: '0',
-    impressions: '0',
-    clicks: '0',
-    leads_count: '0',
     target_audience: 'India • Age 22-42 • PR & Study Visa',
     headline: '',
     ad_copy: '',
@@ -81,14 +103,28 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
   });
   const [savingConfig, setSavingConfig] = useState(false);
 
+  // Sync default channel when switching between facebook / instagram / whatsapp_ads
+  useEffect(() => {
+    if (CHANNEL_META[mode]) {
+      setSocialForm((prev) => ({
+        ...prev,
+        channel: CHANNEL_META[mode].defaultChannel,
+        objective: mode === 'whatsapp_ads' ? 'CLICK_TO_WHATSAPP' : 'LEADS',
+      }));
+    }
+  }, [mode]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfgRes, waRes, tmplRes, socRes] = await Promise.all([
+      const auditCh = mode === 'audit' ? auditChannelFilter : mode;
+      const socialCh = CHANNEL_META[mode] ? mode : 'all';
+      const [cfgRes, waRes, tmplRes, socRes, audRes] = await Promise.all([
         axios.get(`${API}/campaigns/multichannel/config`, auth),
         axios.get(`${API}/campaigns/multichannel/whatsapp`, auth),
         axios.get(`${API}/campaigns/multichannel/whatsapp/templates`, auth),
-        axios.get(`${API}/campaigns/multichannel/social`, auth),
+        axios.get(`${API}/campaigns/multichannel/social`, { ...auth, params: { channel: socialCh } }),
+        axios.get(`${API}/campaigns/multichannel/audit-logs`, { ...auth, params: { channel: auditCh } }).catch(() => ({ data: { logs: [] } })),
       ]);
       const cfg = cfgRes.data || {};
       setConfig(cfg);
@@ -101,18 +137,18 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       setWaCampaigns(Array.isArray(waRes.data) ? waRes.data : []);
       setWaTemplates(Array.isArray(tmplRes.data?.templates) ? tmplRes.data.templates : []);
       setSocialCampaigns(Array.isArray(socRes.data) ? socRes.data : []);
+      setAuditLogs(Array.isArray(audRes.data?.logs) ? audRes.data.logs : []);
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Failed to load multi-channel campaigns');
+      toast.error(err.response?.data?.detail || 'Failed to load campaigns');
     } finally {
       setLoading(false);
     }
-  }, [auth]);
+  }, [auth, mode, auditChannelFilter]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  // Live phone count preview for WhatsApp segment
   useEffect(() => {
     if (mode !== 'whatsapp') return;
     if (waForm.target_audience === 'custom') {
@@ -130,27 +166,24 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       .catch(() => setWaAudienceCount(null));
   }, [mode, waForm.target_audience, waForm.audience_filters, waForm.custom_phones_text, auth]);
 
-  const handleCreateWa = async (e) => {
-    e.preventDefault();
+  const handleSaveWa = async (saveAndRun = false) => {
     if (!waForm.name.trim()) {
       toast.error('Please enter a WhatsApp campaign name');
       return;
     }
+    if (saveAndRun && !window.confirm('Save and send this WhatsApp campaign live now?')) return;
     try {
-      const customPhones = waForm.custom_phones_text
-        .split(/[\n,;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      await axios.post(
+      const customPhones = waForm.custom_phones_text.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+      const res = await axios.post(
         `${API}/campaigns/multichannel/whatsapp`,
-        { ...waForm, custom_phones: customPhones },
+        { ...waForm, custom_phones: customPhones, save_and_run: saveAndRun },
         auth
       );
-      toast.success('WhatsApp campaign created');
+      toast.success(res.data?.run_message || (saveAndRun ? 'WhatsApp campaign sent!' : 'WhatsApp draft saved'));
       setWaForm((p) => ({ ...p, name: '', custom_phones_text: '' }));
       await loadData();
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Failed to create WhatsApp campaign');
+      toast.error(err.response?.data?.detail || 'Failed to save/send WhatsApp campaign');
     }
   };
 
@@ -179,30 +212,75 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     }
   };
 
-  const handleCreateSocial = async (e) => {
-    e.preventDefault();
+  const handleSaveSocial = async (saveAndRun = true) => {
     if (!socialForm.name.trim()) {
       toast.error('Please enter a campaign name');
       return;
     }
     try {
-      await axios.post(
+      const res = await axios.post(
         `${API}/campaigns/multichannel/social`,
         {
           ...socialForm,
           budget_inr: Number(socialForm.budget_inr || 0),
           spend_inr: Number(socialForm.spend_inr || 0),
-          impressions: Number(socialForm.impressions || 0),
-          clicks: Number(socialForm.clicks || 0),
-          leads_count: Number(socialForm.leads_count || 0),
+          save_and_run: saveAndRun,
         },
         auth
       );
-      toast.success('Campaign created with UTM tracking link');
-      setSocialForm((p) => ({ ...p, name: '', headline: '', ad_copy: '' }));
+      toast.success(res.data?.run_message || (saveAndRun ? 'Campaign launched!' : 'Campaign saved as draft'));
+      setSocialForm((p) => ({ ...p, name: '', ad_name: '', headline: '', ad_copy: '' }));
       await loadData();
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Failed to create campaign');
+      toast.error(err.response?.data?.detail || 'Failed to save/launch campaign');
+    }
+  };
+
+  const handleAddAd = async (camp) => {
+    const adName = window.prompt(`New Ad name under "${camp.name}":`, `${camp.name} — Ad ${(camp.ads?.length || 0) + 1}`);
+    if (!adName || !adName.trim()) return;
+    const headline = window.prompt('Ad Headline:', adName.trim()) || adName.trim();
+    try {
+      await axios.post(
+        `${API}/campaigns/multichannel/social/${camp.id}/ads`,
+        { name: adName.trim(), headline },
+        auth
+      );
+      toast.success(`Ad "${adName.trim()}" added with unique tracking link`);
+      await loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to add Ad');
+    }
+  };
+
+  const handleUpdateAdMetrics = async (ad) => {
+    const spend = window.prompt(`Spend (₹) for "${ad.name}":`, String(ad.spend_inr || 0));
+    if (spend === null) return;
+    const impressions = window.prompt(`Impressions for "${ad.name}":`, String(ad.impressions || 0));
+    if (impressions === null) return;
+    const leads = window.prompt(`Logged Leads for "${ad.name}" (UTM leads auto-count too):`, String(ad.leads_count || 0));
+    if (leads === null) return;
+    try {
+      await axios.put(
+        `${API}/campaigns/multichannel/social/ads/${ad.id}`,
+        { spend_inr: Number(spend || 0), impressions: Number(impressions || 0), leads_count: Number(leads || 0) },
+        auth
+      );
+      toast.success('Ad metrics updated');
+      await loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to update Ad');
+    }
+  };
+
+  const handleDeleteAd = async (adId) => {
+    if (!window.confirm('Delete this Ad unit?')) return;
+    try {
+      await axios.delete(`${API}/campaigns/multichannel/social/ads/${adId}`, auth);
+      toast.success('Ad deleted');
+      await loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to delete Ad');
     }
   };
 
@@ -214,24 +292,6 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       await loadData();
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to update status');
-    }
-  };
-
-  const handleUpdateSocialMetrics = async (camp) => {
-    const spend = window.prompt('Enter updated Ad Spend (₹):', String(camp.spend_inr || 0));
-    if (spend === null) return;
-    const leads = window.prompt('Enter logged Leads count (CRM UTM leads auto-count too):', String(camp.leads_count || 0));
-    if (leads === null) return;
-    try {
-      await axios.put(
-        `${API}/campaigns/multichannel/social/${camp.id}`,
-        { spend_inr: Number(spend || 0), leads_count: Number(leads || 0) },
-        auth
-      );
-      toast.success('Metrics updated');
-      await loadData();
-    } catch (err) {
-      toast.error(err.response?.data?.detail || 'Failed to update metrics');
     }
   };
 
@@ -248,8 +308,18 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     }
   };
 
+  const handlePullMetaInsights = async (id) => {
+    try {
+      const res = await axios.post(`${API}/campaigns/multichannel/social/${id}/pull-meta-insights`, {}, auth);
+      toast.success(res.data?.message || 'Insights refreshed');
+      await loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Could not pull Meta Insights');
+    }
+  };
+
   const handleDeleteSocial = async (id) => {
-    if (!window.confirm('Delete this campaign?')) return;
+    if (!window.confirm('Delete this campaign and all its ads?')) return;
     try {
       await axios.delete(`${API}/campaigns/multichannel/social/${id}`, auth);
       toast.success('Campaign deleted');
@@ -274,22 +344,145 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     }
   };
 
-  const copyText = (text, label = 'Copied') => {
+  const copyText = (text, label = 'Copied!') => {
     navigator.clipboard?.writeText(text);
     toast.success(label);
   };
 
+  const renderAuditTable = (title) => (
+    <Card>
+      <CardHeader className="pb-3 flex flex-row items-center justify-between">
+        <CardTitle className="text-base flex items-center gap-2">
+          <History className="h-4 w-4 text-slate-600" />
+          {title} ({auditLogs.length})
+        </CardTitle>
+        {mode === 'audit' && (
+          <select
+            className="h-8 rounded-md border border-slate-200 px-2.5 text-xs bg-white"
+            value={auditChannelFilter}
+            onChange={(e) => setAuditChannelFilter(e.target.value)}
+          >
+            <option value="all">All Channels</option>
+            <option value="email">Email</option>
+            <option value="whatsapp">WhatsApp</option>
+            <option value="facebook">Facebook</option>
+            <option value="instagram">Instagram / InstaBoost</option>
+            <option value="whatsapp_ads">WhatsApp Ads</option>
+          </select>
+        )}
+      </CardHeader>
+      <CardContent>
+        {auditLogs.length === 0 ? (
+          <p className="text-xs text-slate-500 py-4 text-center">No audit entries yet for this channel.</p>
+        ) : (
+          <div className="space-y-2 max-h-80 overflow-y-auto">
+            {auditLogs.map((log) => (
+              <div key={log.id} className="text-xs border rounded-lg px-3 py-2 flex flex-col md:flex-row md:items-center justify-between gap-1 bg-slate-50/70">
+                <div>
+                  <Badge variant="outline" className="mr-2 text-[10px]">{log.action}</Badge>
+                  <span className="font-medium text-slate-800">{log.campaign_name || '—'}</span>
+                  {log.details && <span className="text-slate-500 ml-2">• {log.details}</span>}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {log.actor_name || log.actor_email || 'System'} • {log.created_at ? new Date(log.created_at).toLocaleString() : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+
   if (loading) {
     return (
       <Card>
-        <CardContent className="p-8 text-center text-slate-500 text-sm">
-          Loading multi-channel campaigns...
+        <CardContent className="p-8 text-center text-slate-500 text-sm">Loading...</CardContent>
+      </Card>
+    );
+  }
+
+  // ── AUDIT LOG MODE ──────────────────────────────────────────────
+  if (mode === 'audit') {
+    return renderAuditTable('Unified Multi-Channel Audit Log');
+  }
+
+  // ── CONFIG MODE ─────────────────────────────────────────────────
+  if (mode === 'config') {
+    return (
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Settings className="h-4 w-4 text-slate-700" />
+            WhatsApp & Meta Marketing API Connection
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="rounded-lg border p-3 bg-slate-50 text-xs flex items-center justify-between">
+            <div>
+              <strong>WhatsApp Business API:</strong>{' '}
+              {config.whatsapp?.configured
+                ? `Connected (${config.whatsapp.provider} • Phone ID: ${config.whatsapp.phone_number_id || 'Configured'})`
+                : 'Not configured yet (set in System / WhatsApp Settings)'}
+            </div>
+            <Badge variant="outline" className={config.whatsapp?.configured ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}>
+              {config.whatsapp?.configured ? 'Live' : 'Pending'}
+            </Badge>
+          </div>
+
+          <form onSubmit={handleSaveMetaConfig} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-medium text-slate-600">Meta Ad Account ID (e.g. act_123456789)</label>
+              <Input
+                value={metaForm.meta_ad_account_id}
+                onChange={(e) => setMetaForm((p) => ({ ...p, meta_ad_account_id: e.target.value }))}
+                placeholder="act_123456789"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-600">Facebook Page ID</label>
+              <Input
+                value={metaForm.meta_page_id}
+                onChange={(e) => setMetaForm((p) => ({ ...p, meta_page_id: e.target.value }))}
+                placeholder="1029384756"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-600">Instagram Business Account ID (for InstaBoost)</label>
+              <Input
+                value={metaForm.meta_instagram_id}
+                onChange={(e) => setMetaForm((p) => ({ ...p, meta_instagram_id: e.target.value }))}
+                placeholder="178414..."
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-600">
+                Meta System User Access Token {config.meta_ads?.token_masked ? `(${config.meta_ads.token_masked})` : ''}
+              </label>
+              <Input
+                type="password"
+                value={metaForm.meta_access_token}
+                onChange={(e) => setMetaForm((p) => ({ ...p, meta_access_token: e.target.value }))}
+                placeholder="Paste EAAB... token (leave blank to keep existing)"
+              />
+            </div>
+            <div className="md:col-span-2 flex items-center justify-between">
+              <span className="text-xs text-slate-500">
+                Without a Meta token, all campaigns still run locally with live Ad-wise click & UTM CRM lead tracking.
+              </span>
+              {perms?.can_manage_senders && (
+                <Button type="submit" disabled={savingConfig}>
+                  {savingConfig ? 'Saving...' : 'Save Meta API Config'}
+                </Button>
+              )}
+            </div>
+          </form>
         </CardContent>
       </Card>
     );
   }
 
-  // ── MODE 1: WHATSAPP CAMPAIGNS ──────────────────────────────────
+  // ── WHATSAPP CAMPAIGNS MODE ─────────────────────────────────────
   if (mode === 'whatsapp') {
     return (
       <div className="space-y-6">
@@ -316,7 +509,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleCreateWa} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="text-xs font-medium text-slate-600">Campaign Name *</label>
                   <Input
@@ -413,7 +606,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
 
                 {waForm.target_audience === 'custom' && (
                   <div className="md:col-span-2">
-                    <label className="text-xs font-medium text-slate-600">Phone Numbers (one per line or comma-separated)</label>
+                    <label className="text-xs font-medium text-slate-600">Phone Numbers</label>
                     <textarea
                       rows={2}
                       className="w-full rounded-md border border-slate-200 p-2.5 text-sm"
@@ -424,16 +617,23 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   </div>
                 )}
 
-                <div className="md:col-span-2 flex items-center justify-between pt-1">
+                <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="text-xs text-slate-600 flex items-center gap-1.5">
                     <Users className="h-3.5 w-3.5 text-emerald-600" />
                     Matched Phone Recipients: <strong>{waAudienceCount ?? '—'}</strong>
                   </div>
-                  <Button type="submit" className="bg-emerald-600 hover:bg-emerald-700 text-white">
-                    <Plus className="h-4 w-4 mr-1" /> Save WhatsApp Campaign
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" onClick={() => handleSaveWa(false)}>
+                      <Plus className="h-4 w-4 mr-1" /> Save Draft
+                    </Button>
+                    {perms?.can_send && (
+                      <Button type="button" onClick={() => handleSaveWa(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                        <Play className="h-4 w-4 mr-1" /> Save & Run Live
+                      </Button>
+                    )}
+                  </div>
                 </div>
-              </form>
+              </div>
             </CardContent>
           </Card>
         )}
@@ -444,7 +644,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
           </CardHeader>
           <CardContent>
             {waCampaigns.length === 0 ? (
-              <p className="text-sm text-slate-500 py-6 text-center">No WhatsApp campaigns yet. Create one above.</p>
+              <p className="text-sm text-slate-500 py-6 text-center">No WhatsApp campaigns yet.</p>
             ) : (
               <div className="space-y-3">
                 {waCampaigns.map((c) => (
@@ -488,297 +688,247 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
             )}
           </CardContent>
         </Card>
+
+        {renderAuditTable('WhatsApp Audit Log')}
       </div>
     );
   }
 
-  // ── MODE 2: FACEBOOK, WHATSAPP ADS & INSTABOOST ─────────────────
-  if (mode === 'social') {
-    const filtered = channelFilter === 'all' ? socialCampaigns : socialCampaigns.filter((c) => c.channel === channelFilter);
-    return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant={channelFilter === 'all' ? 'default' : 'outline'}
-            onClick={() => setChannelFilter('all')}
-          >
-            All Channels ({socialCampaigns.length})
-          </Button>
-          {SOCIAL_CHANNELS.map((ch) => {
-            const Icon = ch.icon;
-            const cnt = socialCampaigns.filter((c) => c.channel === ch.id).length;
-            return (
-              <Button
-                key={ch.id}
-                size="sm"
-                variant={channelFilter === ch.id ? 'default' : 'outline'}
-                onClick={() => setChannelFilter(ch.id)}
-                className="gap-1.5"
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {ch.label} ({cnt})
-              </Button>
-            );
-          })}
-        </div>
+  // ── CHANNEL-SCOPED SOCIAL / ADS MODE (facebook | instagram | whatsapp_ads) ──
+  const chMeta = CHANNEL_META[mode] || CHANNEL_META.facebook;
+  const ChIcon = chMeta.icon;
 
-        {perms?.can_create && (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-indigo-600" />
-                Launch Facebook / WhatsApp Ads / InstaBoost Campaign
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleCreateSocial} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+  return (
+    <div className="space-y-6">
+      {perms?.can_create && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2">
+              <ChIcon className="h-4 w-4 text-indigo-600" />
+              Create & Launch — {chMeta.title}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {chMeta.channelOptions.length > 1 && (
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Channel *</label>
+                  <label className="text-xs font-medium text-slate-600">Campaign Type *</label>
                   <select
                     className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
                     value={socialForm.channel}
                     onChange={(e) => setSocialForm((p) => ({ ...p, channel: e.target.value }))}
                   >
-                    {SOCIAL_CHANNELS.map((ch) => (
-                      <option key={ch.id} value={ch.id}>{ch.label}</option>
+                    {chMeta.channelOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Campaign Name *</label>
-                  <Input
-                    value={socialForm.name}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, name: e.target.value }))}
-                    placeholder="e.g. InstaBoost Australia PR Reel"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Objective</label>
-                  <select
-                    className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
-                    value={socialForm.objective}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, objective: e.target.value }))}
-                  >
-                    <option value="LEADS">Lead Generation</option>
-                    <option value="CLICK_TO_WHATSAPP">Click-to-WhatsApp</option>
-                    <option value="CONVERSIONS">Paid Conversions</option>
-                    <option value="TRAFFIC">Website / Portal Traffic</option>
-                    <option value="BRAND_AWARENESS">Brand Awareness / Reel Boost</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Budget (₹)</label>
-                  <Input
-                    type="number"
-                    value={socialForm.budget_inr}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, budget_inr: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Initial Spend (₹)</label>
-                  <Input
-                    type="number"
-                    value={socialForm.spend_inr}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, spend_inr: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Destination URL (for UTM link)</label>
-                  <Input
-                    value={socialForm.destination_url}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, destination_url: e.target.value }))}
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="text-xs font-medium text-slate-600">Target Audience & Placement</label>
-                  <Input
-                    value={socialForm.target_audience}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, target_audience: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">CTA Button</label>
-                  <Input
-                    value={socialForm.cta}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, cta: e.target.value }))}
-                  />
-                </div>
-
-                <div className="md:col-span-3">
-                  <label className="text-xs font-medium text-slate-600">Ad Headline & Copy</label>
-                  <Input
-                    value={socialForm.ad_copy}
-                    onChange={(e) => setSocialForm((p) => ({ ...p, ad_copy: e.target.value }))}
-                    placeholder="Primary ad copy / offer text..."
-                  />
-                </div>
-
-                <div className="md:col-span-3 flex justify-end">
-                  <Button type="submit" className="bg-indigo-600 hover:bg-indigo-700 text-white">
-                    <Plus className="h-4 w-4 mr-1" /> Create Campaign & Generate UTM
-                  </Button>
-                </div>
-              </form>
-            </CardContent>
-          </Card>
-        )}
-
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Social & Paid Ad Campaigns ({filtered.length})</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {filtered.length === 0 ? (
-              <p className="text-sm text-slate-500 py-6 text-center">No campaigns in this channel yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {filtered.map((c) => {
-                  const chMeta = SOCIAL_CHANNELS.find((x) => x.id === c.channel) || SOCIAL_CHANNELS[0];
-                  return (
-                    <div key={c.id} className="border rounded-xl p-4 bg-white space-y-2.5">
-                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-slate-900">{c.name}</span>
-                          <Badge variant="outline" className={chMeta.badge}>{chMeta.label}</Badge>
-                          <Badge variant="outline" className={c.status === 'active' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'}>
-                            {c.status}
-                          </Badge>
-                          {c.meta_campaign_id && (
-                            <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
-                              Meta ID: {c.meta_campaign_id}
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button size="sm" variant="outline" onClick={() => copyText(c.tracking_url, 'UTM Tracking Link copied!')}>
-                            <Copy className="h-3.5 w-3.5 mr-1" /> Copy UTM Link
-                          </Button>
-                          {perms?.can_create && (
-                            <Button size="sm" variant="outline" onClick={() => handleUpdateSocialMetrics(c)}>
-                              Update Spend / Leads
-                            </Button>
-                          )}
-                          {perms?.can_create && (
-                            <Button size="sm" variant="outline" onClick={() => handleToggleSocialStatus(c)}>
-                              {c.status === 'active' ? 'Pause' : 'Activate'}
-                            </Button>
-                          )}
-                          {perms?.can_send && (
-                            <Button
-                              size="sm"
-                              disabled={syncingMetaId === c.id}
-                              onClick={() => handleSyncMeta(c.id)}
-                              className="bg-blue-600 hover:bg-blue-700 text-white"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5 mr-1" />
-                              {syncingMetaId === c.id ? 'Syncing...' : 'Sync to Meta Ads'}
-                            </Button>
-                          )}
-                          {perms?.can_delete && (
-                            <Button size="sm" variant="outline" onClick={() => handleDeleteSocial(c.id)}>
-                              <Trash2 className="h-3.5 w-3.5 text-rose-600" />
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 md:grid-cols-5 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
-                        <div>Budget: <strong>₹{Number(c.budget_inr || 0).toLocaleString()}</strong></div>
-                        <div>Spend: <strong>₹{Number(c.spend_inr || 0).toLocaleString()}</strong></div>
-                        <div>CRM UTM Leads: <strong>{c.crm_leads_attributed || 0}</strong></div>
-                        <div>Total Leads: <strong>{c.effective_leads || 0}</strong></div>
-                        <div>Cost / Lead: <strong>₹{c.cpl_inr || 0}</strong></div>
-                      </div>
-
-                      <div className="text-[11px] text-slate-500 break-all">
-                        Tracking URL: <span className="font-mono text-slate-700">{c.tracking_url}</span>
-                      </div>
-                    </div>
-                  );
-                })}
+              )}
+              <div>
+                <label className="text-xs font-medium text-slate-600">Campaign Name *</label>
+                <Input
+                  value={socialForm.name}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, name: e.target.value }))}
+                  placeholder={`e.g. ${chMeta.channelOptions[0].label} — AU PR`}
+                />
               </div>
-            )}
+              <div>
+                <label className="text-xs font-medium text-slate-600">First Ad Name (Ad-wise Tracking)</label>
+                <Input
+                  value={socialForm.ad_name}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, ad_name: e.target.value }))}
+                  placeholder="e.g. Ad 1 — Carousel Creative"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600">Objective</label>
+                <select
+                  className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
+                  value={socialForm.objective}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, objective: e.target.value }))}
+                >
+                  <option value="LEADS">Lead Generation</option>
+                  <option value="CLICK_TO_WHATSAPP">Click-to-WhatsApp</option>
+                  <option value="CONVERSIONS">Paid Conversions</option>
+                  <option value="TRAFFIC">Website / Portal Traffic</option>
+                  <option value="BRAND_AWARENESS">Brand Awareness / Reel Boost</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600">Budget (₹)</label>
+                <Input
+                  type="number"
+                  value={socialForm.budget_inr}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, budget_inr: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600">Destination URL</label>
+                <Input
+                  value={socialForm.destination_url}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, destination_url: e.target.value }))}
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="text-xs font-medium text-slate-600">Target Audience</label>
+                <Input
+                  value={socialForm.target_audience}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, target_audience: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600">CTA Button</label>
+                <Input
+                  value={socialForm.cta}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, cta: e.target.value }))}
+                />
+              </div>
+              <div className="md:col-span-3">
+                <label className="text-xs font-medium text-slate-600">Ad Headline & Copy</label>
+                <Input
+                  value={socialForm.ad_copy}
+                  onChange={(e) => setSocialForm((p) => ({ ...p, ad_copy: e.target.value }))}
+                  placeholder="Primary ad copy / offer text..."
+                />
+              </div>
+
+              <div className="md:col-span-3 flex items-center justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => handleSaveSocial(false)}>
+                  <Plus className="h-4 w-4 mr-1" /> Save Draft
+                </Button>
+                <Button type="button" onClick={() => handleSaveSocial(true)} className="bg-indigo-600 hover:bg-indigo-700 text-white">
+                  <Play className="h-4 w-4 mr-1" /> Save & Run Campaign
+                </Button>
+              </div>
+            </div>
           </CardContent>
         </Card>
-      </div>
-    );
-  }
+      )}
 
-  // ── MODE 3: META & WHATSAPP CHANNEL CONFIG ──────────────────────
-  return (
-    <div className="space-y-6">
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2">
-            <Settings className="h-4 w-4 text-slate-700" />
-            WhatsApp & Meta Marketing API Connection
-          </CardTitle>
+        <CardHeader className="pb-3 flex flex-row items-center justify-between">
+          <CardTitle className="text-base">{chMeta.title} ({socialCampaigns.length})</CardTitle>
+          <Button variant="ghost" size="sm" onClick={loadData}>
+            <RefreshCw className="h-3.5 w-3.5 mr-1" /> Refresh Tracking
+          </Button>
         </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="rounded-lg border p-3 bg-slate-50 text-xs flex items-center justify-between">
-            <div>
-              <strong>WhatsApp Business API:</strong>{' '}
-              {config.whatsapp?.configured
-                ? `Connected (${config.whatsapp.provider} • Phone ID: ${config.whatsapp.phone_number_id || 'Configured'})`
-                : 'Not configured yet (set in System / WhatsApp Settings)'}
-            </div>
-            <Badge variant="outline" className={config.whatsapp?.configured ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}>
-              {config.whatsapp?.configured ? 'Live' : 'Pending'}
-            </Badge>
-          </div>
+        <CardContent>
+          {socialCampaigns.length === 0 ? (
+            <p className="text-sm text-slate-500 py-6 text-center">No campaigns yet in this channel.</p>
+          ) : (
+            <div className="space-y-4">
+              {socialCampaigns.map((c) => (
+                <div key={c.id} className="border rounded-xl p-4 bg-white space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-900">{c.name}</span>
+                      <Badge variant="outline" className={chMeta.badge}>{c.channel_label}</Badge>
+                      <Badge variant="outline" className={c.status === 'active' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'}>
+                        {c.status}
+                      </Badge>
+                      {c.meta_campaign_id && (
+                        <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
+                          Meta ID: {c.meta_campaign_id}
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {perms?.can_create && (
+                        <Button size="sm" variant="outline" onClick={() => handleAddAd(c)}>
+                          <Plus className="h-3.5 w-3.5 mr-1" /> Add Ad
+                        </Button>
+                      )}
+                      {perms?.can_create && (
+                        <Button size="sm" variant="outline" onClick={() => handleToggleSocialStatus(c)}>
+                          {c.status === 'active' ? 'Pause' : 'Run / Activate'}
+                        </Button>
+                      )}
+                      {perms?.can_send && (
+                        <Button
+                          size="sm"
+                          disabled={syncingMetaId === c.id}
+                          onClick={() => handleSyncMeta(c.id)}
+                          className="bg-blue-600 hover:bg-blue-700 text-white"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 mr-1" />
+                          {syncingMetaId === c.id ? 'Syncing...' : 'Sync to Meta'}
+                        </Button>
+                      )}
+                      {c.meta_campaign_id && (
+                        <Button size="sm" variant="outline" onClick={() => handlePullMetaInsights(c.id)}>
+                          <BarChart3 className="h-3.5 w-3.5 mr-1" /> Pull Meta Stats
+                        </Button>
+                      )}
+                      {perms?.can_delete && (
+                        <Button size="sm" variant="outline" onClick={() => handleDeleteSocial(c.id)}>
+                          <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
 
-          <form onSubmit={handleSaveMetaConfig} className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="text-xs font-medium text-slate-600">Meta Ad Account ID (e.g. act_123456789)</label>
-              <Input
-                value={metaForm.meta_ad_account_id}
-                onChange={(e) => setMetaForm((p) => ({ ...p, meta_ad_account_id: e.target.value }))}
-                placeholder="act_123456789"
-              />
+                  {/* Campaign-wise Totals */}
+                  <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
+                    <div>Budget: <strong>₹{Number(c.budget_inr || 0).toLocaleString()}</strong></div>
+                    <div>Spend: <strong>₹{Number(c.spend_inr || 0).toLocaleString()}</strong></div>
+                    <div>Impressions: <strong>{c.impressions || 0}</strong></div>
+                    <div>Clicks (CTR): <strong>{c.clicks || 0} ({c.ctr_pct || 0}%)</strong></div>
+                    <div>Total Leads: <strong>{c.effective_leads || 0}</strong></div>
+                    <div>Cost / Lead: <strong>₹{c.cpl_inr || 0}</strong></div>
+                  </div>
+
+                  {/* Ad-wise Breakdown */}
+                  <div className="space-y-2 pt-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Ad-Wise Tracking ({(c.ads || []).length} Ads)
+                    </div>
+                    {(c.ads || []).map((ad) => (
+                      <div key={ad.id} className="border border-slate-200 rounded-lg p-3 bg-slate-50/50 flex flex-col gap-2">
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                          <div>
+                            <span className="font-medium text-sm text-slate-800">{ad.name}</span>
+                            <span className="ml-2 text-[11px] text-slate-400">utm_content: {ad.utm_content}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() => copyText(ad.tracking_click_url || ad.utm_url, 'Trackable Ad Link copied!')}
+                            >
+                              <Copy className="h-3 w-3 mr-1" /> Copy Trackable Ad Link
+                            </Button>
+                            {perms?.can_create && (
+                              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => handleUpdateAdMetrics(ad)}>
+                                Edit Spend / Stats
+                              </Button>
+                            )}
+                            {perms?.can_delete && (
+                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => handleDeleteAd(ad.id)}>
+                                <Trash2 className="h-3 w-3 text-rose-500" />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-[11px] text-slate-600">
+                          <div>Spend: <strong>₹{Number(ad.spend_inr || 0).toLocaleString()}</strong></div>
+                          <div>Impr: <strong>{ad.impressions || 0}</strong></div>
+                          <div>Clicks: <strong>{ad.clicks || 0}</strong></div>
+                          <div>CTR: <strong>{ad.ctr_pct || 0}%</strong></div>
+                          <div>Leads: <strong>{ad.effective_leads || 0}</strong></div>
+                          <div>CPL: <strong>₹{ad.cpl_inr || 0}</strong></div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
-            <div>
-              <label className="text-xs font-medium text-slate-600">Facebook Page ID</label>
-              <Input
-                value={metaForm.meta_page_id}
-                onChange={(e) => setMetaForm((p) => ({ ...p, meta_page_id: e.target.value }))}
-                placeholder="1029384756"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-slate-600">Instagram Business Account ID (for InstaBoost)</label>
-              <Input
-                value={metaForm.meta_instagram_id}
-                onChange={(e) => setMetaForm((p) => ({ ...p, meta_instagram_id: e.target.value }))}
-                placeholder="178414..."
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-slate-600">
-                Meta System User Access Token {config.meta_ads?.token_masked ? `(${config.meta_ads.token_masked})` : ''}
-              </label>
-              <Input
-                type="password"
-                value={metaForm.meta_access_token}
-                onChange={(e) => setMetaForm((p) => ({ ...p, meta_access_token: e.target.value }))}
-                placeholder="Paste EAAB... token (leave blank to keep existing)"
-              />
-            </div>
-            <div className="md:col-span-2 flex items-center justify-between">
-              <span className="text-xs text-slate-500">
-                Without a Meta token, all Facebook, WhatsApp Ads & InstaBoost campaigns still work with UTM tracking, spend logging & CRM attribution.
-              </span>
-              {perms?.can_manage_senders && (
-                <Button type="submit" disabled={savingConfig}>
-                  {savingConfig ? 'Saving...' : 'Save Meta API Config'}
-                </Button>
-              )}
-            </div>
-          </form>
+          )}
         </CardContent>
       </Card>
+
+      {renderAuditTable(`${chMeta.title} — Audit Log`)}
     </div>
   );
 }
