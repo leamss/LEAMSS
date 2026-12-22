@@ -18,7 +18,7 @@ import {
   Search, DollarSign, TrendingUp, CheckCircle, XCircle, Clock,
   MessageSquare, Filter, Calendar, RefreshCw, AlertTriangle, Copy, Mail, Gift,
   Menu, X, Bell, Loader2, CreditCard, BarChart3, Activity, Megaphone,
-  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Award, Scale, Building2
+  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Building2
 } from 'lucide-react';
 import BulkOperations from '@/pages/BulkOperations';
 import SLATracker from '@/pages/SLATracker';
@@ -56,36 +56,9 @@ import EmailDigest from '@/components/EmailDigest';
 import PaymentReminders from '@/components/PaymentReminders';
 import CaseWorkspacePanel from '@/components/CaseWorkspacePanel';
 import AdminCaseGovernanceWidget from '@/components/AdminCaseGovernanceWidget';
-import { isAssignableCaseManager } from '@/utils/complianceAccess';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
-
-const INFO_SHEET_HIDDEN_KEYS = new Set([
-  'id', 'case_id', 'case_number', 'client_id', 'created_at', 'updated_at', '_id',
-  'required_fields', 'status', 'is_submitted', 'auto_filled_at', 'auto_filled_by',
-  'auto_filled_from', 'auto_filled_data', 'change_history', 'updated_by', 'updated_by_role'
-]);
-
-const toSafeText = (value, fallback = 'N/A') => {
-  if (value === null || value === undefined || value === '') return fallback;
-  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-  if (typeof value === 'string' || typeof value === 'number') return String(value);
-  if (Array.isArray(value)) {
-    const items = value
-      .map((item) => toSafeText(item, ''))
-      .filter(Boolean);
-    return items.length > 0 ? items.join(' | ') : fallback;
-  }
-  if (typeof value === 'object') {
-    const pairs = Object.entries(value)
-      .filter(([, v]) => v !== null && v !== undefined && v !== '')
-      .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${toSafeText(v, '')}`)
-      .filter((entry) => !entry.endsWith(': '));
-    return pairs.length > 0 ? pairs.join(', ') : fallback;
-  }
-  return String(value);
-};
 
 const ClientInfoSheetSection = ({ caseId }) => {
   const [infoSheet, setInfoSheet] = useState(null);
@@ -93,28 +66,18 @@ const ClientInfoSheetSection = ({ caseId }) => {
   const token = localStorage.getItem('token');
 
   useEffect(() => {
-    if (!caseId) {
-      setInfoSheet(null);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
+    if (!caseId) return;
     const fetchInfoSheet = async () => {
       setLoading(true);
-      setInfoSheet(null);
       try {
         const res = await axios.get(`${API}/cases/${caseId}/information-sheet`, {
           headers: { Authorization: `Bearer ${token}` }
         });
-        const data = res.data?.data;
-        if (!cancelled && res.data?.exists && data && typeof data === 'object' && !Array.isArray(data)) {
-          setInfoSheet(data);
-        }
+        if (res.data?.exists) setInfoSheet(res.data.data);
       } catch (e) { /* no info sheet */ }
-      if (!cancelled) setLoading(false);
+      setLoading(false);
     };
     fetchInfoSheet();
-    return () => { cancelled = true; };
   }, [caseId, token]);
 
   if (loading) return <Card className="p-6"><p className="text-slate-500 text-sm">Loading info sheet...</p></Card>;
@@ -127,14 +90,14 @@ const ClientInfoSheetSection = ({ caseId }) => {
       </h3>
       {infoSheet ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {Object.entries(infoSheet)
-            .filter(([key]) => !INFO_SHEET_HIDDEN_KEYS.has(key))
-            .map(([key, value]) => (
-              <div key={key} className="p-3 bg-slate-50 rounded-lg border border-slate-100">
-                <p className="text-xs text-slate-500 capitalize font-medium">{key.replace(/_/g, ' ')}</p>
-                <p className="text-sm font-medium text-slate-800 mt-1 break-words">{toSafeText(value, 'N/A')}</p>
-              </div>
-            ))}
+          {Object.entries(infoSheet).filter(([key]) =>
+            !['id', 'case_id', 'client_id', 'created_at', 'updated_at', '_id'].includes(key)
+          ).map(([key, value]) => (
+            <div key={key} className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+              <p className="text-xs text-slate-500 capitalize font-medium">{key.replace(/_/g, ' ')}</p>
+              <p className="text-sm font-medium text-slate-800 mt-1">{value || 'N/A'}</p>
+            </div>
+          ))}
         </div>
       ) : (
         <div className="text-center py-6 bg-slate-50 rounded-lg">
@@ -154,7 +117,6 @@ const AdminDashboard = () => {
   const [cases, setCases] = useState([]);
   const [products, setProducts] = useState([]);
   const [allUsers, setAllUsers] = useState([]);
-  const [loadingUsers, setLoadingUsers] = useState(false);
   const [caseManagers, setCaseManagers] = useState([]);
   const [allSales, setAllSales] = useState([]);
   const [previewUserId, setPreviewUserId] = useState(null);
@@ -168,13 +130,6 @@ const AdminDashboard = () => {
     if (t && t !== activeTab) setActiveTab(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
-
-  useEffect(() => {
-    if (activeTab === 'users') {
-      loadUsers();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
   const [preAssessFilter, setPreAssessFilter] = useState(null);
   const [selectedCase, setSelectedCase] = useState(null);
   const [selectedSale, setSelectedSale] = useState(null);
@@ -243,76 +198,83 @@ const AdminDashboard = () => {
     headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
   });
 
-  const loadUsers = async () => {
-    try {
-      if (allUsers.length === 0) {
-        setLoadingUsers(true);
-      }
-      const res = await axios.get(`${API}/users`, getAuthHeader());
-      if (Array.isArray(res.data)) {
-        setAllUsers(res.data);
-        setCaseManagers(res.data.filter(u => isAssignableCaseManager(u)));
-      }
-    } catch (e) {
-      console.error('Failed to load users:', e);
-      toast.error('Failed to load users');
-    } finally {
-      setLoadingUsers(false);
-    }
-  };
-
   const loadData = async () => {
     try {
       const authHeader = getAuthHeader();
       const [statsRes, pendingSalesRes, casesRes, productsRes, usersRes, allSalesRes, commissionsRes, ticketsRes, ticketStatsRes, settingsRes] = await Promise.all([
-        axios.get(`${API}/stats/dashboard`, authHeader).catch(() => ({ data: {} })),
-        axios.get(`${API}/sales/pending`, authHeader).catch(() => ({ data: [] })),
-        axios.get(`${API}/cases`, authHeader).catch(() => ({ data: [] })),
-        axios.get(`${API}/products`, authHeader).catch(() => ({ data: [] })),
-        axios.get(`${API}/users`, authHeader).catch(() => ({ data: [] })),
+        axios.get(`${API}/stats/dashboard`, authHeader),
+        
+        axios.get(`${API}/sales/pending`, authHeader),
+        axios.get(`${API}/cases`, authHeader),
+        axios.get(`${API}/products`, authHeader),
+        axios.get(`${API}/users`, authHeader),
         axios.get(`${API}/sales`, authHeader).catch(() => ({ data: [] })),
         axios.get(`${API}/reports/partner-commissions`, authHeader).catch(() => ({ data: [] })),
         axios.get(`${API}/tickets/all`, authHeader).catch(() => ({ data: [] })),
         axios.get(`${API}/tickets/stats`, authHeader).catch(() => ({ data: {} })),
         axios.get(`${API}/settings`, authHeader).catch(() => ({ data: { allow_case_manager_workflow_customization: false } }))
       ]);
-      setStats(statsRes.data || {});
-      setPendingSales(pendingSalesRes.data || []);
-      setCases(casesRes.data || []);
-      setProducts(productsRes.data || []);
-      if (Array.isArray(usersRes.data) && usersRes.data.length > 0) {
-        setAllUsers(usersRes.data);
-        setCaseManagers(usersRes.data.filter(u => isAssignableCaseManager(u)));
-      }
-      setAllSales(allSalesRes.data || []);
-      setPartnerCommissions(commissionsRes.data?.commissions || commissionsRes.data || []);
-      setAllTickets(ticketsRes.data || []);
-      setTicketStats(ticketStatsRes.data || {});
-      setSystemSettings(settingsRes.data || {});
+      setStats(statsRes.data);
       
-      // Load secondary dashboard widgets in parallel without blocking UI
-      Promise.allSettled([
-        axios.get(`${API}/scheduler/expiring-documents`, authHeader),
-        axios.get(`${API}/sales/tracker/payment-deadlines`, authHeader),
-        axios.get(`${API}/settings/exchange-rate`, authHeader),
-        axios.get(`${API}/refunds`, authHeader),
-        axios.get(`${API}/cases/unassigned`, authHeader),
-        axios.get(`${API}/reminders/pending-payments`, authHeader),
-        axios.get(`${API}/documents/expiry-summary`, authHeader)
-      ]).then(([expiring, tracker, rate, refunds, unassigned, reminders, expSummary]) => {
-        if (expiring.status === 'fulfilled') setExpiringDocuments(expiring.value.data?.documents || []);
-        if (tracker.status === 'fulfilled') setPaymentTracker(tracker.value.data || null);
-        if (rate.status === 'fulfilled') {
-          setExchangeRate(rate.value.data?.rate || 83.50);
-          setShowINR(rate.value.data?.show_dual_currency || false);
-        }
-        if (refunds.status === 'fulfilled') setRefunds(refunds.value.data || []);
-        if (unassigned.status === 'fulfilled') setUnassignedCases(unassigned.value.data || []);
-        if (reminders.status === 'fulfilled') setPendingPayments(reminders.value.data || []);
-        if (expSummary.status === 'fulfilled') setExpirySummary(expSummary.value.data || { expired: 0, critical: 0, warning: 0, attention: 0, ok: 0, total: 0 });
-      }).catch(() => {});
 
-      // Auto-trigger expiry reminders in background
+      setPendingSales(pendingSalesRes.data);
+      setCases(casesRes.data);
+      setProducts(productsRes.data);
+      setAllUsers(usersRes.data);
+      setCaseManagers(usersRes.data.filter(u => u.role === 'case_manager'));
+      setAllSales(allSalesRes.data);
+      setPartnerCommissions(commissionsRes.data?.commissions || commissionsRes.data || []);
+      setAllTickets(ticketsRes.data);
+      setTicketStats(ticketStatsRes.data);
+      setSystemSettings(settingsRes.data);
+      
+      // Load expiring documents
+      try {
+        const expiringRes = await axios.get(`${API}/scheduler/expiring-documents`, getAuthHeader());
+        setExpiringDocuments(expiringRes.data.documents || []);
+      } catch (e) {
+        console.error('Failed to load expiring documents:', e);
+      }
+      
+      // Load payment tracker
+      try {
+        const trackerRes = await axios.get(`${API}/sales/tracker/payment-deadlines`, authHeader);
+        setPaymentTracker(trackerRes.data);
+      } catch (e) {
+        console.error('Failed to load payment tracker:', e);
+      }
+      
+      // Load exchange rate
+      try {
+        const rateRes = await axios.get(`${API}/settings/exchange-rate`, authHeader);
+        setExchangeRate(rateRes.data.rate || 83.50);
+        setShowINR(rateRes.data.show_dual_currency || false);
+      } catch (e) { /* use default */ }
+      
+      // Load refunds
+      try {
+        const refundsRes = await axios.get(`${API}/refunds`, authHeader);
+        setRefunds(refundsRes.data || []);
+      } catch (e) { /* no refunds yet */ }
+
+      // Load unassigned cases
+      try {
+        const unassignedRes = await axios.get(`${API}/cases/unassigned`, authHeader);
+        setUnassignedCases(unassignedRes.data || []);
+      } catch (e) { console.error('Failed to load unassigned cases:', e); }
+
+      // Load pending payments for reminders
+      try {
+        const remindersRes = await axios.get(`${API}/reminders/pending-payments`, authHeader);
+        setPendingPayments(remindersRes.data || []);
+      } catch (e) { /* no reminders */ }
+
+      // Load expiry summary
+      try {
+        const expSummaryRes = await axios.get(`${API}/documents/expiry-summary`, authHeader);
+        setExpirySummary(expSummaryRes.data || { expired: 0, critical: 0, warning: 0, attention: 0, ok: 0, total: 0 });
+      } catch (e) { /* no expiry data */ }
+      // Auto-trigger expiry reminders
       axios.post(`${API}/documents/check-expiry-reminders`, {}, authHeader).catch(() => {});
     } catch (error) {
       toast.error('Failed to load data');
@@ -826,27 +788,16 @@ const AdminDashboard = () => {
   };
 
   const viewCaseDetails = async (caseItem) => {
-    const targetId = caseItem?.id || caseItem?.case_id;
-    if (!targetId) {
-      toast.error('Invalid case identifier');
-      return;
-    }
     try {
       const [caseRes, docsRes] = await Promise.all([
-        axios.get(`${API}/cases/${targetId}`, getAuthHeader()),
-        axios.get(`${API}/documents/case/${targetId}`, getAuthHeader()).catch((docErr) => {
-          console.warn('Case documents load failed for admin view:', docErr?.response?.data || docErr?.message);
-          return { data: [] };
-        })
+        axios.get(`${API}/cases/${caseItem.id}`, getAuthHeader()),
+        axios.get(`${API}/documents/case/${caseItem.id}`, getAuthHeader())
       ]);
       setSelectedCase(caseRes.data);
-      setCaseDocuments(Array.isArray(docsRes.data) ? docsRes.data : []);
+      setCaseDocuments(docsRes.data);
       setActiveTab('case-detail');
     } catch (error) {
-      console.error('Admin viewCaseDetails error:', error?.response?.data || error);
-      const detail = error?.response?.data?.detail;
-      const msg = typeof detail === 'string' ? detail : detail?.message || 'Failed to load case details';
-      toast.error(msg);
+      toast.error('Failed to load case details');
     }
   };
 
@@ -1147,22 +1098,14 @@ const AdminDashboard = () => {
     }
   };
 
-  const handleDeleteUser = async (userOrId) => {
-    const targetId = typeof userOrId === 'string' ? userOrId : (userOrId?.id || userOrId?.email);
-    if (!targetId) {
-      toast.error('User ID missing');
-      return;
-    }
+  const handleDeleteUser = async (userId) => {
     if (!window.confirm('Are you sure you want to delete this user?')) return;
     try {
-      const res = await axios.delete(`${API}/users/${encodeURIComponent(targetId)}`, getAuthHeader());
-      setAllUsers((prev) => prev.filter((u) => u.id !== targetId && u.email !== targetId));
-      toast.success(res.data?.message || 'User deleted!');
-      await loadUsers();
+      await axios.delete(`${API}/users/${userId}`, getAuthHeader());
+      toast.success('User deleted!');
       loadData();
     } catch (error) {
-      const msg = error?.response?.data?.detail || error?.message || 'Failed to delete user';
-      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+      toast.error('Failed to delete user');
     }
   };
 
@@ -1220,11 +1163,7 @@ const AdminDashboard = () => {
     const statusMatch = !caseFilter.status || c.status === caseFilter.status;
     return searchMatch && managerMatch && statusMatch;
   });
-  const filteredUsers = allUsers.filter(u => 
-    (u.name && u.name.toLowerCase().includes(userSearchTerm.toLowerCase())) ||
-    (u.email && u.email.toLowerCase().includes(userSearchTerm.toLowerCase())) ||
-    (u.role && u.role.toLowerCase().includes(userSearchTerm.toLowerCase()))
-  );
+  const filteredUsers = allUsers.filter(u => u.name?.toLowerCase().includes(userSearchTerm.toLowerCase()) || u.email?.toLowerCase().includes(userSearchTerm.toLowerCase()));
   const partners = allUsers.filter(u => u.role === 'partner');
 
   const getStatusBadge = (status) => {
@@ -1239,7 +1178,7 @@ const AdminDashboard = () => {
       resolved: <Badge className="bg-green-100 text-green-700 border-green-300">Resolved</Badge>,
       closed: <Badge className="bg-slate-100 text-slate-600 border-slate-300">Closed</Badge>
     };
-    return badges[status] || <Badge>{toSafeText(status, 'Unknown')}</Badge>;
+    return badges[status] || <Badge>{status}</Badge>;
   };
 
   const getPriorityBadge = (priority) => {
@@ -1269,6 +1208,7 @@ const AdminDashboard = () => {
     resetSelections();
   } },
     { id: 'pipeline-cockpit', icon: Zap, label: '⚡ Pipeline Cockpit', onClick: () => navigate('/admin/cockpit') },
+    { id: 'sales-incentive-top', icon: IndianRupee, label: '💰 Sales Incentive Hub (Policy v1.1)', onClick: () => navigate('/admin/sales/commissions') },
     { id: 'atlas-search-top', icon: Globe, label: '🇦🇺 Migration Atlas', onClick: () => navigate('/admin/atlas/search') },
     { id: 'atlas-audit-top', icon: BarChart3, label: '📊 Atlas — Coverage Audit', onClick: () => navigate('/admin/anz-intel/audit') },
     {
@@ -1276,11 +1216,13 @@ const AdminDashboard = () => {
       defaultOpen: true,
       items: [
         { id: 'revenue-dashboard', icon: BarChart3, label: 'Revenue Dashboard', onClick: () => { setActiveTab('revenue-dashboard'); resetSelections(); } },
+        { id: 'sales-commissions-sf', icon: IndianRupee, label: 'Sales Incentive Hub (Policy v1.1)', onClick: () => navigate('/admin/sales/commissions') },
         { id: 'axis-bank-ledger', icon: Building2, label: 'Axis Bank & Payment Ledger', onClick: () => { setActiveTab('axis-bank-ledger'); resetSelections(); } },
+        { id: 'company-target-admin', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
         { id: 'refund-manager', icon: XCircle, label: 'Refund Manager', onClick: () => { setActiveTab('refund-manager'); resetSelections(); } },
         { id: 'reminders', icon: Bell, label: 'Payment Reminders', onClick: () => { setActiveTab('reminders'); resetSelections(); } },
         { id: 'total-sales', icon: TrendingUp, label: 'Sales Report', onClick: () => { setActiveTab('total-sales'); resetSelections(); } },
-        { id: 'finance-center-link', icon: DollarSign, label: 'Commissions (→ Finance)', onClick: () => navigate('/admin/finance') },
+        { id: 'partner-commissions-link', icon: DollarSign, label: 'Partner Commissions', onClick: () => { setActiveTab('commissions'); resetSelections(); } },
         { id: 'revenue-forecast', icon: TrendingUp, label: 'Revenue Forecast', onClick: () => { setActiveTab('revenue-forecast'); resetSelections(); } },
         { id: 'commission-analytics-link', icon: DollarSign, label: 'Analytics (→ Finance)', onClick: () => navigate('/admin/finance') },
       ]
@@ -1334,8 +1276,6 @@ const AdminDashboard = () => {
         { id: 'sales-bulk-assessment', icon: Users, label: 'Bulk Pre-Assessment', onClick: () => navigate('/sales/bulk-assessment') },
         { id: 'sales-fee-master', icon: Calculator, label: 'Skill Fee Master', onClick: () => navigate('/sales/fee-master') },
         { id: 'sales-email-templates', icon: Mail, label: 'Email Templates', onClick: () => navigate('/sales/email-templates') },
-        { id: 'sales-whatsapp-templates', icon: MessageSquare, label: 'WhatsApp Templates', onClick: () => navigate('/sales/whatsapp-templates') },
-        { id: 'sales-whatsapp-chat', icon: MessageSquare, label: 'WhatsApp Live Chat', onClick: () => navigate('/sales/whatsapp-chat') },
         { id: 'admin-eoi-backlog', icon: BarChart3, label: 'EOI Backlog Admin', onClick: () => navigate('/admin/kb/eoi-backlog') },
         { id: 'eligibility-kb', icon: Globe, label: 'Knowledge Base (Admin)', onClick: () => navigate('/admin/eligibility/knowledge-base') },
         // Phase 7.4 — hidden per Sir's directive (consolidated into Client Assessment wizard)
@@ -1357,20 +1297,19 @@ const AdminDashboard = () => {
         { id: 'vendor-categories', icon: Layers, label: 'Vendor Categories', onClick: () => navigate('/admin/vendors/categories') },
         { id: 'allocations', icon: IndianRupee, label: 'Cost Allocations', onClick: () => navigate('/admin/allocations') },
         { id: 'finance', icon: TrendingUp, label: 'Finance Center', onClick: () => navigate('/admin/finance') },
+        { id: 'sales-commissions-hub', icon: IndianRupee, label: 'Sales Commissions & Incentives', onClick: () => navigate('/admin/sales/commissions') },
         { id: 'commission-slabs', icon: Trophy, label: 'Commission Slabs', onClick: () => navigate('/admin/sales/commission-slabs') },
         { id: 'payouts', icon: Briefcase, label: 'Payout Queue', onClick: () => navigate('/admin/payouts') },
         // Phase 4C Unification — Cost Structures has been merged into Products (System → Products).
       ]
     },
     {
-      groupLabel: 'HR & Performance',
+      groupLabel: 'HR Settings',
       defaultOpen: false,
       items: [
-        { id: 'company-target-admin', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
-        { id: 'growth-pool-admin', icon: Scale, label: 'Growth Pool (30:70)', onClick: () => navigate('/admin/growth-pool') },
-        { id: 'performance-scorecards', icon: Award, label: 'Performance Scorecards', onClick: () => navigate('/portal/performance') },
         { id: 'hr-attendance-settings', icon: Settings, label: 'Attendance Settings', onClick: () => navigate('/admin/hr/settings') },
         { id: 'hr-holidays', icon: Calendar, label: 'Holiday Calendar', onClick: () => navigate('/admin/hr/holidays') },
+        { id: 'hr-leave-types', icon: FileText, label: 'Leave Types & Policies', onClick: () => navigate('/admin/hr/leave-types') },
         { id: 'hr-approvers', icon: Users, label: 'Approval Configuration', onClick: () => navigate('/admin/hr/approvers') },
         { id: 'hr-audit', icon: Activity, label: 'HR Audit Log', onClick: () => navigate('/admin/hr/audit') },
       ]
@@ -1391,7 +1330,6 @@ const AdminDashboard = () => {
       defaultOpen: true,
       items: [
         { id: 'marketing', icon: Megaphone, label: 'Marketing', onClick: () => navigate('/admin/marketing') },
-        { id: 'email-marketing', icon: Mail, label: 'Email Marketing', onClick: () => navigate('/admin/marketing/email') },
         { id: 'public-pages', icon: Globe, label: '🌐 Public Pages', onClick: () => navigate('/admin/public-pages') },
         { id: 'eligibility-scoring', icon: Calculator, label: '🎯 Eligibility Scoring', onClick: () => navigate('/admin/eligibility-scoring') },
         { id: 'visa-pathways', icon: Globe, label: '🗺️ Visa Pathways', onClick: () => navigate('/admin/visa-pathways') },
@@ -1861,6 +1799,25 @@ const AdminDashboard = () => {
           {/* Commissions Tab */}
           {activeTab === 'commissions' && (
             <div className="space-y-6" data-testid="commissions-content">
+              {/* Sales Team Policy v1.1 Quick Access Banner */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-gradient-to-r from-emerald-50 via-teal-50 to-sky-50 border border-emerald-200 rounded-xl shadow-sm">
+                <div>
+                  <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                    <IndianRupee className="h-4 w-4 text-emerald-600" />
+                    Internal Sales Team Incentive Hub (Policy LEAMSS-HR-09 v1.1)
+                  </h4>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    View full team calculations: PR bands, 50:50 staging, 30-day hold countdown, maker-checker approvals, and 180-day refund clawbacks.
+                  </p>
+                </div>
+                <Button
+                  onClick={() => navigate('/admin/sales/commissions')}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs shrink-0"
+                >
+                  Open Sales Incentive Center →
+                </Button>
+              </div>
+
               {/* Filters Card */}
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800 flex items-center gap-2">
@@ -2366,26 +2323,26 @@ const AdminDashboard = () => {
                         {getStatusBadge(caseItem.status || 'active')}
                         <p className="text-sm text-slate-600 mt-2">Step: {caseItem.current_step}</p>
                         <div className="flex gap-2 mt-2 justify-end">
-                          <Button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              viewCaseDetails(caseItem);
-                            }}
-                            size="sm"
-                            variant="outline"
-                            className="text-xs text-[#1F4D44] border-emerald-700/30 hover:bg-emerald-50"
+                          <Button 
+                            onClick={(e) => { 
+                              e.stopPropagation(); 
+                              viewCaseDetails(caseItem); 
+                            }} 
+                            size="sm" 
+                            variant="outline" 
+                            className="text-xs text-[#1F4D44] border-emerald-700/30 hover:bg-emerald-50" 
                             data-testid={`workspace-btn-${caseItem.id}`}
                           >
-                            <Shield className="h-3.5 w-3.5 mr-1" />Security &amp; Workspace
+                            <Shield className="h-3.5 w-3.5 mr-1" />Security & Workspace
                           </Button>
-                          <Button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setReassignDialog({ open: true, case_id: caseItem.id });
-                            }}
-                            size="sm"
-                            variant="outline"
-                            className="text-xs"
+                          <Button 
+                            onClick={(e) => { 
+                              e.stopPropagation(); 
+                              setReassignDialog({ open: true, case_id: caseItem.id }); 
+                            }} 
+                            size="sm" 
+                            variant="outline" 
+                            className="text-xs" 
                             data-testid={`reassign-${caseItem.id}`}
                           >
                             <Edit className="h-4 w-4 mr-1" />Change Manager
@@ -2474,10 +2431,10 @@ const AdminDashboard = () => {
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800">Case Information</h3>
                 <div className="grid grid-cols-2 gap-4">
-                  <div><p className="text-sm text-slate-500">Client</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.client_name, 'N/A')}</p></div>
-                  <div><p className="text-sm text-slate-500">Email</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.client_email, 'N/A')}</p></div>
-                  <div><p className="text-sm text-slate-500">Product</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.product_name, 'N/A')}</p></div>
-                  <div><p className="text-sm text-slate-500">Case Manager</p><p className="font-medium text-slate-800">{toSafeText(selectedCase.case_manager_name, 'Unassigned')}</p></div>
+                  <div><p className="text-sm text-slate-500">Client</p><p className="font-medium text-slate-800">{selectedCase.client_name}</p></div>
+                  <div><p className="text-sm text-slate-500">Email</p><p className="font-medium text-slate-800">{selectedCase.client_email}</p></div>
+                  <div><p className="text-sm text-slate-500">Product</p><p className="font-medium text-slate-800">{selectedCase.product_name}</p></div>
+                  <div><p className="text-sm text-slate-500">Case Manager</p><p className="font-medium text-slate-800">{selectedCase.case_manager_name}</p></div>
                 </div>
               </Card>
 
@@ -2486,7 +2443,7 @@ const AdminDashboard = () => {
                 caseData={selectedCase}
                 onUpdate={() => {
                   loadData();
-                  if (selectedCase?.id || selectedCase?.case_id) {
+                  if (selectedCase?.id) {
                     viewCaseDetails(selectedCase);
                   }
                 }}
@@ -2495,14 +2452,14 @@ const AdminDashboard = () => {
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800">Workflow Progress</h3>
                 <div className="space-y-3">
-                  {Array.isArray(selectedCase.steps) && selectedCase.steps.map((step, idx) => (
-                    <div key={step?.step_order ?? idx} className={`p-4 rounded-lg border-2 ${step?.status === 'completed' ? 'bg-green-50 border-green-200' : step?.status === 'in_progress' ? 'bg-blue-50 border-blue-300' : 'bg-slate-50 border-slate-200'}`}>
+                  {selectedCase.steps && selectedCase.steps.map((step, idx) => (
+                    <div key={idx} className={`p-4 rounded-lg border-2 ${step.status === 'completed' ? 'bg-green-50 border-green-200' : step.status === 'in_progress' ? 'bg-blue-50 border-blue-300' : 'bg-slate-50 border-slate-200'}`}>
                       <div className="flex justify-between items-start">
                         <div className="flex-1">
-                          <p className="font-semibold text-slate-800">{toSafeText(step?.step_order, idx + 1)}. {toSafeText(step?.step_name, 'Step')}</p>
-                          {step?.notes && <p className="text-sm text-slate-600 mt-1">{toSafeText(step.notes, '')}</p>}
+                          <p className="font-semibold text-slate-800">{step.step_order}. {step.step_name}</p>
+                          {step.notes && <p className="text-sm text-slate-600 mt-1">{step.notes}</p>}
                         </div>
-                        {getStatusBadge(step?.status)}
+                        {getStatusBadge(step.status)}
                       </div>
                     </div>
                   ))}
@@ -2511,24 +2468,20 @@ const AdminDashboard = () => {
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800">Documents</h3>
                 <div className="space-y-3">
-                  {!Array.isArray(caseDocuments) || caseDocuments.length === 0 ? (
+                  {caseDocuments.length === 0 ? (
                     <p className="text-center text-slate-500 py-4">No documents uploaded</p>
                   ) : (
-                    caseDocuments.map((doc, idx) => (
-                      <div key={doc?.id || idx} className="flex justify-between items-center p-3 border rounded-lg">
-                        <div>
-                          <p className="font-medium text-slate-800">{toSafeText(doc?.filename, 'Document')}</p>
-                          <p className="text-sm text-slate-600">Step: {toSafeText(doc?.step_name, 'N/A')}</p>
-                          <p className="text-sm text-slate-500">Status: {toSafeText(doc?.status, 'pending')}</p>
-                        </div>
-                        <Button onClick={() => downloadDocument(doc.id, toSafeText(doc?.filename, 'document'))} size="sm" variant="outline"><Download className="h-4 w-4" /></Button>
+                    caseDocuments.map((doc) => (
+                      <div key={doc.id} className="flex justify-between items-center p-3 border rounded-lg">
+                        <div><p className="font-medium text-slate-800">{doc.filename}</p><p className="text-sm text-slate-600">Step: {doc.step_name}</p><p className="text-sm text-slate-500">Status: {doc.status}</p></div>
+                        <Button onClick={() => downloadDocument(doc.id, doc.filename)} size="sm" variant="outline"><Download className="h-4 w-4" /></Button>
                       </div>
                     ))
                   )}
                 </div>
               </Card>
               {/* Client Information Sheet */}
-              <ClientInfoSheetSection caseId={selectedCase?.id || selectedCase?.case_id} />
+              <ClientInfoSheetSection caseId={selectedCase?.id} />
             </div>
           )}
 
@@ -2604,67 +2557,40 @@ const AdminDashboard = () => {
                   <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-slate-400" />
                   <Input placeholder="Search users..." value={userSearchTerm} onChange={(e) => setUserSearchTerm(e.target.value)} className="pl-10" data-testid="user-search" />
                 </div>
-                <div className="flex items-center gap-2">
-                  <Button onClick={loadUsers} variant="outline" size="sm" className="cursor-pointer" title="Refresh users list">
-                    <RefreshCw className={`h-4 w-4 mr-1 ${loadingUsers ? 'animate-spin' : ''}`} />Refresh
-                  </Button>
-                  <Button onClick={() => setUserDialog({ open: true, mode: 'create', data: { email: '', name: '', password: '', role: 'partner', mobile: '' } })} className="bg-[#f7620b] hover:bg-[#e55a09] text-white cursor-pointer" data-testid="create-user-btn">
-                    <UserPlus className="mr-2 h-4 w-4" />Create User
-                  </Button>
-                </div>
+                <Button onClick={() => setUserDialog({ open: true, mode: 'create', data: { email: '', name: '', password: '', role: 'partner', mobile: '' } })} className="bg-[#f7620b] hover:bg-[#e55a09] text-white" data-testid="create-user-btn">
+                  <UserPlus className="mr-2 h-4 w-4" />Create User
+                </Button>
               </div>
-
-              {loadingUsers ? (
-                <div className="text-center py-12 bg-white rounded-xl border border-slate-100 shadow-sm">
-                  <Loader2 className="h-8 w-8 animate-spin mx-auto text-[#2a777a]" />
-                  <p className="text-slate-500 text-sm mt-2">Loading users...</p>
-                </div>
-              ) : filteredUsers.length === 0 ? (
-                <Card className="p-8 text-center text-slate-500 border-0 shadow-sm">
-                  <User className="h-10 w-10 mx-auto text-slate-300 mb-2" />
-                  <p className="font-medium text-slate-700">No users found</p>
-                  <p className="text-xs text-slate-400 mt-1">Try adjusting your search query or click Refresh.</p>
-                </Card>
-              ) : (
-                (() => {
-                  const standardRoles = ['admin', 'case_manager', 'partner', 'client'];
-                  const presentRoles = Array.from(new Set(filteredUsers.map(u => u.role || 'client')));
-                  const orderedRoles = [
-                    ...standardRoles.filter(r => presentRoles.includes(r)),
-                    ...presentRoles.filter(r => !standardRoles.includes(r))
-                  ];
-                  return orderedRoles.map(role => {
-                    const roleUsers = filteredUsers.filter(u => (u.role || 'client') === role);
-                    if (roleUsers.length === 0) return null;
-                    return (
-                      <Card key={role} className="p-6" data-testid={`users-${role}`}>
-                        <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800">
-                          {role === 'case_manager' ? 'Case Managers' : role === 'admin' ? 'Administrators' : `${role.replace(/_/g, ' ')}s`}
-                          <Badge className="ml-2 bg-slate-100 text-slate-600">{roleUsers.length}</Badge>
-                        </h3>
-                        <div className="space-y-3">
-                          {roleUsers.map((usr) => (
-                            <div key={usr.id} className="flex justify-between items-center p-3 border rounded-lg hover:bg-slate-50">
-                              <div>
-                                <p className="font-medium text-slate-800">
-                                  {usr.name}
-                                </p>
-                                <p className="text-sm text-slate-600">{usr.email}</p>
-                              </div>
-                              <div className="flex gap-2">
-                                {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
-                                {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
-                                <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
-                                {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id || usr.email}`}><Trash2 className="h-4 w-4" /></Button>}
-                              </div>
-                            </div>
-                          ))}
+              {['admin', 'case_manager', 'partner', 'client'].map(role => {
+                const roleUsers = filteredUsers.filter(u => u.role === role);
+                if (roleUsers.length === 0) return null;
+                return (
+                  <Card key={role} className="p-6" data-testid={`users-${role}`}>
+                    <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800">
+                      {role === 'case_manager' ? 'Case Managers' : role === 'admin' ? 'Administrators' : `${role}s`}
+                      <Badge className="ml-2 bg-slate-100 text-slate-600">{roleUsers.length}</Badge>
+                    </h3>
+                    <div className="space-y-3">
+                      {roleUsers.map((usr) => (
+                        <div key={usr.id} className="flex justify-between items-center p-3 border rounded-lg hover:bg-slate-50">
+                          <div>
+                            <p className="font-medium text-slate-800">
+                              {usr.name}
+                            </p>
+                            <p className="text-sm text-slate-600">{usr.email}</p>
+                          </div>
+                          <div className="flex gap-2">
+                            {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
+                            {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
+                            <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
+                            {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>}
+                          </div>
                         </div>
-                      </Card>
-                    );
-                  });
-                })()
-              )}
+                      ))}
+                    </div>
+                  </Card>
+                );
+              })}
             </div>
           )}
 
