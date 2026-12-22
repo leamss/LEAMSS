@@ -642,6 +642,25 @@ async def create_and_submit_whatsapp_template(
     return {"message": msg, "template": doc, "templates": templates}
 
 
+@router.delete("/whatsapp/templates/{template_name}")
+async def delete_whatsapp_template(
+    template_name: str,
+    request: Request,
+    current_user: dict = Depends(_CAMP_DELETE),
+):
+    res = await wa_templates_col.delete_one({"name": template_name})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Template not found")
+    await _record_audit(
+        action="whatsapp_campaign.template_deleted",
+        actor=current_user,
+        campaign_name=template_name,
+        details="Channel=whatsapp",
+        request=request,
+    )
+    return {"message": f"Template '{template_name}' deleted"}
+
+
 @router.get("/whatsapp/audience-preview")
 async def preview_whatsapp_audience(
     target_audience: str = Query("leads"),

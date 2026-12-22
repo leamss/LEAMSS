@@ -245,8 +245,9 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     }
   };
 
-  const handleVerifyTemplate = async () => {
-    if (!waForm.template_name.trim()) {
+  const handleVerifyTemplate = async (overrideName = null) => {
+    const targetName = String(overrideName || waForm.template_name || '').trim();
+    if (!targetName) {
       toast.error('Select or enter a template name first');
       return;
     }
@@ -255,7 +256,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     try {
       const res = await axios.post(
         `${API}/campaigns/multichannel/whatsapp/verify-template`,
-        { template_name: waForm.template_name.trim() },
+        { template_name: targetName },
         auth
       );
       setTemplateVerifyResult(res.data);
@@ -268,6 +269,17 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       toast.error(err.response?.data?.detail || 'Template verification failed');
     } finally {
       setVerifyingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (name) => {
+    if (!window.confirm(`Delete template "${name}" from LEAMSS?`)) return;
+    try {
+      await axios.delete(`${API}/campaigns/multichannel/whatsapp/templates/${encodeURIComponent(name)}`, auth);
+      toast.success('Template deleted');
+      await loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to delete template');
     }
   };
 
@@ -796,7 +808,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                           <Button
                             type="button"
                             variant="outline"
-                            onClick={handleVerifyTemplate}
+                            onClick={() => handleVerifyTemplate()}
                             disabled={verifyingTemplate}
                             className="shrink-0"
                           >
@@ -944,6 +956,170 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
             </CardContent>
           </Card>
         )}
+
+        {/* Dedicated Always-Visible WhatsApp Templates Section */}
+        <Card>
+          <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-indigo-600" />
+              WhatsApp Templates — Create, Verify &amp; Use ({waTemplates.length})
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleSyncMetaTemplates}
+                disabled={syncingTemplates}
+              >
+                <RefreshCw className="h-3.5 w-3.5 mr-1" />
+                {syncingTemplates ? 'Syncing...' : 'Sync from Meta'}
+              </Button>
+              {perms?.can_create && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setShowCreateTemplate((s) => !s)}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" />
+                  {showCreateTemplate ? 'Close Builder' : 'Create Template'}
+                </Button>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {showCreateTemplate && perms?.can_create && (
+              <div className="border border-indigo-200 bg-indigo-50/40 rounded-xl p-4 space-y-3">
+                <div className="text-xs font-semibold text-indigo-900">
+                  Create &amp; Submit New WhatsApp Template to Meta
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600">Template Name (snake_case) *</label>
+                    <Input
+                      value={newTemplateForm.name}
+                      onChange={(e) => setNewTemplateForm((p) => ({ ...p, name: e.target.value }))}
+                      placeholder="e.g. navratri_offer_2026"
+                      className="h-8 text-xs bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600">Category</label>
+                    <select
+                      className="w-full h-8 rounded-md border border-slate-200 px-2 text-xs bg-white"
+                      value={newTemplateForm.category}
+                      onChange={(e) => setNewTemplateForm((p) => ({ ...p, category: e.target.value }))}
+                    >
+                      <option value="MARKETING">MARKETING</option>
+                      <option value="UTILITY">UTILITY</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600">Language</label>
+                    <Input
+                      value={newTemplateForm.language}
+                      onChange={(e) => setNewTemplateForm((p) => ({ ...p, language: e.target.value }))}
+                      placeholder="en"
+                      className="h-8 text-xs bg-white"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">Body Text (use {'{{1}}'} for name)</label>
+                  <textarea
+                    rows={2}
+                    className="w-full rounded-md border border-slate-200 p-2 text-xs bg-white"
+                    value={newTemplateForm.body}
+                    onChange={(e) => setNewTemplateForm((p) => ({ ...p, body: e.target.value }))}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleCreateTemplate}
+                    disabled={creatingTemplate}
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white h-8 text-xs"
+                  >
+                    {creatingTemplate ? 'Submitting...' : 'Create & Submit Template'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {waTemplates.length === 0 ? (
+              <p className="text-sm text-slate-500 py-4 text-center">
+                No WhatsApp templates yet. Click <strong>Create Template</strong> or <strong>Sync from Meta</strong> above.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {waTemplates.map((t) => (
+                  <div key={t.id || t.name} className="border rounded-xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-2 bg-white">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900">{t.name}</span>
+                        <Badge variant="outline" className="text-[11px]">{t.category || 'marketing'}</Badge>
+                        <Badge variant="outline" className="text-[11px]">{t.language || 'en'}</Badge>
+                        <Badge
+                          variant="outline"
+                          className={
+                            t.meta_status === 'APPROVED'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 text-[11px]'
+                              : t.meta_status === 'PENDING'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200 text-[11px]'
+                              : 'bg-slate-50 text-slate-600 text-[11px]'
+                          }
+                        >
+                          {t.meta_status || 'LOCAL'}
+                        </Badge>
+                      </div>
+                      {t.body && <p className="text-xs text-slate-500 mt-1 line-clamp-2">{t.body}</p>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => handleVerifyTemplate(t.name)}
+                      >
+                        Verify on Meta
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                        onClick={() => {
+                          setWaForm((p) => ({
+                            ...p,
+                            message_type: 'template',
+                            template_name: t.name,
+                            language_code: t.language || 'en',
+                          }));
+                          toast.success(`Selected template "${t.name}" in campaign form above`);
+                        }}
+                      >
+                        Use in Campaign
+                      </Button>
+                      {perms?.can_delete && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2"
+                          onClick={() => handleDeleteTemplate(t.name)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         <Card>
           <CardHeader className="pb-3">
