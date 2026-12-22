@@ -937,7 +937,8 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="text-xs font-medium text-slate-600">Campaign Name *</label>
                   <Input
@@ -1283,6 +1284,44 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   </div>
                 </div>
               </div>
+
+              {/* Side-by-Side Live WhatsApp Phone Preview */}
+              <div className="lg:col-span-4">
+                <div className="text-xs font-semibold text-slate-700 mb-2">Live WhatsApp Preview</div>
+                <div className="rounded-2xl overflow-hidden border border-slate-300 shadow-sm bg-[#efeae2]">
+                  <div className="bg-[#075e54] text-white px-3 py-2 flex items-center gap-2 text-xs font-semibold">
+                    <div className="h-6 w-6 rounded-full bg-emerald-400/30 flex items-center justify-center text-[11px]">L</div>
+                    <div>
+                      <div>LEAMSS Advisory</div>
+                      <div className="text-[10px] text-emerald-100 font-normal">WhatsApp Business</div>
+                    </div>
+                  </div>
+                  <div className="p-3 min-h-[200px]">
+                    <div className="bg-white rounded-xl rounded-tl-none shadow-xs overflow-hidden border border-slate-200">
+                      {waForm.message_type === 'text' && waForm.media_url && waForm.media_type === 'image' && (
+                        <img src={waForm.media_url} alt="Attachment" className="w-full max-h-40 object-cover" />
+                      )}
+                      {waForm.message_type === 'text' && waForm.media_url && waForm.media_type === 'document' && (
+                        <div className="bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 border-b">📄 PDF Attachment</div>
+                      )}
+                      <div className="px-3 py-2.5 text-xs text-slate-800 leading-relaxed">
+                        {waForm.message_type === 'template' ? (
+                          (() => {
+                            const sel = waTemplates.find((t) => t.name === waForm.template_name);
+                            return sel?.body
+                              ? renderWaFormattedText(sel.body)
+                              : <span className="text-slate-400">Template: {waForm.template_name || 'Select a template...'}</span>;
+                          })()
+                        ) : (
+                          renderWaFormattedText(waForm.body || 'Start typing your WhatsApp message...')
+                        )}
+                      </div>
+                      <div className="px-3 pb-1.5 text-right text-[10px] text-slate-400">12:00 PM ✓✓</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              </div>
             </CardContent>
           </Card>
         )}
@@ -1320,7 +1359,8 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
           </CardHeader>
           <CardContent className="space-y-4">
             {showCreateTemplate && perms?.can_create && (
-              <div className="border border-indigo-200 bg-indigo-50/40 rounded-xl p-4 space-y-3">
+              <div className="border border-indigo-200 bg-indigo-50/40 rounded-xl p-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-7 space-y-3">
                 <div className="text-xs font-semibold text-indigo-900">
                   Create &amp; Submit New WhatsApp Template to Meta
                 </div>
@@ -1527,9 +1567,10 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                     {creatingTemplate ? 'Submitting...' : 'Create & Submit Template'}
                   </Button>
                 </div>
+                </div>
 
-                {/* Live WhatsApp Phone Preview */}
-                <div className="pt-2 border-t border-indigo-200">
+                {/* Side-by-Side Live WhatsApp Phone Preview */}
+                <div className="lg:col-span-5">
                   <div className="text-[11px] font-semibold text-indigo-900 mb-2">Live WhatsApp Preview</div>
                   <div className="max-w-sm rounded-2xl overflow-hidden border border-slate-300 shadow-sm bg-[#efeae2]">
                     <div className="bg-[#075e54] text-white px-3 py-2 flex items-center gap-2 text-xs font-semibold">
