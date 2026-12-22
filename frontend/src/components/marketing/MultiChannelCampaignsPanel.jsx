@@ -28,6 +28,28 @@ import {
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
+const WA_EMOJIS = ['👋', '🎉', '✨', '🔥', '✅', '📄', '🎓', '✈️', '🇦🇺', '🇨🇦', '🇬🇧', '📞', '💬', '👇', '👉', '⏰', '💼', '🏆', '🙏', '🚀', '📌', '💡', '📢', '❤️'];
+
+function renderWaFormattedText(text) {
+  const sample = String(text || '').replace(/\{\{1\}\}|\{\{name\}\}/g, 'Rahul');
+  return sample.split('\n').map((line, i) => {
+    const parts = line.split(/(\*[^*]+\*|_[^_]+_)/g).map((seg, j) => {
+      if (seg.startsWith('*') && seg.endsWith('*') && seg.length > 2) {
+        return <strong key={j}>{seg.slice(1, -1)}</strong>;
+      }
+      if (seg.startsWith('_') && seg.endsWith('_') && seg.length > 2) {
+        return <em key={j}>{seg.slice(1, -1)}</em>;
+      }
+      return seg;
+    });
+    return (
+      <div key={i} className="min-h-[16px]">
+        {parts}
+      </div>
+    );
+  });
+}
+
 const CHANNEL_META = {
   facebook: {
     title: 'Facebook Campaigns & Facebook Marketing',
@@ -1088,7 +1110,27 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                 ) : (
                   <div className="md:col-span-2 space-y-3">
                     <div>
-                      <label className="text-xs font-medium text-slate-600">WhatsApp Message (supports {'{{name}}'}, *bold*, _italic_)</label>
+                      <div className="flex items-center justify-between flex-wrap gap-1 mb-1">
+                        <label className="text-xs font-medium text-slate-600">WhatsApp Message (supports {'{{name}}'}, *bold*, _italic_)</label>
+                        <div className="flex items-center gap-1">
+                          <button type="button" onClick={() => setWaForm((p) => ({ ...p, body: `${p.body} *bold*` }))} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 font-bold">B</button>
+                          <button type="button" onClick={() => setWaForm((p) => ({ ...p, body: `${p.body} _italic_` }))} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 italic">I</button>
+                          <button type="button" onClick={() => setWaForm((p) => ({ ...p, body: `${p.body} {{name}}` }))} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50">+ Name</button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1 p-1.5 mb-1.5 bg-slate-50 border border-slate-200 rounded-md">
+                        {WA_EMOJIS.map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => setWaForm((p) => ({ ...p, body: `${p.body}${em}` }))}
+                            className="hover:bg-white rounded px-1 text-sm transition-transform hover:scale-110"
+                            title={`Insert ${em}`}
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
                       <textarea
                         rows={3}
                         className="w-full rounded-md border border-slate-200 p-2.5 text-sm"
@@ -1265,9 +1307,29 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   </div>
                 </div>
                 <div>
-                  <label className="text-[11px] font-medium text-slate-600">Body Text (*bold*, _italic_, {'{{1}}'} for name)</label>
+                  <div className="flex items-center justify-between flex-wrap gap-1 mb-1">
+                    <label className="text-[11px] font-medium text-slate-600">Body Text (*bold*, _italic_, {'{{1}}'} for name)</label>
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body} *bold*` }))} className="px-1.5 py-0.5 text-[10px] border rounded bg-white font-bold">B</button>
+                      <button type="button" onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body} _italic_` }))} className="px-1.5 py-0.5 text-[10px] border rounded bg-white italic">I</button>
+                      <button type="button" onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body} {{1}}` }))} className="px-1.5 py-0.5 text-[10px] border rounded bg-white">+ {'{{1}}'}</button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1 p-1.5 mb-1.5 bg-white border border-slate-200 rounded-md">
+                    {WA_EMOJIS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body}${em}` }))}
+                        className="hover:bg-slate-100 rounded px-1 text-sm transition-transform hover:scale-110"
+                        title={`Insert ${em}`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
                   <textarea
-                    rows={2}
+                    rows={3}
                     className="w-full rounded-md border border-slate-200 p-2 text-xs bg-white"
                     value={newTemplateForm.body}
                     onChange={(e) => setNewTemplateForm((p) => ({ ...p, body: e.target.value }))}
@@ -1403,6 +1465,54 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   >
                     {creatingTemplate ? 'Submitting...' : 'Create & Submit Template'}
                   </Button>
+                </div>
+
+                {/* Live WhatsApp Phone Preview */}
+                <div className="pt-2 border-t border-indigo-200">
+                  <div className="text-[11px] font-semibold text-indigo-900 mb-2">Live WhatsApp Preview</div>
+                  <div className="max-w-sm rounded-2xl overflow-hidden border border-slate-300 shadow-sm bg-[#efeae2]">
+                    <div className="bg-[#075e54] text-white px-3 py-2 flex items-center gap-2 text-xs font-semibold">
+                      <div className="h-6 w-6 rounded-full bg-emerald-400/30 flex items-center justify-center text-[11px]">L</div>
+                      <div>
+                        <div>LEAMSS Advisory</div>
+                        <div className="text-[10px] text-emerald-100 font-normal">Official Business Account</div>
+                      </div>
+                    </div>
+                    <div className="p-3">
+                      <div className="bg-white rounded-xl rounded-tl-none shadow-xs overflow-hidden border border-slate-200">
+                        {newTemplateForm.header_type === 'IMAGE' && (
+                          newTemplateForm.header_media_url ? (
+                            <img src={newTemplateForm.header_media_url} alt="Header" className="w-full max-h-40 object-cover" />
+                          ) : (
+                            <div className="bg-slate-100 text-slate-400 text-[11px] py-6 text-center">Image Header Preview</div>
+                          )
+                        )}
+                        {newTemplateForm.header_type === 'DOCUMENT' && (
+                          <div className="bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 border-b">
+                            📄 PDF Attachment {newTemplateForm.header_media_url ? '(Uploaded)' : ''}
+                          </div>
+                        )}
+                        {newTemplateForm.header_type === 'TEXT' && newTemplateForm.header_text && (
+                          <div className="px-3 pt-2.5 font-bold text-xs text-slate-900">{newTemplateForm.header_text}</div>
+                        )}
+                        <div className="px-3 py-2 text-xs text-slate-800 leading-relaxed">
+                          {renderWaFormattedText(newTemplateForm.body)}
+                        </div>
+                        {newTemplateForm.footer && (
+                          <div className="px-3 pb-2 text-[10px] text-slate-400">{newTemplateForm.footer}</div>
+                        )}
+                        {(newTemplateForm.buttons || []).filter((b) => b.text).length > 0 && (
+                          <div className="border-t border-slate-100 divide-y divide-slate-100">
+                            {(newTemplateForm.buttons || []).filter((b) => b.text).map((b, i) => (
+                              <div key={i} className="py-2 px-3 text-center text-xs font-medium text-[#027eb5]">
+                                {b.type === 'URL' ? '🔗 ' : '↩️ '}{b.text}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
