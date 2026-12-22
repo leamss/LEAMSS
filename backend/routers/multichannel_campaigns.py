@@ -17,6 +17,8 @@ from core.navratri_automation import get_navratri_category
 from core.whatsapp_service import (
     get_whatsapp_config,
     normalize_phone_number,
+    send_whatsapp_document_by_url,
+    send_whatsapp_image_by_url,
     send_whatsapp_template,
     send_whatsapp_text,
 )
@@ -586,6 +588,39 @@ async def create_and_submit_whatsapp_template(
         category = "MARKETING"
     language = str(payload.get("language") or "en").strip() or "en"
     submit_to_meta = bool(payload.get("submit_to_meta", True))
+    header_type = str(payload.get("header_type") or "NONE").strip().upper()
+    header_text = str(payload.get("header_text") or "").strip()
+    footer_text = str(payload.get("footer") or "").strip()
+    buttons_in = payload.get("buttons") or []
+
+    components: List[Dict[str, Any]] = []
+    if header_type == "TEXT" and header_text:
+        components.append({"type": "HEADER", "format": "TEXT", "text": header_text})
+    elif header_type in ("IMAGE", "DOCUMENT"):
+        components.append({"type": "HEADER", "format": header_type})
+
+    body_comp: Dict[str, Any] = {"type": "BODY", "text": body_text}
+    if "{{1}}" in body_text:
+        body_comp["example"] = {"body_text": [["Rahul"]]}
+    components.append(body_comp)
+
+    if footer_text:
+        components.append({"type": "FOOTER", "text": footer_text[:60]})
+
+    clean_buttons: List[Dict[str, Any]] = []
+    for btn in buttons_in[:3]:
+        b_type = str(btn.get("type") or "QUICK_REPLY").strip().upper()
+        b_text = str(btn.get("text") or "").strip()[:25]
+        if not b_text:
+            continue
+        if b_type == "URL" and btn.get("url"):
+            clean_buttons.append({"type": "URL", "text": b_text, "url": str(btn["url"]).strip()})
+        elif b_type == "PHONE_NUMBER" and btn.get("phone_number"):
+            clean_buttons.append({"type": "PHONE_NUMBER", "text": b_text, "phone_number": str(btn["phone_number"]).strip()})
+        else:
+            clean_buttons.append({"type": "QUICK_REPLY", "text": b_text})
+    if clean_buttons:
+        components.append({"type": "BUTTONS", "buttons": clean_buttons})
 
     wa_cfg = await get_whatsapp_config()
     waba_id = wa_cfg.get("waba_id") or ""
@@ -596,9 +631,6 @@ async def create_and_submit_whatsapp_template(
     msg = "Template saved locally in LEAMSS (configure Meta WABA ID & Token to submit directly to Meta for approval)."
 
     if submit_to_meta and waba_id and token:
-        body_comp: Dict[str, Any] = {"type": "BODY", "text": body_text}
-        if "{{1}}" in body_text:
-            body_comp["example"] = {"body_text": [["Rahul"]]}
         url = f"https://graph.facebook.com/v20.0/{waba_id}/message_templates"
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(
@@ -607,7 +639,7 @@ async def create_and_submit_whatsapp_template(
                     "name": t_name,
                     "category": category,
                     "language": language,
-                    "components": [body_comp],
+                    "components": components,
                 },
                 params={"access_token": token},
             )
@@ -626,7 +658,11 @@ async def create_and_submit_whatsapp_template(
         "category": category.lower(),
         "language": language,
         "meta_status": meta_status,
+        "header_type": header_type,
+        "header_text": header_text,
         "body": body_text,
+        "footer": footer_text,
+        "buttons": clean_buttons,
         "created_by": current_user["id"],
         "updated_at": now,
     }
@@ -711,6 +747,9 @@ async def _execute_whatsapp_send(campaign_id: str, current_user: dict, request: 
     now = datetime.now(timezone.utc)
     msg_type = camp.get("message_type", "text")
 
+    media_url = str(camp.get("media_url") or "").strip()
+    media_type = str(camp.get("media_type") or "image").strip().lower()
+
     for r in recipients:
         name_val = r.get("name") or "there"
         if msg_type == "template" and camp.get("template_name"):
@@ -719,6 +758,12 @@ async def _execute_whatsapp_send(campaign_id: str, current_user: dict, request: 
                 template_name=camp["template_name"],
                 language_code=camp.get("language_code") or "en",
             )
+        elif media_url:
+            rendered = (camp.get("body") or "").replace("{{name}}", name_val)
+            if media_type == "document":
+                res = await send_whatsapp_document_by_url(to_phone=r["phone"], doc_url=media_url, caption=rendered)
+            else:
+                res = await send_whatsapp_image_by_url(to_phone=r["phone"], image_url=media_url, caption=rendered)
         else:
             rendered = (camp.get("body") or "").replace("{{name}}", name_val)
             res = await send_whatsapp_text(to_phone=r["phone"], text=rendered)
@@ -788,6 +833,8 @@ async def create_whatsapp_campaign(
         "template_name": str(payload.get("template_name") or "").strip(),
         "language_code": str(payload.get("language_code") or "en").strip(),
         "body": str(payload.get("body") or "").strip(),
+        "media_url": str(payload.get("media_url") or "").strip(),
+        "media_type": str(payload.get("media_type") or "image").strip().lower(),
         "target_audience": str(payload.get("target_audience") or "leads"),
         "audience_filters": payload.get("audience_filters") or {},
         "custom_phones": payload.get("custom_phones") or [],

@@ -77,7 +77,11 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     name: '',
     category: 'MARKETING',
     language: 'en',
-    body: 'Hi {{1}}, greetings from LEAMSS! Claim your consultation slot today.',
+    header_type: 'NONE',
+    header_text: '',
+    body: 'Hi {{1}}, greetings from LEAMSS! *Claim your consultation slot today.*',
+    footer: 'LEAMSS Migration & Education',
+    buttons: [{ type: 'QUICK_REPLY', text: 'Send Resume', url: '' }],
   });
   const [showWaSetup, setShowWaSetup] = useState(false);
   const [savingWaSetup, setSavingWaSetup] = useState(false);
@@ -92,6 +96,8 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     template_name: '',
     language_code: 'en',
     body: 'Hi {{name}}, greetings from LEAMSS! Reply to speak with our senior advisor.',
+    media_url: '',
+    media_type: 'image',
     target_audience: 'leads',
     audience_filters: { country: 'all', lead_status: 'all', category: 'all', navratri_status: 'all', pa_stage: 'all' },
     custom_phones_text: '',
@@ -185,6 +191,27 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       .then((res) => setWaAudienceCount(res.data?.count ?? 0))
       .catch(() => setWaAudienceCount(null));
   }, [mode, waForm.target_audience, waForm.audience_filters, waForm.custom_phones_text, auth]);
+
+  const handlePhoneCsvUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const matches = text.match(/\+?\d[\d\s-]{8,16}\d/g) || [];
+      const cleaned = Array.from(
+        new Set(matches.map((m) => m.replace(/[\s-]+/g, '').trim()).filter((m) => m.replace(/\D/g, '').length >= 10))
+      );
+      if (cleaned.length === 0) {
+        toast.error('No valid phone numbers found in file');
+        return;
+      }
+      setWaForm((p) => ({ ...p, target_audience: 'custom', custom_phones_text: cleaned.join('\n') }));
+      toast.success(`Imported ${cleaned.length} unique phone numbers from ${file.name}`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   const handleSaveWa = async (saveAndRun = false) => {
     if (!waForm.name.trim()) {
@@ -891,14 +918,37 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                     )}
                   </div>
                 ) : (
-                  <div className="md:col-span-2">
-                    <label className="text-xs font-medium text-slate-600">WhatsApp Message (supports {'{{name}}'})</label>
-                    <textarea
-                      rows={3}
-                      className="w-full rounded-md border border-slate-200 p-2.5 text-sm"
-                      value={waForm.body}
-                      onChange={(e) => setWaForm((p) => ({ ...p, body: e.target.value }))}
-                    />
+                  <div className="md:col-span-2 space-y-3">
+                    <div>
+                      <label className="text-xs font-medium text-slate-600">WhatsApp Message (supports {'{{name}}'}, *bold*, _italic_)</label>
+                      <textarea
+                        rows={3}
+                        className="w-full rounded-md border border-slate-200 p-2.5 text-sm"
+                        value={waForm.body}
+                        onChange={(e) => setWaForm((p) => ({ ...p, body: e.target.value }))}
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-xs font-medium text-slate-600">Attachment Type (Optional)</label>
+                        <select
+                          className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
+                          value={waForm.media_type}
+                          onChange={(e) => setWaForm((p) => ({ ...p, media_type: e.target.value }))}
+                        >
+                          <option value="image">Image (JPG / PNG)</option>
+                          <option value="document">Document / Brochure (PDF)</option>
+                        </select>
+                      </div>
+                      <div className="md:col-span-2">
+                        <label className="text-xs font-medium text-slate-600">Image or PDF Attachment URL (Optional)</label>
+                        <Input
+                          value={waForm.media_url}
+                          onChange={(e) => setWaForm((p) => ({ ...p, media_url: e.target.value }))}
+                          placeholder="https://leamss.com/uploads/flyer.jpg or brochure.pdf"
+                        />
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -924,12 +974,18 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                 </div>
 
                 {waForm.target_audience === 'custom' && (
-                  <div className="md:col-span-2">
-                    <label className="text-xs font-medium text-slate-600">Phone Numbers</label>
+                  <div className="md:col-span-2 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-600">Bulk Phone Numbers (Paste or Upload CSV / TXT)</label>
+                      <label className="text-xs font-medium text-indigo-700 cursor-pointer hover:underline">
+                        + Upload CSV / TXT
+                        <input type="file" accept=".csv,.txt" className="hidden" onChange={handlePhoneCsvUpload} />
+                      </label>
+                    </div>
                     <textarea
-                      rows={2}
+                      rows={3}
                       className="w-full rounded-md border border-slate-200 p-2.5 text-sm"
-                      placeholder="+919876543210, +919811122233"
+                      placeholder="+919876543210, +919811122233 (one per line or comma-separated)"
                       value={waForm.custom_phones_text}
                       onChange={(e) => setWaForm((p) => ({ ...p, custom_phones_text: e.target.value }))}
                     />
@@ -1026,13 +1082,105 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   </div>
                 </div>
                 <div>
-                  <label className="text-[11px] font-medium text-slate-600">Body Text (use {'{{1}}'} for name)</label>
+                  <label className="text-[11px] font-medium text-slate-600">Body Text (*bold*, _italic_, {'{{1}}'} for name)</label>
                   <textarea
                     rows={2}
                     className="w-full rounded-md border border-slate-200 p-2 text-xs bg-white"
                     value={newTemplateForm.body}
                     onChange={(e) => setNewTemplateForm((p) => ({ ...p, body: e.target.value }))}
                   />
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600">Header (Image / Document / Text)</label>
+                    <select
+                      className="w-full h-8 rounded-md border border-slate-200 px-2 text-xs bg-white"
+                      value={newTemplateForm.header_type}
+                      onChange={(e) => setNewTemplateForm((p) => ({ ...p, header_type: e.target.value }))}
+                    >
+                      <option value="NONE">None</option>
+                      <option value="IMAGE">Image Attachment</option>
+                      <option value="DOCUMENT">Document / PDF</option>
+                      <option value="TEXT">Bold Title Text</option>
+                    </select>
+                  </div>
+                  {newTemplateForm.header_type === 'TEXT' && (
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600">Header Title</label>
+                      <Input
+                        value={newTemplateForm.header_text}
+                        onChange={(e) => setNewTemplateForm((p) => ({ ...p, header_text: e.target.value }))}
+                        placeholder="e.g. Navratri PR Offer"
+                        className="h-8 text-xs bg-white"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600">Footer Text (Optional)</label>
+                    <Input
+                      value={newTemplateForm.footer}
+                      onChange={(e) => setNewTemplateForm((p) => ({ ...p, footer: e.target.value }))}
+                      placeholder="LEAMSS Advisory"
+                      className="h-8 text-xs bg-white"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-medium text-slate-600">Buttons (e.g. "Send Resume", "Upload Resume" URL)</label>
+                    {(newTemplateForm.buttons || []).length < 3 && (
+                      <button
+                        type="button"
+                        className="text-[11px] text-indigo-700 hover:underline"
+                        onClick={() =>
+                          setNewTemplateForm((p) => ({
+                            ...p,
+                            buttons: [...(p.buttons || []), { type: 'QUICK_REPLY', text: '', url: '' }],
+                          }))
+                        }
+                      >
+                        + Add Button
+                      </button>
+                    )}
+                  </div>
+                  {(newTemplateForm.buttons || []).map((btn, idx) => (
+                    <div key={idx} className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                      <select
+                        className="h-8 rounded-md border border-slate-200 px-2 text-xs bg-white"
+                        value={btn.type}
+                        onChange={(e) => {
+                          const next = [...newTemplateForm.buttons];
+                          next[idx] = { ...next[idx], type: e.target.value };
+                          setNewTemplateForm((p) => ({ ...p, buttons: next }));
+                        }}
+                      >
+                        <option value="QUICK_REPLY">Quick Reply (e.g. Send Resume)</option>
+                        <option value="URL">Website / Upload Link (URL)</option>
+                      </select>
+                      <Input
+                        value={btn.text}
+                        onChange={(e) => {
+                          const next = [...newTemplateForm.buttons];
+                          next[idx] = { ...next[idx], text: e.target.value };
+                          setNewTemplateForm((p) => ({ ...p, buttons: next }));
+                        }}
+                        placeholder="Button Label (max 25 chars)"
+                        className="h-8 text-xs bg-white"
+                      />
+                      {btn.type === 'URL' && (
+                        <Input
+                          value={btn.url}
+                          onChange={(e) => {
+                            const next = [...newTemplateForm.buttons];
+                            next[idx] = { ...next[idx], url: e.target.value };
+                            setNewTemplateForm((p) => ({ ...p, buttons: next }));
+                          }}
+                          placeholder="https://app.leamss.com/upload"
+                          className="h-8 text-xs bg-white"
+                        />
+                      )}
+                    </div>
+                  ))}
                 </div>
                 <div className="flex justify-end">
                   <Button
