@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -78,7 +78,29 @@ const CHANNEL_META = {
 };
 
 export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, perms, segments }) {
+  const waBodyRef = useRef(null);
+  const tmplBodyRef = useRef(null);
   const [loading, setLoading] = useState(true);
+
+  const applyWaFormat = (ref, currentVal, setter, prefix, suffix = '', fallback = 'text') => {
+    const el = ref.current;
+    const val = String(currentVal || '');
+    if (!el) {
+      setter(`${val}${prefix}${suffix ? fallback + suffix : ''}`);
+      return;
+    }
+    const start = el.selectionStart ?? val.length;
+    const end = el.selectionEnd ?? val.length;
+    const selected = val.slice(start, end);
+    const inner = selected || (suffix ? fallback : '');
+    const next = `${val.slice(0, start)}${prefix}${inner}${suffix}${val.slice(end)}`;
+    setter(next);
+    setTimeout(() => {
+      el.focus();
+      const pos = start + prefix.length + inner.length + suffix.length;
+      el.setSelectionRange(pos, pos);
+    }, 0);
+  };
   const [config, setConfig] = useState({ whatsapp: {}, meta_ads: {} });
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditChannelFilter, setAuditChannelFilter] = useState('all');
@@ -1111,11 +1133,13 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   <div className="md:col-span-2 space-y-3">
                     <div>
                       <div className="flex items-center justify-between flex-wrap gap-1 mb-1">
-                        <label className="text-xs font-medium text-slate-600">WhatsApp Message (supports {'{{name}}'}, *bold*, _italic_)</label>
-                        <div className="flex items-center gap-1">
-                          <button type="button" onClick={() => setWaForm((p) => ({ ...p, body: `${p.body} *bold*` }))} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 font-bold">B</button>
-                          <button type="button" onClick={() => setWaForm((p) => ({ ...p, body: `${p.body} _italic_` }))} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 italic">I</button>
-                          <button type="button" onClick={() => setWaForm((p) => ({ ...p, body: `${p.body} {{name}}` }))} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50">+ Name</button>
+                        <label className="text-xs font-medium text-slate-600">WhatsApp Rich Message Editor</label>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '*', '*', 'bold')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 font-bold" title="Bold">B</button>
+                          <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '_', '_', 'italic')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 italic" title="Italic">I</button>
+                          <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '~', '~', 'strike')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 line-through" title="Strikethrough">S</button>
+                          <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '\n• ', '')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50" title="Bullet Point">• List</button>
+                          <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '{{name}}', '')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50">+ Name</button>
                         </div>
                       </div>
                       <div className="flex flex-wrap gap-1 p-1.5 mb-1.5 bg-slate-50 border border-slate-200 rounded-md">
@@ -1123,7 +1147,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                           <button
                             key={em}
                             type="button"
-                            onClick={() => setWaForm((p) => ({ ...p, body: `${p.body}${em}` }))}
+                            onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), em, '')}
                             className="hover:bg-white rounded px-1 text-sm transition-transform hover:scale-110"
                             title={`Insert ${em}`}
                           >
@@ -1132,7 +1156,8 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                         ))}
                       </div>
                       <textarea
-                        rows={3}
+                        ref={waBodyRef}
+                        rows={4}
                         className="w-full rounded-md border border-slate-200 p-2.5 text-sm"
                         value={waForm.body}
                         onChange={(e) => setWaForm((p) => ({ ...p, body: e.target.value }))}
@@ -1308,11 +1333,13 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                 </div>
                 <div>
                   <div className="flex items-center justify-between flex-wrap gap-1 mb-1">
-                    <label className="text-[11px] font-medium text-slate-600">Body Text (*bold*, _italic_, {'{{1}}'} for name)</label>
-                    <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body} *bold*` }))} className="px-1.5 py-0.5 text-[10px] border rounded bg-white font-bold">B</button>
-                      <button type="button" onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body} _italic_` }))} className="px-1.5 py-0.5 text-[10px] border rounded bg-white italic">I</button>
-                      <button type="button" onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body} {{1}}` }))} className="px-1.5 py-0.5 text-[10px] border rounded bg-white">+ {'{{1}}'}</button>
+                    <label className="text-[11px] font-medium text-slate-600">Body Text Editor (*bold*, _italic_, ~strike~, {'{{1}}'})</label>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '*', '*', 'bold')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white font-bold">B</button>
+                      <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '_', '_', 'italic')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white italic">I</button>
+                      <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '~', '~', 'strike')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white line-through">S</button>
+                      <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '\n• ', '')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white">• List</button>
+                      <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '{{1}}', '')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white">+ {'{{1}}'}</button>
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1 p-1.5 mb-1.5 bg-white border border-slate-200 rounded-md">
@@ -1320,7 +1347,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                       <button
                         key={em}
                         type="button"
-                        onClick={() => setNewTemplateForm((p) => ({ ...p, body: `${p.body}${em}` }))}
+                        onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), em, '')}
                         className="hover:bg-slate-100 rounded px-1 text-sm transition-transform hover:scale-110"
                         title={`Insert ${em}`}
                       >
@@ -1329,7 +1356,8 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                     ))}
                   </div>
                   <textarea
-                    rows={3}
+                    ref={tmplBodyRef}
+                    rows={4}
                     className="w-full rounded-md border border-slate-200 p-2 text-xs bg-white"
                     value={newTemplateForm.body}
                     onChange={(e) => setNewTemplateForm((p) => ({ ...p, body: e.target.value }))}

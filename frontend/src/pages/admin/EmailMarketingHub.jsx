@@ -18,6 +18,7 @@ import {
   MessageSquare, Megaphone, Facebook, Instagram,
 } from 'lucide-react';
 import MultiChannelCampaignsPanel from '@/components/marketing/MultiChannelCampaignsPanel';
+import RichEmailEditor from '@/components/marketing/RichEmailEditor';
 
 const BACKEND_URL =
   process.env.REACT_APP_BACKEND_URL ||
@@ -1193,27 +1194,11 @@ export default function EmailMarketingHub() {
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <Label>Email Body * (Plain text or HTML)</Label>
-                  <div className="flex items-center gap-1 flex-wrap">
-                    {PLACEHOLDERS.map((ph) => (
-                      <button
-                        key={ph.token}
-                        type="button"
-                        onClick={() => insertPlaceholder(ph.token)}
-                        className="text-[11px] px-2 py-0.5 rounded bg-slate-100 hover:bg-[#2a777a]/10 text-slate-700 hover:text-[#2a777a] border border-slate-200 transition-colors"
-                      >
-                        +{ph.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <Textarea
-                  rows={10}
+                <Label className="mb-1.5 block">Email Body * (Visual Editor or HTML)</Label>
+                <RichEmailEditor
                   value={form.body}
-                  onChange={(e) => setForm({ ...form, body: e.target.value })}
-                  placeholder="Write your email content here..."
-                  className="font-sans text-sm"
+                  onChange={(val) => setForm((prev) => ({ ...prev, body: val }))}
+                  placeholders={PLACEHOLDERS}
                 />
               </div>
 
