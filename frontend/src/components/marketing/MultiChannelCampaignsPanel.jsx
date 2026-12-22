@@ -64,6 +64,9 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
   // WhatsApp Campaigns state
   const [waCampaigns, setWaCampaigns] = useState([]);
   const [waTemplates, setWaTemplates] = useState([]);
+  const [waSegments, setWaSegments] = useState(null);
+  const [waSubTab, setWaSubTab] = useState('builder');
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [waAudienceCount, setWaAudienceCount] = useState(null);
   const [sendingWaId, setSendingWaId] = useState(null);
   const [verifyingTemplate, setVerifyingTemplate] = useState(false);
@@ -81,7 +84,14 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     header_text: '',
     body: 'Hi {{1}}, greetings from LEAMSS! *Claim your consultation slot today.*',
     footer: 'LEAMSS Migration & Education',
-    buttons: [{ type: 'QUICK_REPLY', text: 'Send Resume', url: '' }],
+    buttons: [
+      {
+        type: 'QUICK_REPLY',
+        text: 'Send Resume',
+        url: '',
+        auto_reply: 'Thank you {{name}}! Please reply with your resume PDF here or upload it at https://app.leamss.com/start',
+      },
+    ],
   });
   const [showWaSetup, setShowWaSetup] = useState(false);
   const [savingWaSetup, setSavingWaSetup] = useState(false);
@@ -145,12 +155,13 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     try {
       const auditCh = mode === 'audit' ? auditChannelFilter : mode;
       const socialCh = CHANNEL_META[mode] ? mode : 'all';
-      const [cfgRes, waRes, tmplRes, socRes, audRes] = await Promise.all([
+      const [cfgRes, waRes, tmplRes, socRes, audRes, waSegRes] = await Promise.all([
         axios.get(`${API}/campaigns/multichannel/config`, auth),
         axios.get(`${API}/campaigns/multichannel/whatsapp`, auth),
         axios.get(`${API}/campaigns/multichannel/whatsapp/templates`, auth),
         axios.get(`${API}/campaigns/multichannel/social`, { ...auth, params: { channel: socialCh } }),
         axios.get(`${API}/campaigns/multichannel/audit-logs`, { ...auth, params: { channel: auditCh } }).catch(() => ({ data: { logs: [] } })),
+        axios.get(`${API}/campaigns/multichannel/whatsapp/audience/segments`, auth).catch(() => ({ data: null })),
       ]);
       const cfg = cfgRes.data || {};
       setConfig(cfg);
@@ -164,6 +175,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       setWaTemplates(Array.isArray(tmplRes.data?.templates) ? tmplRes.data.templates : []);
       setSocialCampaigns(Array.isArray(socRes.data) ? socRes.data : []);
       setAuditLogs(Array.isArray(audRes.data?.logs) ? audRes.data.logs : []);
+      if (waSegRes?.data) setWaSegments(waSegRes.data);
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to load campaigns');
     } finally {
@@ -191,6 +203,30 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       .then((res) => setWaAudienceCount(res.data?.count ?? 0))
       .catch(() => setWaAudienceCount(null));
   }, [mode, waForm.target_audience, waForm.audience_filters, waForm.custom_phones_text, auth]);
+
+  const handleUploadWaMedia = async (e, target = 'campaign') => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingMedia(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await axios.post(`${API}/campaigns/multichannel/whatsapp/upload-media`, fd, {
+        headers: { ...auth.headers, 'Content-Type': 'multipart/form-data' },
+      });
+      if (target === 'template') {
+        setNewTemplateForm((p) => ({ ...p, header_media_url: res.data.media_url }));
+      } else {
+        setWaForm((p) => ({ ...p, media_url: res.data.media_url, media_type: res.data.media_type }));
+      }
+      toast.success(`Uploaded "${file.name}" from device`);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to upload file');
+    } finally {
+      setUploadingMedia(false);
+      e.target.value = '';
+    }
+  };
 
   const handlePhoneCsvUpload = (e) => {
     const file = e.target.files?.[0];
@@ -550,7 +586,19 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   {log.details && <span className="text-slate-500 ml-2">• {log.details}</span>}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  {log.actor_name || log.actor_email || 'System'} • {log.created_at ? new Date(log.created_at).toLocaleString() : ''}
+                  {log.actor_name || log.actor_email || 'System'} •{' '}
+                  {log.created_at
+                    ? new Date(log.created_at).toLocaleString('en-IN', {
+                        weekday: 'short',
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        hour12: true,
+                      })
+                    : ''}
                 </div>
               </div>
             ))}
@@ -715,6 +763,104 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
           </Card>
         )}
 
+        {/* WhatsApp Sub-Tabs (Mirroring Email) */}
+        <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={waSubTab === 'builder' ? 'default' : 'ghost'}
+            className={waSubTab === 'builder' ? 'bg-emerald-700 hover:bg-emerald-800 text-white' : 'text-slate-600'}
+            onClick={() => setWaSubTab('builder')}
+          >
+            WhatsApp Campaigns &amp; Templates
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={waSubTab === 'audiences' ? 'default' : 'ghost'}
+            className={waSubTab === 'audiences' ? 'bg-emerald-700 hover:bg-emerald-800 text-white' : 'text-slate-600'}
+            onClick={() => setWaSubTab('audiences')}
+          >
+            CRM Audiences (WhatsApp)
+          </Button>
+        </div>
+
+        {waSubTab === 'audiences' ? (
+          <div className="space-y-6">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">Segregated CRM WhatsApp Lists</h3>
+              <p className="text-xs text-slate-500">Click any CRM segment below to launch a WhatsApp campaign with live phone deduplication.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+              {[
+                { title: 'Navratri Offer — All', count: waSegments?.navratri_all ?? 0, desc: 'All Navratri enquiries with WhatsApp/phone', audience: 'navratri', filters: {}, accent: 'border-l-4 border-l-orange-500' },
+                { title: 'Navratri — Paid + Resume', count: waSegments?.navratri_paid_resume ?? 0, desc: 'Paid & resume uploaded', audience: 'navratri', filters: { navratri_status: 'paid_resume' }, accent: 'border-l-4 border-l-emerald-500' },
+                { title: 'Navratri — Paid (No Resume)', count: waSegments?.navratri_paid_no_resume ?? 0, desc: 'Paid, awaiting resume upload', audience: 'navratri', filters: { navratri_status: 'paid_no_resume' }, accent: 'border-l-4 border-l-amber-500' },
+                { title: 'Navratri — Unpaid', count: waSegments?.navratri_unpaid ?? 0, desc: 'Unpaid / payment pending', audience: 'navratri', filters: { navratri_status: 'unpaid' }, accent: 'border-l-4 border-l-rose-500' },
+                { title: 'CRM Enquiries / Leads', count: waSegments?.leads ?? 0, desc: 'All CRM leads with phone', audience: 'leads', filters: {}, accent: 'border-l-4 border-l-teal-500' },
+                { title: 'Pre-Assessments', count: waSegments?.pre_assessments ?? 0, desc: 'Pre-assessment clients with phone', audience: 'pre_assessments', filters: {}, accent: 'border-l-4 border-l-blue-500' },
+                { title: 'Active & All Cases', count: waSegments?.cases ?? 0, desc: 'Cases with phone', audience: 'cases', filters: {}, accent: 'border-l-4 border-l-indigo-500' },
+                { title: 'Clients & Partners', count: (waSegments?.clients ?? 0) + (waSegments?.partners ?? 0), desc: `${waSegments?.clients ?? 0} Clients • ${waSegments?.partners ?? 0} Partners`, audience: 'all', filters: {}, accent: 'border-l-4 border-l-slate-500' },
+              ].map((seg) => (
+                <Card key={seg.title} className={`p-4 border-slate-200 flex flex-col justify-between ${seg.accent}`}>
+                  <div>
+                    <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">{seg.title}</p>
+                    <p className="text-3xl font-bold text-slate-900 mt-1 tabular-nums">{seg.count}</p>
+                    <p className="text-xs text-slate-500 mt-1">{seg.desc}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="mt-4 w-full bg-emerald-600 hover:bg-emerald-700 text-white"
+                    onClick={() => {
+                      setWaForm((p) => ({
+                        ...p,
+                        target_audience: seg.audience,
+                        audience_filters: { ...p.audience_filters, ...seg.filters },
+                      }));
+                      setWaSubTab('builder');
+                      toast.success(`Loaded "${seg.title}" into WhatsApp campaign`);
+                    }}
+                  >
+                    <Send className="h-3.5 w-3.5 mr-1.5" /> Send WhatsApp
+                  </Button>
+                </Card>
+              ))}
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="text-base font-semibold text-slate-900">CRM Enquiries by Category (WhatsApp)</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {(waSegments?.categories || []).map((cat) => (
+                  <Card key={cat.key} className="p-4 border-slate-200 border-l-4 border-l-emerald-500 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-700">{cat.label}</p>
+                      <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">{cat.count}</p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="border-emerald-600 text-emerald-700 hover:bg-emerald-600 hover:text-white"
+                      onClick={() => {
+                        setWaForm((p) => ({
+                          ...p,
+                          target_audience: 'leads',
+                          audience_filters: { ...p.audience_filters, category: cat.key },
+                        }));
+                        setWaSubTab('builder');
+                        toast.success(`Selected "${cat.label}" category for WhatsApp`);
+                      }}
+                    >
+                      <Send className="h-3.5 w-3.5 mr-1" /> WhatsApp
+                    </Button>
+                  </Card>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+        <>
         {perms?.can_create && (
           <Card>
             <CardHeader className="pb-3">
@@ -734,7 +880,13 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">CRM Target Audience</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-slate-600">CRM Target Audience</label>
+                    <label className="text-[11px] font-medium text-indigo-700 cursor-pointer hover:underline">
+                      + Bulk Upload CSV / TXT
+                      <input type="file" accept=".csv,.txt" className="hidden" onChange={handlePhoneCsvUpload} />
+                    </label>
+                  </div>
                   <select
                     className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
                     value={waForm.target_audience}
@@ -941,11 +1093,17 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                         </select>
                       </div>
                       <div className="md:col-span-2">
-                        <label className="text-xs font-medium text-slate-600">Image or PDF Attachment URL (Optional)</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-medium text-slate-600">Image or PDF Attachment (Upload from Device or Paste URL)</label>
+                          <label className="text-[11px] font-medium text-indigo-700 cursor-pointer hover:underline">
+                            {uploadingMedia ? 'Uploading...' : '+ Upload from Device'}
+                            <input type="file" accept="image/*,.pdf" className="hidden" onChange={(e) => handleUploadWaMedia(e, 'campaign')} />
+                          </label>
+                        </div>
                         <Input
                           value={waForm.media_url}
                           onChange={(e) => setWaForm((p) => ({ ...p, media_url: e.target.value }))}
-                          placeholder="https://leamss.com/uploads/flyer.jpg or brochure.pdf"
+                          placeholder="Upload from device or paste https://..."
                         />
                       </div>
                     </div>
@@ -1031,7 +1189,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                 <RefreshCw className="h-3.5 w-3.5 mr-1" />
                 {syncingTemplates ? 'Syncing...' : 'Sync from Meta'}
               </Button>
-              {perms?.can_create && (
+        {perms?.can_create && (
                 <Button
                   type="button"
                   size="sm"
@@ -1104,6 +1262,23 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                       <option value="TEXT">Bold Title Text</option>
                     </select>
                   </div>
+                  {(newTemplateForm.header_type === 'IMAGE' || newTemplateForm.header_type === 'DOCUMENT') && (
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-medium text-slate-600">Upload Sample {newTemplateForm.header_type}</label>
+                        <label className="text-[11px] text-indigo-700 cursor-pointer hover:underline">
+                          {uploadingMedia ? 'Uploading...' : '+ Upload from Device'}
+                          <input type="file" accept="image/*,.pdf" className="hidden" onChange={(e) => handleUploadWaMedia(e, 'template')} />
+                        </label>
+                      </div>
+                      <Input
+                        value={newTemplateForm.header_media_url || ''}
+                        onChange={(e) => setNewTemplateForm((p) => ({ ...p, header_media_url: e.target.value }))}
+                        placeholder="Uploaded file URL..."
+                        className="h-8 text-xs bg-white"
+                      />
+                    </div>
+                  )}
                   {newTemplateForm.header_type === 'TEXT' && (
                     <div>
                       <label className="text-[11px] font-medium text-slate-600">Header Title</label>
@@ -1135,7 +1310,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                         onClick={() =>
                           setNewTemplateForm((p) => ({
                             ...p,
-                            buttons: [...(p.buttons || []), { type: 'QUICK_REPLY', text: '', url: '' }],
+                            buttons: [...(p.buttons || []), { type: 'QUICK_REPLY', text: '', url: '', auto_reply: '' }],
                           }))
                         }
                       >
@@ -1167,7 +1342,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                         placeholder="Button Label (max 25 chars)"
                         className="h-8 text-xs bg-white"
                       />
-                      {btn.type === 'URL' && (
+                      {btn.type === 'URL' ? (
                         <Input
                           value={btn.url}
                           onChange={(e) => {
@@ -1176,6 +1351,17 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                             setNewTemplateForm((p) => ({ ...p, buttons: next }));
                           }}
                           placeholder="https://app.leamss.com/upload"
+                          className="h-8 text-xs bg-white"
+                        />
+                      ) : (
+                        <Input
+                          value={btn.auto_reply || ''}
+                          onChange={(e) => {
+                            const next = [...newTemplateForm.buttons];
+                            next[idx] = { ...next[idx], auto_reply: e.target.value };
+                            setNewTemplateForm((p) => ({ ...p, buttons: next }));
+                          }}
+                          placeholder="Next message when clicked (e.g. Please upload resume...)"
                           className="h-8 text-xs bg-white"
                         />
                       )}
@@ -1321,6 +1507,8 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
         </Card>
 
         {renderAuditTable('WhatsApp Audit Log')}
+        </>
+        )}
       </div>
     );
   }
@@ -1464,12 +1652,12 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {perms?.can_create && (
+        {perms?.can_create && (
                         <Button size="sm" variant="outline" onClick={() => handleAddAd(c)}>
                           <Plus className="h-3.5 w-3.5 mr-1" /> Add Ad
                         </Button>
                       )}
-                      {perms?.can_create && (
+        {perms?.can_create && (
                         <Button size="sm" variant="outline" onClick={() => handleToggleSocialStatus(c)}>
                           {c.status === 'active' ? 'Pause' : 'Run / Activate'}
                         </Button>
@@ -1529,7 +1717,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                             >
                               <Copy className="h-3 w-3 mr-1" /> Copy Trackable Ad Link
                             </Button>
-                            {perms?.can_create && (
+        {perms?.can_create && (
                               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => handleUpdateAdMetrics(ad)}>
                                 Edit Spend / Stats
                               </Button>

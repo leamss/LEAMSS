@@ -340,6 +340,15 @@ async def handle_inbound_flow_response(clean_phone: str, body_text: str, profile
         or any(norm_text.startswith(f"{w} ") or norm_text.endswith(f" {w}") or f" {w} " in norm_text for w in ["no", "nope", "cancel", "stop", "not interested", "dont send", "dont upload"])
     )
 
+    # Auto-reply for custom Quick Reply template buttons configured in My Campaigns -> WhatsApp
+    if norm_text:
+        from core.database import db as _wa_db
+        btn_flow = await _wa_db["whatsapp_button_flows"].find_one({"button_key": norm_text})
+        if btn_flow and btn_flow.get("auto_reply"):
+            reply_msg = str(btn_flow["auto_reply"]).replace("{{name}}", client_name)
+            await send_whatsapp_text(to_phone=clean_phone, text=reply_msg)
+            return True
+
     # Auto-infer flow if pending_flow is empty but user tapped/sent YES or keywords
     if not flow:
         if not is_yes and not is_no:

@@ -1,6 +1,7 @@
 """Multi-Channel Campaign Hub: WhatsApp Broadcast + Facebook/Instagram/WhatsApp Ads & InstaBoost + Ad-wise Tracking"""
 from __future__ import annotations
 
+import base64
 import logging
 import re
 import uuid
@@ -9,8 +10,8 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import RedirectResponse, Response
 
 from core.database import db
 from core.navratri_automation import get_navratri_category
@@ -660,22 +661,132 @@ async def create_and_submit_whatsapp_template(
         "meta_status": meta_status,
         "header_type": header_type,
         "header_text": header_text,
+        "header_media_url": str(payload.get("header_media_url") or "").strip(),
         "body": body_text,
         "footer": footer_text,
         "buttons": clean_buttons,
+        "button_flows": [
+            {
+                "text": str(b.get("text") or "").strip(),
+                "type": str(b.get("type") or "QUICK_REPLY").strip().upper(),
+                "auto_reply": str(b.get("auto_reply") or "").strip(),
+            }
+            for b in buttons_in[:3]
+            if str(b.get("text") or "").strip()
+        ],
         "created_by": current_user["id"],
         "updated_at": now,
     }
     await wa_templates_col.update_one({"name": t_name}, {"$set": doc}, upsert=True)
+    for bf in doc["button_flows"]:
+        if bf.get("auto_reply"):
+            btn_key = re.sub(r"[^\w\s]", "", bf["text"].lower()).strip()
+            if btn_key:
+                await db["whatsapp_button_flows"].update_one(
+                    {"button_key": btn_key},
+                    {
+                        "$set": {
+                            "button_key": btn_key,
+                            "button_text": bf["text"],
+                            "template_name": t_name,
+                            "auto_reply": bf["auto_reply"],
+                            "updated_at": now,
+                        }
+                    },
+                    upsert=True,
+                )
     await _record_audit(
         action="whatsapp_campaign.template_created",
         actor=current_user,
         campaign_name=t_name,
-        details=f"Channel=whatsapp, Category={category}, Status={meta_status}",
+        details=f"Channel=whatsapp, Category={category}, Status={meta_status}, Buttons={len(clean_buttons)}",
         request=request,
     )
     templates = await wa_templates_col.find({}, {"_id": 0}).sort("name", 1).to_list(200)
     return {"message": msg, "template": doc, "templates": templates}
+
+
+@router.post("/whatsapp/upload-media")
+async def upload_whatsapp_campaign_media(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    """Upload an image or PDF from device and return a persistent public URL for WhatsApp campaigns/templates."""
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty file uploaded")
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 15 MB)")
+
+    media_id = str(uuid.uuid4())
+    content_type = file.content_type or "application/octet-stream"
+    await db["whatsapp_campaign_media"].insert_one({
+        "id": media_id,
+        "filename": file.filename or "attachment",
+        "content_type": content_type,
+        "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
+        "size_bytes": len(raw_bytes),
+        "uploaded_by": current_user["id"],
+        "created_at": datetime.now(timezone.utc),
+    })
+    base = str(request.base_url).rstrip("/")
+    media_url = f"{base}/api/campaigns/multichannel/whatsapp/media/{media_id}"
+    media_type = "document" if "pdf" in content_type.lower() else "image"
+    await _record_audit(
+        action="whatsapp_campaign.media_uploaded",
+        actor=current_user,
+        campaign_name=file.filename,
+        details=f"Channel=whatsapp, Type={media_type}, Size={len(raw_bytes)}B",
+        request=request,
+    )
+    return {"media_id": media_id, "media_url": media_url, "media_type": media_type, "filename": file.filename}
+
+
+@router.get("/whatsapp/media/{media_id}")
+async def serve_whatsapp_campaign_media(media_id: str):
+    doc = await db["whatsapp_campaign_media"].find_one({"id": media_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Media not found")
+    raw = base64.b64decode(doc["data_b64"])
+    return Response(content=raw, media_type=doc.get("content_type") or "application/octet-stream")
+
+
+@router.get("/whatsapp/audience/segments")
+async def get_whatsapp_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
+    """Return segregated CRM WhatsApp phone counts matching Email CRM Audiences."""
+    all_leads = await leads_col.find({}, {"_id": 0}).to_list(3000)
+    phone_leads = [l for l in all_leads if _extract_phone(l)]
+    nav_all = [l for l in phone_leads if _is_strict_navratri_lead(l)]
+    nav_paid_resume = [l for l in nav_all if get_navratri_category(l) == "paid_resume"]
+    nav_paid_no_resume = [l for l in nav_all if get_navratri_category(l) == "paid_no_resume"]
+    nav_unpaid = [l for l in nav_all if get_navratri_category(l) == "unpaid"]
+
+    pas = await pre_assessments_col.find({}, {"_id": 0}).to_list(3000)
+    pa_phones = len({p for p in (_extract_phone(x) for x in pas) if p})
+    cases = await cases_col.find({}, {"_id": 0}).to_list(3000)
+    case_phones = len({p for p in (_extract_phone(x) for x in cases) if p})
+    users = await users_col.find({"is_active": {"$ne": False}}, {"_id": 0}).to_list(3000)
+    client_phones = len({p for p in (_extract_phone(u) for u in users if u.get("role") == "client") if p})
+    partner_phones = len({p for p in (_extract_phone(u) for u in users if u.get("role") == "partner") if p})
+
+    categories = []
+    for cat_key in ALL_CATEGORIES:
+        cnt = sum(1 for l in phone_leads if lead_matches_category(l, cat_key))
+        categories.append({"key": cat_key, "label": cat_key.replace("_", " ").title(), "count": cnt})
+
+    return {
+        "navratri_all": len(nav_all),
+        "navratri_paid_resume": len(nav_paid_resume),
+        "navratri_paid_no_resume": len(nav_paid_no_resume),
+        "navratri_unpaid": len(nav_unpaid),
+        "leads": len(phone_leads),
+        "pre_assessments": pa_phones,
+        "cases": case_phones,
+        "clients": client_phones,
+        "partners": partner_phones,
+        "categories": categories,
+    }
 
 
 @router.delete("/whatsapp/templates/{template_name}")
