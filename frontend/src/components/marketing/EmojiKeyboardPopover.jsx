@@ -64,7 +64,7 @@ export function toUnicodeFont(text, styleKey) {
     .join('');
 }
 
-export default function EmojiKeyboardPopover({ onSelect, buttonLabel = 'Emojis', compact = false }) {
+export default function EmojiKeyboardPopover({ onSelect, buttonLabel = 'Emojis', compact = false, align = 'right' }) {
   const [open, setOpen] = useState(false);
   const [catId, setCatId] = useState('smileys');
 
@@ -85,8 +85,10 @@ export default function EmojiKeyboardPopover({ onSelect, buttonLabel = 'Emojis',
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full mt-1 z-50 w-72 sm:w-80 bg-white border border-slate-200 rounded-xl shadow-xl p-2.5">
-          <div className="flex items-center gap-1 border-b border-slate-100 pb-1.5 mb-2 overflow-x-auto">
+        <div
+          className={`absolute ${align === 'left' ? 'left-0' : 'right-0'} top-full mt-1 z-50 w-72 sm:w-80 max-w-[90vw] bg-white border border-slate-200 rounded-xl shadow-xl p-2.5`}
+        >
+          <div className="flex flex-wrap items-center gap-1 border-b border-slate-100 pb-1.5 mb-2">
             {EMOJI_CATEGORIES.map((c) => (
               <button
                 key={c.id}
