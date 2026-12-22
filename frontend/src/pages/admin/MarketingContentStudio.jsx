@@ -13,8 +13,9 @@ import {
   Sparkles, ArrowLeft, Wand2, Copy, RefreshCw, Save,
   Megaphone, FileText, Mail, Share2, Newspaper, Target,
   Clock, Languages, Loader2, Calendar, Trash2, CheckCircle2,
-  FolderOpen, Plus, Search,
+  FolderOpen, Plus, Search, Globe,
 } from 'lucide-react';
+import WebsiteBlogsPanel from '@/components/marketing/WebsiteBlogsPanel';
 
 const BACKEND_URL =
   process.env.REACT_APP_BACKEND_URL ||
@@ -86,6 +87,7 @@ export default function MarketingContentStudio() {
   const [loadingDrafts, setLoadingDrafts] = useState(false);
   const [librarySearch, setLibrarySearch] = useState('');
   const [libraryStatus, setLibraryStatus] = useState('all');
+  const [prefillBlog, setPrefillBlog] = useState(null);
 
   const loadDrafts = useCallback(async () => {
     setLoadingDrafts(true);
@@ -302,6 +304,7 @@ export default function MarketingContentStudio() {
             { id: 'creator', label: editingDraftId ? 'Edit Content' : 'Content Creator', icon: Wand2 },
             { id: 'library', label: `Content Library (${drafts.length})`, icon: FolderOpen },
             { id: 'calendar', label: `Content Calendar (${calendarGroups.scheduled.length})`, icon: Calendar },
+            { id: 'blogs', label: 'Website Blogs (leamss.com)', icon: Globe },
           ].map((t) => (
             <Button
               key={t.id}
@@ -443,17 +446,37 @@ export default function MarketingContentStudio() {
             </Card>
 
             <Card className="lg:col-span-7 p-5 border-slate-200 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <h2 className="font-semibold text-slate-900">2. Content Editor &amp; AI Variants</h2>
-                <Button
-                  size="sm"
-                  className="bg-[#f7620b] hover:bg-[#e55a09] text-white"
-                  onClick={saveContent}
-                  disabled={saving}
-                >
-                  {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Save className="h-4 w-4 mr-1.5" />}
-                  {editingDraftId ? 'Update Content' : 'Save to Library & Calendar'}
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-[#2a777a] text-[#2a777a] hover:bg-[#2a777a]/10"
+                    onClick={() => {
+                      setPrefillBlog({
+                        title: form.title || form.brief.slice(0, 80),
+                        content: finalContent || form.brief,
+                        short_description: form.brief.slice(0, 160),
+                        keywords: form.keywords,
+                        scheduled_date: form.scheduled_date,
+                      });
+                      setTab('blogs');
+                    }}
+                  >
+                    <Globe className="h-4 w-4 mr-1.5" />
+                    Publish to leamss.com Blog
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="bg-[#f7620b] hover:bg-[#e55a09] text-white"
+                    onClick={saveContent}
+                    disabled={saving}
+                  >
+                    {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Save className="h-4 w-4 mr-1.5" />}
+                    {editingDraftId ? 'Update Content' : 'Save to Library & Calendar'}
+                  </Button>
+                </div>
               </div>
 
               {variants.length > 0 && (
@@ -671,6 +694,14 @@ export default function MarketingContentStudio() {
               )}
             </Card>
           </div>
+        )}
+
+        {/* TAB 4: WEBSITE BLOGS (leamss.com + Employee Tracker) */}
+        {tab === 'blogs' && (
+          <WebsiteBlogsPanel
+            prefillBlog={prefillBlog}
+            onClearPrefill={() => setPrefillBlog(null)}
+          />
         )}
       </div>
     </div>
