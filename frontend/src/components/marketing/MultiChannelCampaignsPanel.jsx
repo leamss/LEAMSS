@@ -25,6 +25,7 @@ import {
   Play,
   BarChart3,
 } from 'lucide-react';
+import EmojiKeyboardPopover, { toUnicodeFont } from '@/components/marketing/EmojiKeyboardPopover';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -99,6 +100,21 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
       el.focus();
       const pos = start + prefix.length + inner.length + suffix.length;
       el.setSelectionRange(pos, pos);
+    }, 0);
+  };
+  const applyWaUnicodeFont = (ref, currentVal, setter, styleKey) => {
+    const el = ref.current;
+    const val = String(currentVal || '');
+    if (!el) return;
+    const start = el.selectionStart ?? val.length;
+    const end = el.selectionEnd ?? val.length;
+    const selected = val.slice(start, end) || 'Text';
+    const converted = toUnicodeFont(selected, styleKey);
+    const next = `${val.slice(0, start)}${converted}${val.slice(end)}`;
+    setter(next);
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(start + converted.length, start + converted.length);
     }, 0);
   };
   const [config, setConfig] = useState({ whatsapp: {}, meta_ads: {} });
@@ -1135,25 +1151,33 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                       <div className="flex items-center justify-between flex-wrap gap-1 mb-1">
                         <label className="text-xs font-medium text-slate-600">WhatsApp Rich Message Editor</label>
                         <div className="flex items-center gap-1 flex-wrap">
+                          <select
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                applyWaUnicodeFont(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), e.target.value);
+                                e.target.value = '';
+                              }
+                            }}
+                            className="h-6 rounded border border-slate-200 bg-white px-1 text-[11px] text-slate-700"
+                            title="Apply WhatsApp Font Style to Selected Text"
+                          >
+                            <option value="" disabled>Font Style</option>
+                            <option value="sans_bold">𝗦𝗮𝗻𝘀 𝗕𝗼𝗹𝗱</option>
+                            <option value="serif_bold">𝐒𝐞𝐫𝐢𝐟 𝐁𝐨𝐥𝐝</option>
+                            <option value="italic">𝐼𝑡𝑎𝑙𝑖𝑐</option>
+                            <option value="mono">𝙼𝚘𝚗𝚘𝚜𝚙𝚊𝚌𝚎</option>
+                          </select>
                           <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '*', '*', 'bold')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 font-bold" title="Bold">B</button>
                           <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '_', '_', 'italic')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 italic" title="Italic">I</button>
                           <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '~', '~', 'strike')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50 line-through" title="Strikethrough">S</button>
                           <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '\n• ', '')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50" title="Bullet Point">• List</button>
                           <button type="button" onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), '{{name}}', '')} className="px-1.5 py-0.5 text-[11px] border rounded bg-slate-50">+ Name</button>
+                          <EmojiKeyboardPopover
+                            onSelect={(em) => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), em, '')}
+                            buttonLabel="Emojis"
+                          />
                         </div>
-                      </div>
-                      <div className="flex flex-wrap gap-1 p-1.5 mb-1.5 bg-slate-50 border border-slate-200 rounded-md">
-                        {WA_EMOJIS.map((em) => (
-                          <button
-                            key={em}
-                            type="button"
-                            onClick={() => applyWaFormat(waBodyRef, waForm.body, (v) => setWaForm((p) => ({ ...p, body: v })), em, '')}
-                            className="hover:bg-white rounded px-1 text-sm transition-transform hover:scale-110"
-                            title={`Insert ${em}`}
-                          >
-                            {em}
-                          </button>
-                        ))}
                       </div>
                       <textarea
                         ref={waBodyRef}
@@ -1335,25 +1359,34 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   <div className="flex items-center justify-between flex-wrap gap-1 mb-1">
                     <label className="text-[11px] font-medium text-slate-600">Body Text Editor (*bold*, _italic_, ~strike~, {'{{1}}'})</label>
                     <div className="flex items-center gap-1 flex-wrap">
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            applyWaUnicodeFont(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), e.target.value);
+                            e.target.value = '';
+                          }
+                        }}
+                        className="h-6 rounded border border-slate-200 bg-white px-1 text-[10px] text-slate-700"
+                        title="Apply WhatsApp Font Style to Selected Text"
+                      >
+                        <option value="" disabled>Font Style</option>
+                        <option value="sans_bold">𝗦𝗮𝗻𝘀 𝗕𝗼𝗹𝗱</option>
+                        <option value="serif_bold">𝐒𝐞𝐫𝐢𝐟 𝐁𝐨𝐥𝐝</option>
+                        <option value="italic">𝐼𝑡𝑎𝑙𝑖𝑐</option>
+                        <option value="mono">𝙼𝚘𝚗𝚘𝚜𝚙𝚊𝚌𝚎</option>
+                      </select>
                       <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '*', '*', 'bold')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white font-bold">B</button>
                       <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '_', '_', 'italic')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white italic">I</button>
                       <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '~', '~', 'strike')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white line-through">S</button>
                       <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '\n• ', '')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white">• List</button>
                       <button type="button" onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), '{{1}}', '')} className="px-1.5 py-0.5 text-[10px] border rounded bg-white">+ {'{{1}}'}</button>
+                      <EmojiKeyboardPopover
+                        onSelect={(em) => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), em, '')}
+                        buttonLabel="Emojis"
+                        compact
+                      />
                     </div>
-                  </div>
-                  <div className="flex flex-wrap gap-1 p-1.5 mb-1.5 bg-white border border-slate-200 rounded-md">
-                    {WA_EMOJIS.map((em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() => applyWaFormat(tmplBodyRef, newTemplateForm.body, (v) => setNewTemplateForm((p) => ({ ...p, body: v })), em, '')}
-                        className="hover:bg-slate-100 rounded px-1 text-sm transition-transform hover:scale-110"
-                        title={`Insert ${em}`}
-                      >
-                        {em}
-                      </button>
-                    ))}
                   </div>
                   <textarea
                     ref={tmplBodyRef}

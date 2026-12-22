@@ -9,13 +9,11 @@ import {
   Image as ImageIcon,
   Code,
   Eye,
-  Smile,
   MousePointerClick,
   AlignLeft,
   AlignCenter,
 } from 'lucide-react';
-
-const EMAIL_EMOJIS = ['👋', '🎉', '✨', '🔥', '✅', '📄', '🎓', '✈️', '🇦🇺', '🇨🇦', '🇬🇧', '📞', '💬', '👇', '👉', '⏰', '💼', '🏆', '🙏', '🚀', '📌', '💡', '📢', '❤️'];
+import EmojiKeyboardPopover from '@/components/marketing/EmojiKeyboardPopover';
 
 function plainTextToHtml(text) {
   const s = String(text || '');
@@ -30,7 +28,6 @@ function plainTextToHtml(text) {
 export default function RichEmailEditor({ value, onChange, placeholders = [] }) {
   const editorRef = useRef(null);
   const [sourceMode, setSourceMode] = useState(false);
-  const [showEmojis, setShowEmojis] = useState(false);
 
   // Sync external preset/reset changes into contentEditable
   useEffect(() => {
@@ -89,11 +86,47 @@ export default function RichEmailEditor({ value, onChange, placeholders = [] }) 
   };
 
   return (
-    <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
+    <div className="border border-slate-200 rounded-lg bg-white">
       {/* Formatting Toolbar */}
-      <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 bg-slate-50 border-b border-slate-200">
+      <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 bg-slate-50 border-b border-slate-200 rounded-t-lg">
         {!sourceMode && (
           <>
+            <select
+              onChange={(e) => { if (e.target.value) exec('fontName', e.target.value); }}
+              defaultValue=""
+              title="Font Family"
+              className="h-7 rounded border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700"
+            >
+              <option value="" disabled>Font</option>
+              <option value="Arial, sans-serif">Arial / Sans</option>
+              <option value="Georgia, serif">Georgia</option>
+              <option value="Times New Roman, serif">Times New Roman</option>
+              <option value="Verdana, sans-serif">Verdana</option>
+              <option value="Trebuchet MS, sans-serif">Trebuchet MS</option>
+              <option value="Courier New, monospace">Courier Mono</option>
+            </select>
+            <select
+              onChange={(e) => { if (e.target.value) exec('fontSize', e.target.value); }}
+              defaultValue=""
+              title="Font Size"
+              className="h-7 rounded border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700"
+            >
+              <option value="" disabled>Size</option>
+              <option value="2">Small</option>
+              <option value="3">Normal</option>
+              <option value="4">Medium</option>
+              <option value="5">Large</option>
+              <option value="6">Huge</option>
+            </select>
+            <label title="Text Color" className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded border border-slate-200 bg-white cursor-pointer text-[11px]">
+              <span className="font-bold text-slate-700">A</span>
+              <input type="color" defaultValue="#1e293b" onChange={(e) => exec('foreColor', e.target.value)} className="w-4 h-4 border-0 p-0 bg-transparent cursor-pointer" />
+            </label>
+            <label title="Highlight Color" className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded border border-slate-200 bg-white cursor-pointer text-[11px]">
+              <span className="px-0.5 bg-yellow-200 text-slate-800 rounded text-[10px]">H</span>
+              <input type="color" defaultValue="#fef08a" onChange={(e) => exec('hiliteColor', e.target.value)} className="w-4 h-4 border-0 p-0 bg-transparent cursor-pointer" />
+            </label>
+            <span className="h-4 w-px bg-slate-200 mx-0.5" />
             <button type="button" onClick={() => exec('bold')} title="Bold" className="p-1.5 rounded hover:bg-white text-slate-700"><Bold className="h-3.5 w-3.5" /></button>
             <button type="button" onClick={() => exec('italic')} title="Italic" className="p-1.5 rounded hover:bg-white text-slate-700"><Italic className="h-3.5 w-3.5" /></button>
             <button type="button" onClick={() => exec('underline')} title="Underline" className="p-1.5 rounded hover:bg-white text-slate-700"><Underline className="h-3.5 w-3.5" /></button>
@@ -115,14 +148,7 @@ export default function RichEmailEditor({ value, onChange, placeholders = [] }) 
           </>
         )}
 
-        <button
-          type="button"
-          onClick={() => setShowEmojis((s) => !s)}
-          title="Emoji Keyboard"
-          className={`p-1.5 rounded hover:bg-white text-slate-700 ${showEmojis ? 'bg-white shadow-xs' : ''}`}
-        >
-          <Smile className="h-3.5 w-3.5" />
-        </button>
+        <EmojiKeyboardPopover onSelect={(em) => insertHtml(em)} buttonLabel="Emojis" />
 
         <div className="ml-auto flex items-center gap-1">
           <button
@@ -135,7 +161,7 @@ export default function RichEmailEditor({ value, onChange, placeholders = [] }) 
         </div>
       </div>
 
-      {/* Variables & Emoji Row */}
+      {/* Variables Row */}
       <div className="px-2.5 py-1.5 bg-slate-50/50 border-b border-slate-100 flex flex-wrap items-center gap-1">
         {placeholders.map((ph) => (
           <button
@@ -148,21 +174,6 @@ export default function RichEmailEditor({ value, onChange, placeholders = [] }) 
           </button>
         ))}
       </div>
-
-      {showEmojis && (
-        <div className="px-2.5 py-1.5 bg-white border-b border-slate-100 flex flex-wrap gap-1">
-          {EMAIL_EMOJIS.map((em) => (
-            <button
-              key={em}
-              type="button"
-              onClick={() => insertHtml(em)}
-              className="hover:bg-slate-100 rounded px-1 text-sm"
-            >
-              {em}
-            </button>
-          ))}
-        </div>
-      )}
 
       {/* Editor Area */}
       {sourceMode ? (
