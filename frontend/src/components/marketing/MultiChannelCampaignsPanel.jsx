@@ -823,8 +823,8 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
               {[
                 { title: 'Navratri Offer — All', count: waSegments?.navratri_all ?? 0, desc: 'All Navratri enquiries with WhatsApp/phone', audience: 'navratri', filters: {}, accent: 'border-l-4 border-l-orange-500' },
-                { title: 'Navratri — Paid + Resume', count: waSegments?.navratri_paid_resume ?? 0, desc: 'Paid & resume uploaded', audience: 'navratri', filters: { navratri_status: 'paid_resume' }, accent: 'border-l-4 border-l-emerald-500' },
-                { title: 'Navratri — Paid (No Resume)', count: waSegments?.navratri_paid_no_resume ?? 0, desc: 'Paid, awaiting resume upload', audience: 'navratri', filters: { navratri_status: 'paid_no_resume' }, accent: 'border-l-4 border-l-amber-500' },
+                { title: 'Navratri — Paid + Resume', count: waSegments?.navratri_paid_resume ?? 0, desc: 'Paid & resume uploaded', audience: 'navratri', filters: { navratri_status: 'paid_resume_received' }, accent: 'border-l-4 border-l-emerald-500' },
+                { title: 'Navratri — Paid (No Resume)', count: waSegments?.navratri_paid_no_resume ?? 0, desc: 'Paid, awaiting resume upload', audience: 'navratri', filters: { navratri_status: 'paid_resume_pending' }, accent: 'border-l-4 border-l-amber-500' },
                 { title: 'Navratri — Unpaid', count: waSegments?.navratri_unpaid ?? 0, desc: 'Unpaid / payment pending', audience: 'navratri', filters: { navratri_status: 'unpaid' }, accent: 'border-l-4 border-l-rose-500' },
                 { title: 'CRM Enquiries / Leads', count: waSegments?.leads ?? 0, desc: 'All CRM leads with phone', audience: 'leads', filters: {}, accent: 'border-l-4 border-l-teal-500' },
                 { title: 'Pre-Assessments', count: waSegments?.pre_assessments ?? 0, desc: 'Pre-assessment clients with phone', audience: 'pre_assessments', filters: {}, accent: 'border-l-4 border-l-blue-500' },

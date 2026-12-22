@@ -35,7 +35,7 @@ from routers.campaigns import (
     _matches_country,
     _record_audit,
 )
-from routers.crm_website_leads import ALL_CATEGORIES, lead_matches_category
+from routers.crm_website_leads import ALL_CATEGORIES, CATEGORY_METADATA, lead_matches_category
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,14 @@ async def _resolve_phone_recipients(
             phone = _extract_phone(c)
             if phone and _matches_country(c, country_filter):
                 raw.append({"phone": phone, "name": c.get("client_name", ""), "case_id": c.get("id")})
+
+    elif target_audience in ("clients", "partners"):
+        role_filter = "client" if target_audience == "clients" else "partner"
+        users = await users_col.find({"is_active": {"$ne": False}, "role": role_filter}, {"_id": 0}).to_list(3000)
+        for u in users:
+            phone = _extract_phone(u)
+            if phone:
+                raw.append({"phone": phone, "name": u.get("name", ""), "user_id": u.get("id")})
 
     else:
         users = await users_col.find({"is_active": {"$ne": False}}, {"_id": 0}).to_list(3000)
@@ -835,37 +843,62 @@ async def upload_whatsapp_bulk_contacts(
 
 @router.get("/whatsapp/audience/segments")
 async def get_whatsapp_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
-    """Return segregated CRM WhatsApp phone counts matching Email CRM Audiences."""
+    """Return deduplicated CRM WhatsApp phone counts matching Email CRM Audiences."""
     all_leads = await leads_col.find({}, {"_id": 0}).to_list(3000)
-    phone_leads = [l for l in all_leads if _extract_phone(l)]
-    nav_all = [l for l in phone_leads if _is_strict_navratri_lead(l)]
-    nav_paid_resume = [l for l in nav_all if get_navratri_category(l) == "paid_resume"]
-    nav_paid_no_resume = [l for l in nav_all if get_navratri_category(l) == "paid_no_resume"]
-    nav_unpaid = [l for l in nav_all if get_navratri_category(l) == "unpaid"]
-
-    pas = await pre_assessments_col.find({}, {"_id": 0}).to_list(3000)
-    pa_phones = len({p for p in (_extract_phone(x) for x in pas) if p})
-    cases = await cases_col.find({}, {"_id": 0}).to_list(3000)
-    case_phones = len({p for p in (_extract_phone(x) for x in cases) if p})
-    users = await users_col.find({"is_active": {"$ne": False}}, {"_id": 0}).to_list(3000)
-    client_phones = len({p for p in (_extract_phone(u) for u in users if u.get("role") == "client") if p})
-    partner_phones = len({p for p in (_extract_phone(u) for u in users if u.get("role") == "partner") if p})
+    leads_res = await _resolve_phone_recipients("leads")
+    nav_all_res = await _resolve_phone_recipients("navratri")
+    nav_paid_res = await _resolve_phone_recipients("navratri", audience_filters={"navratri_status": "paid_resume_received"})
+    nav_pend_res = await _resolve_phone_recipients("navratri", audience_filters={"navratri_status": "paid_resume_pending"})
+    nav_unpaid_res = await _resolve_phone_recipients("navratri", audience_filters={"navratri_status": "unpaid"})
+    pas_res = await _resolve_phone_recipients("pre_assessments")
+    cases_res = await _resolve_phone_recipients("cases")
+    clients_res = await _resolve_phone_recipients("clients")
+    partners_res = await _resolve_phone_recipients("partners")
 
     categories = []
+    known_lower = {c.lower() for c in ALL_CATEGORIES}
     for cat_key in ALL_CATEGORIES:
-        cnt = sum(1 for l in phone_leads if lead_matches_category(l, cat_key))
-        categories.append({"key": cat_key, "label": cat_key.replace("_", " ").title(), "count": cnt})
+        seen_cat: set[str] = set()
+        for ld in all_leads:
+            ph = _extract_phone(ld)
+            if not ph or ph in seen_cat:
+                continue
+            if lead_matches_category(ld, cat_key):
+                seen_cat.add(ph)
+        meta = CATEGORY_METADATA.get(cat_key, {})
+        categories.append({
+            "key": cat_key,
+            "label": meta.get("label") or cat_key.replace("_", " ").title(),
+            "count": len(seen_cat),
+        })
+
+    custom_cat_phones: Dict[str, set[str]] = {}
+    custom_cat_labels: Dict[str, str] = {}
+    for ld in all_leads:
+        ph = _extract_phone(ld)
+        if not ph:
+            continue
+        raw_cat = str(ld.get("category") or ld.get("lead_category") or ld.get("enquiry_category") or "").strip()
+        if not raw_cat or raw_cat.lower() in known_lower:
+            continue
+        nk = raw_cat.lower()
+        custom_cat_labels.setdefault(nk, raw_cat)
+        custom_cat_phones.setdefault(nk, set()).add(ph)
+
+    for nk, ph_set in sorted(custom_cat_phones.items()):
+        lbl = custom_cat_labels[nk]
+        categories.append({"key": lbl, "label": lbl, "count": len(ph_set)})
 
     return {
-        "navratri_all": len(nav_all),
-        "navratri_paid_resume": len(nav_paid_resume),
-        "navratri_paid_no_resume": len(nav_paid_no_resume),
-        "navratri_unpaid": len(nav_unpaid),
-        "leads": len(phone_leads),
-        "pre_assessments": pa_phones,
-        "cases": case_phones,
-        "clients": client_phones,
-        "partners": partner_phones,
+        "navratri_all": len(nav_all_res),
+        "navratri_paid_resume": len(nav_paid_res),
+        "navratri_paid_no_resume": len(nav_pend_res),
+        "navratri_unpaid": len(nav_unpaid_res),
+        "leads": len(leads_res),
+        "pre_assessments": len(pas_res),
+        "cases": len(cases_res),
+        "clients": len(clients_res),
+        "partners": len(partners_res),
         "categories": categories,
     }
 
