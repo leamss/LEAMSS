@@ -543,7 +543,7 @@ async def send_whatsapp_test_message(
 async def save_whatsapp_inline_config(
     payload: Dict[str, Any],
     request: Request,
-    current_user: dict = Depends(_CAMP_SENDER_MANAGE),
+    current_user: dict = Depends(_CAMP_CREATE),
 ):
     """Save Meta WhatsApp Cloud API credentials directly into email_settings (global)."""
     existing = await db["email_settings"].find_one({"id": "global"}, {"_id": 0}) or {}

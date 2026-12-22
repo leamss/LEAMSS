@@ -777,7 +777,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {perms?.can_manage_senders && (
+            {(perms?.can_create || perms?.can_manage_senders) && (
               <Button variant="outline" size="sm" onClick={() => setShowWaSetup((s) => !s)} className="h-7 text-xs bg-white">
                 <Settings className="h-3.5 w-3.5 mr-1" /> {showWaSetup ? 'Hide API Setup' : 'Configure WhatsApp API'}
               </Button>
@@ -788,7 +788,7 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
           </div>
         </div>
 
-        {showWaSetup && perms?.can_manage_senders && (
+        {showWaSetup && (perms?.can_create || perms?.can_manage_senders) && (
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm">Configure Meta WhatsApp Cloud API (Right Here)</CardTitle>
