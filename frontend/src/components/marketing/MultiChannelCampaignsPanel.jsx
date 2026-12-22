@@ -228,25 +228,32 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
     }
   };
 
-  const handlePhoneCsvUpload = (e) => {
+  const handlePhoneCsvUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result || '');
-      const matches = text.match(/\+?\d[\d\s-]{8,16}\d/g) || [];
-      const cleaned = Array.from(
-        new Set(matches.map((m) => m.replace(/[\s-]+/g, '').trim()).filter((m) => m.replace(/\D/g, '').length >= 10))
-      );
-      if (cleaned.length === 0) {
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await axios.post(`${API}/campaigns/multichannel/whatsapp/upload-bulk-contacts`, fd, {
+        headers: { ...auth.headers, 'Content-Type': 'multipart/form-data' },
+      });
+      const phones = res.data?.phones || [];
+      if (phones.length === 0) {
         toast.error('No valid phone numbers found in file');
         return;
       }
-      setWaForm((p) => ({ ...p, target_audience: 'custom', custom_phones_text: cleaned.join('\n') }));
-      toast.success(`Imported ${cleaned.length} unique phone numbers from ${file.name}`);
-    };
-    reader.readAsText(file);
-    e.target.value = '';
+      setWaForm((p) => ({ ...p, target_audience: 'custom', custom_phones_text: phones.join('\n') }));
+      toast.success(`Imported ${phones.length} unique phone numbers from ${file.name}`);
+      await loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to parse bulk contacts file');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleDownloadBulkTemplate = () => {
+    window.open(`${API}/campaigns/multichannel/whatsapp/bulk-template.xlsx`, '_blank');
   };
 
   const handleSaveWa = async (saveAndRun = false) => {
@@ -880,12 +887,21 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
                     <label className="text-xs font-medium text-slate-600">CRM Target Audience</label>
-                    <label className="text-[11px] font-medium text-indigo-700 cursor-pointer hover:underline">
-                      + Bulk Upload CSV / TXT
-                      <input type="file" accept=".csv,.txt" className="hidden" onChange={handlePhoneCsvUpload} />
-                    </label>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleDownloadBulkTemplate}
+                        className="text-[11px] font-medium text-emerald-700 hover:underline"
+                      >
+                        Download Excel Template
+                      </button>
+                      <label className="text-[11px] font-medium text-indigo-700 cursor-pointer hover:underline">
+                        + Bulk Upload Excel / CSV
+                        <input type="file" accept=".xlsx,.xlsm,.csv,.txt" className="hidden" onChange={handlePhoneCsvUpload} />
+                      </label>
+                    </div>
                   </div>
                   <select
                     className="w-full h-9 rounded-md border border-slate-200 px-3 text-sm bg-white"
@@ -1133,12 +1149,21 @@ export default function MultiChannelCampaignsPanel({ mode = 'whatsapp', auth, pe
 
                 {waForm.target_audience === 'custom' && (
                   <div className="md:col-span-2 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-medium text-slate-600">Bulk Phone Numbers (Paste or Upload CSV / TXT)</label>
-                      <label className="text-xs font-medium text-indigo-700 cursor-pointer hover:underline">
-                        + Upload CSV / TXT
-                        <input type="file" accept=".csv,.txt" className="hidden" onChange={handlePhoneCsvUpload} />
-                      </label>
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <label className="text-xs font-medium text-slate-600">Bulk Phone Numbers (Paste or Upload Excel / CSV)</label>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={handleDownloadBulkTemplate}
+                          className="text-xs font-medium text-emerald-700 hover:underline"
+                        >
+                          Download Excel Template
+                        </button>
+                        <label className="text-xs font-medium text-indigo-700 cursor-pointer hover:underline">
+                          + Upload Excel / CSV
+                          <input type="file" accept=".xlsx,.xlsm,.csv,.txt" className="hidden" onChange={handlePhoneCsvUpload} />
+                        </label>
+                      </div>
                     </div>
                     <textarea
                       rows={3}

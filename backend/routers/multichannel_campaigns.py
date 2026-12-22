@@ -752,6 +752,87 @@ async def serve_whatsapp_campaign_media(media_id: str):
     return Response(content=raw, media_type=doc.get("content_type") or "application/octet-stream")
 
 
+@router.get("/whatsapp/bulk-template.xlsx")
+async def download_whatsapp_bulk_excel_template():
+    """Download a sample Excel (.xlsx) template for WhatsApp bulk phone upload."""
+    import io
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "WhatsApp Contacts"
+    ws.append(["Name", "Phone (with Country Code)"])
+    ws.append(["Rahul Sharma", "+919876543210"])
+    ws.append(["Priya Patel", "+919811122233"])
+    ws.column_dimensions["A"].width = 24
+    ws.column_dimensions["B"].width = 28
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="whatsapp_bulk_contacts_template.xlsx"'},
+    )
+
+
+@router.post("/whatsapp/upload-bulk-contacts")
+async def upload_whatsapp_bulk_contacts(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(_CAMP_CREATE),
+):
+    """Parse .xlsx, .csv, or .txt file and return deduplicated normalized phone numbers."""
+    import io
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    fname = (file.filename or "").lower()
+    candidates: List[str] = []
+
+    if fname.endswith((".xlsx", ".xlsm")):
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        for ws in wb.worksheets:
+            for row in ws.iter_rows(values_only=True):
+                for cell in row:
+                    if cell is None:
+                        continue
+                    s = str(cell).strip()
+                    if s.endswith(".0") and s[:-2].isdigit():
+                        s = s[:-2]
+                    if len(re.sub(r"\D", "", s)) >= 10:
+                        candidates.append(s)
+    else:
+        text = raw.decode("utf-8", errors="ignore")
+        candidates.extend(re.findall(r"\+?\d[\d\s\-]{8,16}\d", text))
+
+    seen: set[str] = set()
+    phones: List[str] = []
+    for c in candidates:
+        norm = normalize_phone_number(c)
+        if norm and len(norm) >= 10 and norm not in seen:
+            seen.add(norm)
+            phones.append(norm)
+
+    if not phones:
+        raise HTTPException(status_code=400, detail="No valid phone numbers found in the uploaded file")
+
+    await _record_audit(
+        action="whatsapp_campaign.bulk_contacts_uploaded",
+        actor=current_user,
+        campaign_name=file.filename,
+        recipient_count=len(phones),
+        details=f"Channel=whatsapp, ImportedPhones={len(phones)}",
+        request=request,
+    )
+    return {"count": len(phones), "phones": phones}
+
+
 @router.get("/whatsapp/audience/segments")
 async def get_whatsapp_audience_segments(current_user: dict = Depends(_CAMP_VIEW)):
     """Return segregated CRM WhatsApp phone counts matching Email CRM Audiences."""
