@@ -35,7 +35,7 @@ async def get_users(role: str = None, current_user: dict = Depends(get_current_u
     query = {}
     if role:
         query["role"] = role
-    users = await users_col.find(query, {"password": 0}).to_list(500)
+    users = await users_col.find(query, {"password": 0}).to_list(5000)
     for u in users:
         raw_oid = u.pop("_id", None)
         if not u.get("id") and raw_oid is not None:

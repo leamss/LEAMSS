@@ -2561,36 +2561,49 @@ const AdminDashboard = () => {
                   <UserPlus className="mr-2 h-4 w-4" />Create User
                 </Button>
               </div>
-              {['admin', 'case_manager', 'partner', 'client'].map(role => {
-                const roleUsers = filteredUsers.filter(u => u.role === role);
-                if (roleUsers.length === 0) return null;
-                return (
-                  <Card key={role} className="p-6" data-testid={`users-${role}`}>
-                    <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800">
-                      {role === 'case_manager' ? 'Case Managers' : role === 'admin' ? 'Administrators' : `${role}s`}
-                      <Badge className="ml-2 bg-slate-100 text-slate-600">{roleUsers.length}</Badge>
-                    </h3>
-                    <div className="space-y-3">
-                      {roleUsers.map((usr) => (
-                        <div key={usr.id} className="flex justify-between items-center p-3 border rounded-lg hover:bg-slate-50">
-                          <div>
-                            <p className="font-medium text-slate-800">
-                              {usr.name}
-                            </p>
-                            <p className="text-sm text-slate-600">{usr.email}</p>
+              {(() => {
+                const standardRoles = ['admin', 'case_manager', 'partner', 'client'];
+                const presentRoles = Array.from(new Set(filteredUsers.map(u => u.role || u.rbac_role || 'client')));
+                const orderedRoles = [
+                  ...standardRoles.filter(r => presentRoles.includes(r)),
+                  ...presentRoles.filter(r => !standardRoles.includes(r))
+                ];
+                return orderedRoles.map(role => {
+                  const roleUsers = filteredUsers.filter(u => (u.role || u.rbac_role || 'client') === role);
+                  if (roleUsers.length === 0) return null;
+                  return (
+                    <Card key={role} className="p-6" data-testid={`users-${role}`}>
+                      <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800">
+                        {role === 'case_manager' ? 'Case Managers' : role === 'admin' ? 'Administrators' : `${role.replace(/_/g, ' ')}s`}
+                        <Badge className="ml-2 bg-slate-100 text-slate-600">{roleUsers.length}</Badge>
+                      </h3>
+                      <div className="space-y-3">
+                        {roleUsers.map((usr) => (
+                          <div key={usr.id} className="flex justify-between items-center p-3 border rounded-lg hover:bg-slate-50">
+                            <div>
+                              <p className="font-medium text-slate-800 flex items-center gap-2">
+                                {usr.name}
+                                {usr.rbac_role && usr.rbac_role !== usr.role && (
+                                  <Badge className="bg-slate-100 text-slate-600 font-normal text-xs capitalize">
+                                    {usr.rbac_role.replace(/_/g, ' ')}
+                                  </Badge>
+                                )}
+                              </p>
+                              <p className="text-sm text-slate-600">{usr.email}</p>
+                            </div>
+                            <div className="flex gap-2">
+                              {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
+                              {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
+                              <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
+                              {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>}
+                            </div>
                           </div>
-                          <div className="flex gap-2">
-                            {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
-                            {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
-                            <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
-                            {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </Card>
-                );
-              })}
+                        ))}
+                      </div>
+                    </Card>
+                  );
+                });
+              })()}
             </div>
           )}
 
