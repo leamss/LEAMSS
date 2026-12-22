@@ -168,7 +168,7 @@ def _render_missing_resume_html(filename: str, reason: str = "upstream_404") -> 
     </div>
 
     <div style="margin-bottom: 22px;">
-      <button type="button" onclick="try { window.parent.postMessage({ action: 'TRIGGER_RESUME_REPLACE' }, '*'); } catch(e){}" style="background: #059669; color: #ffffff; border: none; padding: 11px 24px; font-size: 13px; font-weight: 600; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.3); transition: background 0.15s ease;" onmouseover="this.style.background='#047857'" onmouseout="this.style.background='#059669'">
+      <button type="button" onclick="try {{ window.parent.postMessage({{ action: 'TRIGGER_RESUME_REPLACE' }}, '*'); }} catch(e){{}}" style="background: #059669; color: #ffffff; border: none; padding: 11px 24px; font-size: 13px; font-weight: 600; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.3); transition: background 0.15s ease;" onmouseover="this.style.background='#047857'" onmouseout="this.style.background='#059669'">
         📤 Upload / Replace Resume Now
       </button>
     </div>

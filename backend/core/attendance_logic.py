@@ -785,7 +785,7 @@ def compute_multi_session_gross_minutes(log: dict, now_dt: datetime) -> int:
     """
     sessions = log.get("sessions")
     if isinstance(sessions, list) and len(sessions) > 0:
-        total = 0
+        parsed_spans = []
         for sess in sessions:
             s_in_raw = sess.get("punch_in_at")
             if not s_in_raw:
@@ -806,7 +806,20 @@ def compute_multi_session_gross_minutes(log: dict, now_dt: datetime) -> int:
                     s_out = now_dt
             else:
                 s_out = now_dt
+            parsed_spans.append((s_in, max(s_in, s_out)))
+
+        if not parsed_spans:
+            return 0
+        total = 0
+        prev_out = None
+        for s_in, s_out in parsed_spans:
+            if prev_out is not None:
+                gap_mins = max(0, int((s_in - prev_out).total_seconds() // 60))
+                # Auto-bridge short WiFi / accidental punch-out gaps (<= 45 mins)
+                if 0 < gap_mins <= 45:
+                    total += gap_mins
             total += max(0, int((s_out - s_in).total_seconds() // 60))
+            prev_out = s_out
         return total
 
     p_in_raw = log.get("current_session_punch_in_at") or log.get("punch_in_at")
