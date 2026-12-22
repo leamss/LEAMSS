@@ -111,8 +111,10 @@ from routers.vendors import router as vendors_router
 from routers.product_cost_structures import router as cost_structures_router
 from routers.pa_allocations import router as pa_allocations_router
 from routers.sales_commission import router as sales_commission_router
+from routers.sales_incentive_portal import router as sales_incentive_portal_router
 from routers.cm_earnings import router as cm_earnings_router
 from routers.partner_earnings import router as partner_earnings_router
+from routers.growth_pool import router as growth_pool_router
 from routers.vendor_portal import router as vendor_portal_router
 from routers.payouts import router as payouts_router
 from routers.people import router as people_router
@@ -672,7 +674,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           eligibility_router, eligibility_kb_router, eligibility_profiles_router, eligibility_info_sheet_router, doc_expiry_router, visa_compare_router, share_links_router, audit_insights_router,
           employees_router, departments_router, rbac_admin_router, admin_users_router,
           attendance_router, leaves_router, hr_admin_router, express_sales_router, vendors_router,
-          pa_allocations_router, sales_commission_router,
+          pa_allocations_router, sales_commission_router, sales_incentive_portal_router,
           cm_earnings_router, partner_earnings_router, vendor_portal_router, payouts_router, people_router,
           cockpit_router, anz_intel_router, public_atlas_router,
           admin_public_pages_router, public_pages_read_router,
@@ -696,7 +698,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           website_sync_router, whatsapp_templates_router, whatsapp_chat_router,
           crm_communication_router, crm_telephony_router, crm_activities_router,
           crm_sales_router, crm_website_leads_router, salesperson_activity_router,
-          integrations_router, product_master_router]:
+          integrations_router, product_master_router, growth_pool_router]:
     app.include_router(r, prefix="/api")
 
 

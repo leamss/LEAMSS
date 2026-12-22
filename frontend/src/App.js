@@ -48,10 +48,18 @@ import HolidayManager from '@/pages/admin/HolidayManager';
 import LeaveTypesManager from '@/pages/admin/LeaveTypesManager';
 import ApproverConfig from '@/pages/admin/ApproverConfig';
 import HRAuditLog from '@/pages/admin/HRAuditLog';
+import CompanyTargetExpenses from '@/pages/admin/CompanyTargetExpenses';
 import SalesDashboard from '@/pages/SalesDashboard';
 import MyTargets from '@/pages/MyTargets';
 import SalesLeaderboard from '@/pages/SalesLeaderboard';
 import MyCRM from '@/pages/MyCRM';
+import ResumeDirectViewer from '@/pages/ResumeDirectViewer';
+import IntegrationsHub from '@/pages/admin/IntegrationsHub';
+import IntegrationRequests from '@/pages/admin/IntegrationRequests';
+import SalespersonActivityAuditLog from '@/pages/admin/SalespersonActivityAuditLog';
+import WhatsAppTemplatesManager from '@/pages/sales/WhatsAppTemplatesManager';
+import WhatsAppChatInbox from '@/pages/sales/WhatsAppChatInbox';
+import SalesPitchGuide from '@/pages/sales/SalesPitchGuide';
 import SalesTargetsAdmin from '@/pages/admin/SalesTargetsAdmin';
 import TargetTemplatesManager from '@/pages/admin/TargetTemplatesManager';
 import ExpressApprovalsAdmin from '@/pages/admin/ExpressApprovalsAdmin';
@@ -88,6 +96,7 @@ import AdminVendors from '@/pages/admin/AdminVendors';
 import VendorCategoriesManager from '@/pages/admin/VendorCategoriesManager';
 import CostStructuresManager from '@/pages/admin/CostStructuresManager';
 import ProductsManager from '@/pages/admin/ProductsManager';
+import ProductMasterManager from '@/pages/admin/ProductMasterManager';
 import BrandGuide from '@/pages/admin/BrandGuide';
 import PreAssessmentFeePolicies from '@/pages/admin/PreAssessmentFeePolicies';
 import InfoSheetPage from '@/pages/admin/InfoSheetPage';
@@ -129,6 +138,7 @@ import ClientPortalDashboard from '@/pages/client-portal/ClientPortalDashboard';
 import AdminClientPortalPreview from '@/pages/admin/AdminClientPortalPreview';
 import PublicProposalView from '@/pages/PublicProposalView';
 import { PublicAtlasHub, PublicAtlasCountry, PublicAtlasDetail } from '@/pages/PublicAtlas';
+import StandaloneWebmail from '@/pages/StandaloneWebmail';
 import { useLocation } from 'react-router-dom';
 import '@/App.css';
 
@@ -165,6 +175,8 @@ function App() {
           <Route path="/" element={<Login />} />
           {/* ─── Phase 14: LEAMSS Public Brand Experience (no auth) ─── */}
           <Route path="/start" element={<MegaLanding />} />
+          {/* Standalone Client Case Mailbox Chrome Webmail */}
+          <Route path="/webmail" element={<StandaloneWebmail />} />
           {/* Public Atlas routes (No auth required) */}
           <Route path="/atlas" element={<PublicAtlasHub />} />
           <Route path="/atlas/australia" element={<Navigate to="/atlas/au" replace />} />
@@ -359,6 +371,11 @@ function App() {
               <HRAuditLog />
             </RequirePermission>
           } />
+          <Route path="/admin/company-target" element={
+            <RequirePermission anyOf={['system.update.any', 'system.view.all', 'incentive.payout.any', 'payroll.manage']}>
+              <CompanyTargetExpenses />
+            </RequirePermission>
+          } />
           <Route path="/sales/dashboard" element={
             <RequirePermission anyOf={['pa.create.own', 'pa.view.own']}>
               <SalesDashboard />
@@ -377,6 +394,43 @@ function App() {
           <Route path="/sales/my-crm" element={
             <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own']}>
               <MyCRM />
+            </RequirePermission>
+          } />
+          <Route path="/cockpit/resume/:fileId" element={<ResumeDirectViewer />} />
+          <Route path="/cockpit/resume/*" element={<ResumeDirectViewer />} />
+          <Route path="/admin/salesperson-activity" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'super_admin']}>
+              <SalespersonActivityAuditLog />
+            </RequirePermission>
+          } />
+          <Route path="/sales/integrations" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'super_admin']}>
+              <IntegrationsHub />
+            </RequirePermission>
+          } />
+          <Route path="/admin/integrations" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'super_admin']}>
+              <IntegrationsHub />
+            </RequirePermission>
+          } />
+          <Route path="/admin/integration-requests" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'super_admin']}>
+              <IntegrationRequests />
+            </RequirePermission>
+          } />
+          <Route path="/sales/whatsapp-templates" element={
+            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own', 'system.user_manage.any']}>
+              <WhatsAppTemplatesManager />
+            </RequirePermission>
+          } />
+          <Route path="/sales/whatsapp-chat" element={
+            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own', 'system.user_manage.any']}>
+              <WhatsAppChatInbox />
+            </RequirePermission>
+          } />
+          <Route path="/sales/whatsapp-chat/:leadId" element={
+            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own', 'system.user_manage.any']}>
+              <WhatsAppChatInbox />
             </RequirePermission>
           } />
           <Route path="/admin/sales/targets" element={
@@ -578,6 +632,15 @@ function App() {
               <FeeMaster />
             </RequirePermission>
           } />
+          <Route path="/sales/pitch-guide" element={
+            <RequirePermission
+              allowRoles={['admin_owner', 'admin', 'super_admin', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'sales', 'salesperson', 'partner', 'case_manager']}
+              anyOf={['lead.view.own', 'lead.view.all', 'pa.view.own', 'product_cost.view.all', 'system.user_manage.any']}
+            >
+              <SalesPitchGuide />
+            </RequirePermission>
+          } />
+          <Route path="/upload-resume/:token" element={<ResumeUpload />} />
           <Route path="/upload-resume" element={<ResumeUpload />} />
           {/* Public Sales Report — Phase 6.5 Save & Share (NO LOGIN) */}
           <Route path="/sales/report/:token" element={<PublicAssessmentReport />} />
@@ -590,6 +653,14 @@ function App() {
           <Route path="/admin/vendors/categories" element={
             <RequirePermission anyOf={['vendor_category.manage.any', 'system.user_manage.any']}>
               <VendorCategoriesManager />
+            </RequirePermission>
+          } />
+          <Route path="/admin/product-master" element={
+            <RequirePermission
+              allowRoles={['admin_owner', 'admin', 'super_admin', 'case_manager', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'sales', 'salesperson']}
+              anyOf={['product_cost.view.all', 'product_cost.manage.any', 'system.user_manage.any', 'lead.view.own', 'pa.view.own', 'case.view.own', 'case.view.all']}
+            >
+              <ProductMasterManager />
             </RequirePermission>
           } />
           <Route path="/admin/products" element={
@@ -669,6 +740,11 @@ function App() {
             </RequirePermission>
           } />
           <Route path="/sales/my-commission" element={
+            <RequirePermission anyOf={['commission.view.own', 'pa.create.own', 'pa.view.own']}>
+              <MyCommission />
+            </RequirePermission>
+          } />
+          <Route path="/portal/my-incentive" element={
             <RequirePermission anyOf={['commission.view.own', 'pa.create.own', 'pa.view.own']}>
               <MyCommission />
             </RequirePermission>
