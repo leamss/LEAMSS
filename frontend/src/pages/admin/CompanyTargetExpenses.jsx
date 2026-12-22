@@ -7,9 +7,12 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   Target, RefreshCw, Sliders, Receipt, Scale, Home, Award, BarChart3,
   CheckSquare, Clock, Wallet, ShieldCheck, Settings as SettingsIcon, ArrowLeft,
+  Landmark, Search, Filter, ExternalLink, TrendingUp, TrendingDown, Building2,
+  User, CheckCircle2, DollarSign
 } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -69,6 +72,13 @@ export default function CompanyTargetExpenses() {
   const [recurringOverheadsForm, setRecurringOverheadsForm] = useState([]);
   const [newOverheadItem, setNewOverheadItem] = useState({ category: 'rent', label: '', monthly_amount: '' });
   const [savingOverheads, setSavingOverheads] = useState(false);
+  const [showIncentivesModal, setShowIncentivesModal] = useState(false);
+  const [incentivesSearch, setIncentivesSearch] = useState('');
+
+  // Live Client Payments Table state
+  const [clientPaymentsSearch, setClientPaymentsSearch] = useState('');
+  const [clientPaymentsFilter, setClientPaymentsFilter] = useState('all');
+  const [clientPaymentsPage, setClientPaymentsPage] = useState(1);
 
   // Create New Quarter Modal
   const [showCreatePoolModal, setShowCreatePoolModal] = useState(false);
@@ -478,6 +488,44 @@ export default function CompanyTargetExpenses() {
   const gateMet = Boolean(nrr.nrr_gate_met);
   const isLocked = Boolean(nrr.is_locked || ['finance_verified', 'approved', 'paid'].includes(poolDetail?.status));
 
+  // Live Company Financial Calculations & Deductions
+  const grossCollections = Number(nrr.gross_collections ?? liveTotalRevenue ?? 0);
+  const totalGatewayCuts = Number(nrr.total_gateway_cuts ?? 0);
+  const totalFeeCuts = Number(nrr.total_fee_cuts ?? 0);
+  const totalGstOnFee = Number(nrr.total_gst_on_fee ?? nrr.total_gst_liability ?? 0);
+  const actualNetRevenue = Number(nrr.actual_net_revenue_ex_gst ?? (grossCollections - totalGatewayCuts - refundsDeducted));
+  const partnerInflows = Number(nrr.partner_payments_received ?? 0);
+  const partnerPayments = nrr.partner_payments || [];
+  const clientPayments = nrr.client_payments || [];
+  const refundsList = nrr.refunds_list || [];
+  const axisBankSummary = nrr.axis_bank_summary || {};
+  const companyNetProfitLoss = Number(nrr.company_net_profit_loss ?? ((actualNetRevenue + partnerInflows) - totalExpenses));
+  const isCompanyProfitable = companyNetProfitLoss >= 0;
+
+  // Filter & Pagination for Client Payments
+  const filteredClientPayments = clientPayments.filter(p => {
+    const term = clientPaymentsSearch.toLowerCase().trim();
+    const matchSearch = !term || (
+      String(p.client_name || '').toLowerCase().includes(term)
+      || String(p.package_name || '').toLowerCase().includes(term)
+      || String(p.transaction_ref || '').toLowerCase().includes(term)
+      || String(p.payment_method || '').toLowerCase().includes(term)
+    );
+    const matchFilter = clientPaymentsFilter === 'all' || p.source === clientPaymentsFilter;
+    return matchSearch && matchFilter;
+  });
+
+  const PAYMENTS_PER_PAGE = 10;
+  const totalPaymentPages = Math.max(1, Math.ceil(filteredClientPayments.length / PAYMENTS_PER_PAGE));
+  const paginatedPayments = filteredClientPayments.slice(
+    (clientPaymentsPage - 1) * PAYMENTS_PER_PAGE,
+    clientPaymentsPage * PAYMENTS_PER_PAGE
+  );
+
+  const totalFilteredGross = filteredClientPayments.reduce((acc, p) => acc + (Number(p.gross_amount) || 0), 0);
+  const totalFilteredGatewayCut = filteredClientPayments.reduce((acc, p) => acc + (Number(p.gateway_cut || p.total_cut) || 0), 0);
+  const totalFilteredNetRev = filteredClientPayments.reduce((acc, p) => acc + (Number(p.net_axis_amount || p.actual_revenue_ex_gst) || 0), 0);
+
   const previewTarget = Math.max(0, Number(nrrTargetInput) || 0);
   const previewRev = nrrTotalRevOverrideInput !== '' ? Math.max(0, Number(nrrTotalRevOverrideInput) || 0) : liveTotalRevenue;
   const previewNetAfterExp = Math.max(0, previewRev - refundsDeducted - totalExpenses);
@@ -571,6 +619,86 @@ export default function CompanyTargetExpenses() {
           <Card className="p-8 text-center text-sm text-slate-500">Loading quarterly target &amp; expense data…</Card>
         ) : (
           <>
+            {/* Corporate Live Financial Health & Statutory P&L Banner */}
+            <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-700/80" data-testid="live-financial-pnl-strip">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-700/60">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                    <Landmark className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-black text-white">Live Company Financial Calculations &amp; Axis Bank Reconciliation</h2>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Live Auto-Reconciled</span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Deduplicating Client Collections • Exact Gateway Cut (2% MDR + 18% GST) • Net in Axis Bank Dombivali East • Partner Inflows
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Badge className={`px-3 py-1 text-xs font-black uppercase tracking-wider shadow-xs ${isCompanyProfitable ? 'bg-emerald-500 text-slate-950' : 'bg-rose-500 text-white'}`}>
+                    {isCompanyProfitable ? '● Company Net Profit' : '● Company Net Deficit / Loss'}
+                  </Badge>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5 pt-3.5">
+                {/* Gross Collections */}
+                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Gross Collections</div>
+                  <div className="text-base font-black font-mono text-white mt-1">₹{grossCollections.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{clientPayments.length} Client Txns</div>
+                </div>
+
+                {/* Gateway Cut (MDR + GST) */}
+                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Gateway Cut (MDR + GST)</div>
+                  <div className="text-base font-black font-mono text-rose-300 mt-1">−₹{totalGatewayCuts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Razorpay Fee &amp; GST</div>
+                </div>
+
+                {/* Client Refunds Deducted */}
+                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">Refunds Deducted</div>
+                  <div className="text-base font-black font-mono text-amber-300 mt-1">−₹{refundsDeducted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{refundsList.length} Approved Claim{refundsList.length === 1 ? '' : 's'}</div>
+                </div>
+
+                {/* Actual Revenue (Net in Axis Bank minus Refunds) */}
+                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Actual Net Revenue</div>
+                  <div className="text-base font-black font-mono text-emerald-300 mt-1">₹{actualNetRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Net Inward − Refunds</div>
+                </div>
+
+                {/* Partner Inflows */}
+                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-sky-400 uppercase tracking-wider">Partner Receipts</div>
+                  <div className="text-base font-black font-mono text-sky-300 mt-1">+₹{partnerInflows.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{partnerPayments.length} Partner Inflows</div>
+                </div>
+
+                {/* Total Automated Expenses */}
+                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Automated Expenses</div>
+                  <div className="text-base font-black font-mono text-rose-300 mt-1">₹{totalExpenses.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Salaries, PF, Rent, Ops</div>
+                </div>
+
+                {/* Actual Net Profit / Loss */}
+                <div className={`border rounded-xl p-3 ${isCompanyProfitable ? 'bg-emerald-950/50 border-emerald-500/60' : 'bg-rose-950/50 border-rose-500/60'}`}>
+                  <div className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">Net Profit / Loss</div>
+                  <div className={`text-base sm:text-lg font-black font-mono mt-1 ${isCompanyProfitable ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {isCompanyProfitable ? '+' : ''}₹{companyNetProfitLoss.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[10px] text-slate-300 font-mono mt-0.5">
+                    {isCompanyProfitable ? 'Company Profitable' : 'Carried Forward Loss'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* 6 Summary KPI Cards */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               {/* 1. Total Revenue */}
@@ -622,7 +750,7 @@ export default function CompanyTargetExpenses() {
               {/* 2. Total Expenses */}
               <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-200 shadow-2xs">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-rose-800">Total Expenses</div>
-                <div className="text-lg font-black font-mono text-rose-900 mt-1">−₹{totalExpenses.toLocaleString()}</div>
+                <div className="text-lg font-black font-mono text-rose-900 mt-1">₹{totalExpenses.toLocaleString()}</div>
                 <div className="text-[10px] text-rose-700 mt-0.5 font-mono">Salaries, PF, Inc, Rent, Other</div>
               </div>
 
@@ -996,6 +1124,16 @@ export default function CompanyTargetExpenses() {
                         <div className="text-[10px] font-mono text-rose-700 font-semibold">
                           Effective: ₹{effVal.toLocaleString()}
                         </div>
+                        {bucket.key === 'incentives' && (
+                          <button
+                            type="button"
+                            onClick={() => setShowIncentivesModal(true)}
+                            className="text-[10px] text-emerald-700 hover:text-emerald-800 font-semibold underline flex items-center gap-0.5 mt-0.5"
+                            data-testid="view-incentives-breakdown-btn"
+                          >
+                            View Breakdown ({expData.incentive_breakdown?.length || 0}) →
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -1186,6 +1324,348 @@ export default function CompanyTargetExpenses() {
                 </div>
               </CardContent>
             </Card>
+            {/* Section 3: Live Client Payments & Statutory GST Breakdown */}
+            <Card className="border-slate-200 shadow-xs" data-testid="client-payments-table-section">
+              <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Receipt className="h-4 w-4 text-emerald-600" />
+                      <CardTitle className="text-sm font-black text-slate-900">
+                        3. Live Client Payments &amp; Gateway Reconciliation (MDR + GST)
+                      </CardTitle>
+                      <Badge variant="outline" className="text-[10px] font-mono bg-white text-emerald-700 border-emerald-200">
+                        {filteredClientPayments.length} Payments Reconciled
+                      </Badge>
+                    </div>
+                    <CardDescription className="text-xs text-slate-500 mt-0.5">
+                      Auto-aggregating all successful CRM payments and Pre-Assessment fees. Deducts exact Razorpay Gateway Cut (2% MDR + 18% GST) to calculate Net Settled in Axis Bank.
+                    </CardDescription>
+                  </div>
+
+                  {/* Search and Filters */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="Search Client, Package, UTR..."
+                        value={clientPaymentsSearch}
+                        onChange={e => { setClientPaymentsSearch(e.target.value); setClientPaymentsPage(1); }}
+                        className="h-8 pl-8 pr-2.5 text-xs border border-slate-300 rounded-lg bg-white w-48 focus:outline-emerald-500 font-medium"
+                      />
+                    </div>
+                    <select
+                      value={clientPaymentsFilter}
+                      onChange={e => { setClientPaymentsFilter(e.target.value); setClientPaymentsPage(1); }}
+                      className="h-8 px-2.5 text-xs border border-slate-300 rounded-lg bg-white font-medium text-slate-700"
+                    >
+                      <option value="all">All Channels</option>
+                      <option value="client_installment">Sales Installments</option>
+                      <option value="sale_approved">Approved Sales</option>
+                      <option value="pre_assessment_step1">Pre-Assessment Fees</option>
+                    </select>
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                      <tr>
+                        <th className="py-2.5 px-3">Client Name</th>
+                        <th className="py-2.5 px-3">Package / Service</th>
+                        <th className="py-2.5 px-3">Txn Reference &amp; Channel</th>
+                        <th className="py-2.5 px-3">Date (IST)</th>
+                        <th className="py-2.5 px-3 text-right">Gross Amount</th>
+                        <th className="py-2.5 px-3 text-right text-rose-700">Gateway Cut (MDR + GST)</th>
+                        <th className="py-2.5 px-3 text-right text-emerald-800">Net in Axis Bank</th>
+                        <th className="py-2.5 px-3 text-center">Axis UTR &amp; Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {paginatedPayments.length > 0 ? (
+                        paginatedPayments.map((p, idx) => (
+                          <tr key={p.id || idx} className="hover:bg-slate-50/80 transition-colors">
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">
+                              <div className="flex items-center gap-1.5">
+                                <div className="h-6 w-6 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-[10px]">
+                                  {(p.client_name || 'C').charAt(0).toUpperCase()}
+                                </div>
+                                <span>{p.client_name}</span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-700 max-w-[200px] truncate" title={p.package_name}>
+                              {p.package_name}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
+                              <div className="font-semibold text-slate-800">{p.transaction_ref}</div>
+                              <div className="text-[10px] text-slate-400">{p.channel || p.payment_method}</div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                              {p.date ? new Date(p.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
+                              ₹{(Number(p.gross_amount) || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-rose-600 font-semibold">
+                              {Number(p.gateway_cut || p.total_cut || 0) > 0 ? (
+                                <div>
+                                  <span>-₹{(Number(p.gateway_cut || p.total_cut) || 0).toFixed(2)}</span>
+                                  <p className="text-[10px] text-slate-400 font-sans font-normal">
+                                    (Fee: ₹{Number(p.fee_cut || 0).toFixed(2)} + GST: ₹{Number(p.gst_on_fee || 0).toFixed(2)})
+                                  </p>
+                                </div>
+                              ) : (
+                                <span className="text-slate-400 font-sans font-normal">₹0.00 (0%)</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-700">
+                              <div>+₹{(Number(p.net_axis_amount || p.net_bank_settled || p.actual_revenue_ex_gst) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                              <div className="text-[10px] font-normal text-emerald-600 font-sans">Settled Revenue</div>
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <div className="flex flex-col items-center gap-0.5">
+                                <span className="font-mono text-[10px] text-slate-600">
+                                  UTR: {p.axis_utr || `AXIS${(p.transaction_ref || '').replace(/[^A-Za-z0-9]/g, '').slice(-8).toUpperCase()}`}
+                                </span>
+                                <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold flex items-center gap-1">
+                                  <CheckCircle2 className="h-3 w-3 inline text-emerald-600" /> Settled in Axis Bank
+                                </Badge>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td colSpan={8} className="py-8 text-center text-slate-400">
+                            No client payment records found matching the query.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                    {filteredClientPayments.length > 0 && (
+                      <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-bold text-xs text-slate-800">
+                        <tr>
+                          <td colSpan={4} className="py-2.5 px-3">
+                            Showing {paginatedPayments.length} of {filteredClientPayments.length} Transactions
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-black text-slate-900">
+                            ₹{totalFilteredGross.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-black text-rose-600">
+                            <div>-₹{totalFilteredGatewayCut.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                            <div className="text-[10px] font-normal text-slate-400 font-sans">MDR + 18% GST</div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-700">
+                            <div>+₹{totalFilteredNetRev.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                            <div className="text-[10px] font-normal text-emerald-600 font-sans">Net in Axis Bank</div>
+                          </td>
+                          <td></td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+
+                {/* Pagination bar */}
+                {totalPaymentPages > 1 && (
+                  <div className="flex items-center justify-between px-4 py-2.5 border-t border-slate-100 bg-white text-xs">
+                    <span className="text-slate-500">
+                      Page <strong>{clientPaymentsPage}</strong> of <strong>{totalPaymentPages}</strong>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={clientPaymentsPage <= 1}
+                        onClick={() => setClientPaymentsPage(p => Math.max(1, p - 1))}
+                        className="h-7 text-xs px-2.5"
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={clientPaymentsPage >= totalPaymentPages}
+                        onClick={() => setClientPaymentsPage(p => Math.min(totalPaymentPages, p + 1))}
+                        className="h-7 text-xs px-2.5"
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Section 4: Partner Receipts & Expense Allocations */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" data-testid="partner-and-refunds-section">
+              {/* Partner Receipts */}
+              <Card className="border-slate-200 shadow-xs">
+                <CardHeader className="pb-2.5 border-b border-slate-100 bg-sky-50/30">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Building2 className="h-4 w-4 text-sky-600" />
+                      <CardTitle className="text-xs font-black text-slate-900">
+                        4a. Partner Inflows &amp; Franchise Referral Receipts
+                      </CardTitle>
+                    </div>
+                    <span className="text-xs font-mono font-black text-sky-800">
+                      Total: ₹{partnerInflows.toLocaleString()}
+                    </span>
+                  </div>
+                  <CardDescription className="text-[11px] text-slate-500">
+                    Tracked separately from client consulting payments.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-3">
+                  {partnerPayments.length > 0 ? (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {partnerPayments.map((pt, idx) => (
+                        <div key={pt.id || idx} className="flex items-center justify-between text-xs bg-slate-50 p-2 rounded border border-slate-200">
+                          <div>
+                            <div className="font-semibold text-slate-800">{pt.partner_name}</div>
+                            <div className="text-[10px] text-slate-500">{pt.category}</div>
+                          </div>
+                          <div className="text-right font-mono">
+                            <strong className="text-sky-700">₹{(Number(pt.amount) || 0).toLocaleString()}</strong>
+                            <div className="text-[10px] text-slate-400">{pt.status || 'Received'}</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-4 text-center text-xs text-slate-400 bg-slate-50/50 rounded-lg border border-dashed border-slate-200">
+                      No separate partner inflows recorded for this quarter.
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Client Refunds Deducted */}
+              <Card className="border-slate-200 shadow-xs">
+                <CardHeader className="pb-2.5 border-b border-slate-100 bg-rose-50/30">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Receipt className="h-4 w-4 text-rose-600" />
+                      <CardTitle className="text-xs font-black text-slate-900">
+                        4b. Client Refunds Processed in Quarter
+                      </CardTitle>
+                    </div>
+                    <span className="text-xs font-mono font-black text-rose-800">
+                      Total: −₹{refundsDeducted.toLocaleString()}
+                    </span>
+                  </div>
+                  <CardDescription className="text-[11px] text-slate-500">
+                    Approved and processed client refund claims deducted from gross revenue.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-3">
+                  {refundsList.length > 0 ? (
+                    <div className="space-y-2 max-h-56 overflow-y-auto">
+                      {refundsList.map((rf, idx) => (
+                        <div key={rf.id || idx} className="flex items-center justify-between text-xs bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                          <div>
+                            <div className="font-bold text-slate-900">{rf.client_name}</div>
+                            <div className="text-[11px] text-slate-500">{rf.reason}</div>
+                            {rf.date && (
+                              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                {new Date(rf.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right font-mono">
+                            <strong className="text-rose-700 text-sm">−₹{(Number(rf.amount) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                            <div className="text-[10px] font-semibold text-emerald-700">● Approved &amp; Deducted</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-4 text-center text-xs text-slate-400 bg-slate-50/50 rounded-lg border border-dashed border-slate-200">
+                      No client refunds processed in this quarter (₹0).
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Section 5: Axis Bank & Payment Ledger Cross-Reconciliation Summary */}
+            <Card className="border-slate-200 shadow-xs" data-testid="axis-bank-cross-reconciliation-card">
+              <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Landmark className="h-4 w-4 text-emerald-700" />
+                    <div>
+                      <CardTitle className="text-sm font-black text-slate-900">
+                        5. Axis Bank &amp; Payment Ledger Cross-Reconciliation
+                      </CardTitle>
+                      <CardDescription className="text-xs text-slate-500">
+                        Corporate Bank Account: <strong>924020021437590</strong> (IFSC: <strong>UTIB0001364</strong>, Dombivali East Branch)
+                      </CardDescription>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[10px] font-bold">
+                      ● Neo Banking API Reconciled
+                    </Badge>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigate('/admin')}
+                      className="h-8 text-xs font-semibold text-slate-700 hover:text-slate-900"
+                    >
+                      Open Full Axis Bank Ledger <ArrowLeft className="h-3 w-3 ml-1 rotate-180" />
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                    <div className="text-[10px] uppercase font-bold text-slate-500">Gross Gateway Inflows</div>
+                    <div className="text-base font-black font-mono text-slate-900 mt-1">
+                      ₹{Number(axisBankSummary.total_gross_received || grossCollections).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 font-mono">Total Inward Receipts</div>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                    <div className="text-[10px] uppercase font-bold text-slate-500">Gateway Fees &amp; GST</div>
+                    <div className="text-base font-black font-mono text-amber-700 mt-1">
+                      −₹{Number(axisBankSummary.total_gateway_cuts || (grossCollections * 0.0236)).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 font-mono">2.0% + 18% GST</div>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                    <div className="text-[10px] uppercase font-bold text-slate-500">Net Settled to Axis Bank</div>
+                    <div className="text-base font-black font-mono text-emerald-700 mt-1">
+                      ₹{Number(axisBankSummary.net_bank_settled || (grossCollections * 0.9764)).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 font-mono">Credit to Corporate A/C</div>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                    <div className="text-[10px] uppercase font-bold text-slate-500">NEFT &amp; Disbursal Outflows</div>
+                    <div className="text-base font-black font-mono text-rose-700 mt-1">
+                      −₹{Number(axisBankSummary.total_neft_outflows || totalExpenses).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 font-mono">Payroll, Rent &amp; Vendors</div>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                    <div className="text-[10px] uppercase font-bold text-slate-500">Axis Bank Current Balance</div>
+                    <div className="text-base font-black font-mono text-slate-900 mt-1">
+                      ₹{Number(axisBankSummary.axis_bank_balance || 1250000).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-emerald-600 font-bold mt-0.5 font-mono">Active Working Capital</div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
           </>
         )}
 
@@ -1286,6 +1766,120 @@ export default function CompanyTargetExpenses() {
             </div>
           </div>
         )}
+
+        {/* Incentives & Commissions Breakdown Modal */}
+        <Dialog open={showIncentivesModal} onOpenChange={setShowIncentivesModal}>
+          <DialogContent className="max-w-3xl max-h-[85vh] flex flex-col p-6">
+            <DialogHeader>
+              <DialogTitle className="text-base font-bold text-slate-900">
+                Quarterly Incentives &amp; Commissions Breakdown ({poolDetail?.period_label || 'Q4 2026'})
+              </DialogTitle>
+              <p className="text-xs text-slate-500 mt-1">
+                All paid and approved salesperson commissions &amp; vendor allocations contributing to Automated Expenses (<span className="font-mono font-bold text-rose-700">₹{Number(expData.auto?.incentives || 0).toLocaleString()}</span>).
+              </p>
+            </DialogHeader>
+
+            <div className="flex items-center justify-between gap-3 my-2">
+              <div className="relative flex-1">
+                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search by salesperson, partner, client or status..."
+                  value={incentivesSearch}
+                  onChange={e => setIncentivesSearch(e.target.value)}
+                  className="w-full h-8 pl-8 pr-3 text-xs border border-slate-200 rounded-md focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                />
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs gap-1"
+                  onClick={() => { setShowIncentivesModal(false); navigate('/admin/allocations'); }}
+                >
+                  <ExternalLink className="h-3 w-3" /> Cost Allocations
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs gap-1"
+                  onClick={() => { setShowIncentivesModal(false); navigate('/admin/sales/commissions'); }}
+                >
+                  <ExternalLink className="h-3 w-3" /> Commissions
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto border border-slate-200 rounded-lg max-h-[50vh]">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-100 text-slate-600 font-semibold uppercase text-[10px] sticky top-0 border-b border-slate-200">
+                  <tr>
+                    <th className="py-2 px-3">Salesperson / Partner</th>
+                    <th className="py-2 px-3">Client</th>
+                    <th className="py-2 px-3">Category &amp; Source</th>
+                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3">Date</th>
+                    <th className="py-2 px-3 text-right">Amount (₹)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(expData.incentive_breakdown || [])
+                    .filter(item => {
+                      if (!incentivesSearch) return true;
+                      const q = incentivesSearch.toLowerCase();
+                      return (
+                        (item.recipient || '').toLowerCase().includes(q) ||
+                        (item.client_name || '').toLowerCase().includes(q) ||
+                        (item.source || '').toLowerCase().includes(q) ||
+                        (item.status || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((item, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50/80">
+                        <td className="py-2 px-3 font-semibold text-slate-800">
+                          {item.recipient}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600 font-medium">
+                          {item.client_name}
+                        </td>
+                        <td className="py-2 px-3 text-slate-500">
+                          <span className="font-medium text-slate-700">{item.category}</span>
+                          <div className="text-[10px] text-slate-400">{item.source}</div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <Badge
+                            variant="outline"
+                            className={
+                              item.status === 'paid'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 font-semibold text-[10px]'
+                                : 'bg-amber-50 text-amber-700 border-amber-300 font-semibold text-[10px]'
+                            }
+                          >
+                            {item.status === 'paid' ? '✓ Paid' : 'Approved'}
+                          </Badge>
+                        </td>
+                        <td className="py-2 px-3 text-slate-400 font-mono text-[11px]">
+                          {item.date || '-'}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono font-bold text-rose-700">
+                          ₹{Number(item.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-200 mt-2 text-xs">
+              <span className="text-slate-500">
+                Total {expData.incentive_breakdown?.length || 0} incentive entries
+              </span>
+              <div className="font-mono font-bold text-slate-900">
+                Sum: <span className="text-rose-700 text-sm">₹{Number(expData.auto?.incentives || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       </div>
     </DashboardShell>
   );

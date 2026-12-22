@@ -55,7 +55,6 @@ from routers.workflows import router as workflows_router
 from routers.marketing import router as marketing_router
 from routers.leads import router as leads_router
 from routers.campaigns import router as campaigns_router
-from routers.multichannel_campaigns import router as multichannel_campaigns_router
 from routers.marketing_tools import router as marketing_tools_router
 from routers.payments import router as payments_router
 from routers.reminders import router as reminders_router
@@ -128,6 +127,7 @@ from routers.vendors import router as vendors_router
 from routers.product_cost_structures import router as cost_structures_router
 from routers.pa_allocations import router as pa_allocations_router
 from routers.sales_commission import router as sales_commission_router
+from routers.sales_incentive_portal import router as sales_incentive_portal_router
 from routers.cm_earnings import router as cm_earnings_router
 from routers.partner_earnings import router as partner_earnings_router
 from routers.vendor_portal import router as vendor_portal_router
@@ -932,7 +932,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           documents_router, tickets_router, notifications_router, stats_router,
           activity_router, analytics_router, search_router, reports_router, settings_router,
           refunds_router, partner_commissions_router, pdf_reports_router, ai_router,
-          workflows_router, marketing_router, leads_router, campaigns_router, multichannel_campaigns_router, marketing_tools_router,
+          workflows_router, marketing_router, leads_router, campaigns_router, marketing_tools_router,
           payments_router, reminders_router, ai_intel_router, ai_workflow_router, chat_router,
           surveys_router, kb_router, appointments_router,
           timeline_router, case_notes_router, canned_responses_router,
@@ -947,7 +947,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           eligibility_router, eligibility_kb_router, eligibility_profiles_router, eligibility_info_sheet_router, doc_expiry_router, visa_compare_router, share_links_router, audit_insights_router,
           employees_router, departments_router, rbac_admin_router, admin_users_router,
           policy6_router, attendance_router, leaves_router, performance_router, growth_pool_router, hr_admin_router, totp_router, express_sales_router, vendors_router,
-          pa_allocations_router, sales_commission_router,
+          pa_allocations_router, sales_commission_router, sales_incentive_portal_router,
           cm_earnings_router, partner_earnings_router, vendor_portal_router, payouts_router, people_router,
           cockpit_router, website_sync_router, anz_intel_router, public_atlas_router,
           admin_public_pages_router, public_pages_read_router,
