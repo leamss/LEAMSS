@@ -28,7 +28,7 @@ import {
   Trash2, Split, SlidersHorizontal, Layers, Hash, ArrowRightLeft, CheckSquare, Edit, Pencil, QrCode,
   MessageSquareReply, LayoutTemplate, Settings, Key, Shield, Bell, BellOff, Paperclip, PenTool,
   Copy, ClipboardPaste, ExternalLink, Globe, Target, Instagram, Facebook, MessageSquare, Save,
-  CloudDownload, StickyNote, Loader2
+  CloudDownload, StickyNote, Loader2, RotateCcw
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Cell } from 'recharts';
@@ -511,6 +511,88 @@ export default function MyCRM() {
   const [websiteMenuOpen, setWebsiteMenuOpen] = useState(true);
   const [selectedWebsiteCategory, setSelectedWebsiteCategory] = useState('all');
   const [websiteCategoriesData, setWebsiteCategoriesData] = useState({});
+  const [paRefundModal, setPaRefundModal] = useState({
+    open: false,
+    lead: null,
+    amount: 5100,
+    maxAmount: 5100,
+    reason: 'Client requested refund',
+    notes: '',
+    submitting: false,
+  });
+
+  const handleOpenPARefundModal = (lead) => {
+    if (!lead) return;
+    const maxPaid = Number(lead.amount_paid || ((lead.payment_amount && Number(lead.payment_amount) !== 999 && Number(lead.payment_amount) !== 2427) ? lead.payment_amount : 5100)) || 5100;
+    setPaRefundModal({
+      open: true,
+      lead,
+      amount: maxPaid,
+      maxAmount: maxPaid,
+      reason: 'Client requested refund',
+      notes: '',
+      submitting: false,
+    });
+  };
+
+  const handleSubmitPARefund = async (e) => {
+    if (e) e.preventDefault();
+    if (!paRefundModal.lead) return;
+    const leadId = paRefundModal.lead.id || paRefundModal.lead._id || paRefundModal.lead.lead_number;
+    const amt = parseFloat(paRefundModal.amount);
+    if (isNaN(amt) || amt <= 0) {
+      toast.error('Please enter a valid refund amount');
+      return;
+    }
+    if (amt > (paRefundModal.maxAmount || 5100)) {
+      toast.error(`Refund amount cannot exceed ₹${(paRefundModal.maxAmount || 5100).toLocaleString('en-IN')}`);
+      return;
+    }
+    if (!paRefundModal.reason?.trim()) {
+      toast.error('Please select or specify a reason for the refund');
+      return;
+    }
+
+    setPaRefundModal(prev => ({ ...prev, submitting: true }));
+    try {
+      const res = await axios.post(
+        `${API}/leads/${leadId}/request-pa-refund`,
+        {
+          amount: amt,
+          reason: paRefundModal.reason.trim(),
+          notes: paRefundModal.notes.trim()
+        },
+        getAuthHeader()
+      );
+      toast.success(res.data?.message || `Refund request of ₹${amt.toLocaleString('en-IN')} submitted to Admin`);
+      setPaRefundModal({ open: false, lead: null, amount: 5100, maxAmount: 5100, reason: '', notes: '', submitting: false });
+      
+      setLeads(prev => prev.map(l => (l.id === leadId || l.lead_number === leadId) ? {
+        ...l,
+        refund_status: 'refund_initiated',
+        refund_amount: amt,
+        refund_reason: paRefundModal.reason.trim()
+      } : l));
+
+      setSelectedLead(prev => {
+        if (!prev) return null;
+        if (prev.id === leadId || prev.lead_number === leadId) {
+          return {
+            ...prev,
+            refund_status: 'refund_initiated',
+            refund_amount: amt,
+            refund_reason: paRefundModal.reason.trim()
+          };
+        }
+        return prev;
+      });
+      fetchAllCRMData();
+    } catch (err) {
+      console.error('Failed to request PA refund:', err);
+      toast.error(err.response?.data?.detail || 'Failed to submit refund request to Admin');
+      setPaRefundModal(prev => ({ ...prev, submitting: false }));
+    }
+  };
 
   const location = useLocation();
   useEffect(() => {
@@ -964,6 +1046,18 @@ export default function MyCRM() {
       clearInterval(interval);
     };
   }, [selectedLead?.id, selectedLead?.resume_file_id, selectedLead?.resume_url]);
+
+  // Listen for iframe messages (e.g. clicking Replace Resume inside preview card)
+  useEffect(() => {
+    const handleMessage = (e) => {
+      if (e.data?.action === 'TRIGGER_RESUME_REPLACE') {
+        const fileInput = document.getElementById('modal-resume-replace-input');
+        if (fileInput) fileInput.click();
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
 
   // Auto-poll payment status every 5 seconds when lead drawer is open and lead is unpaid
   useEffect(() => {
@@ -2423,12 +2517,17 @@ export default function MyCRM() {
       const assignedToName = String(l.assigned_to_name || '').toLowerCase().trim();
       const assignedSalesPersonName = String(l.assigned_sales_person_name || '').toLowerCase().trim();
 
-      return (
-        (myId && (assignedTo === myId || String(l.assigned_sales_rep_id || '').trim() === myId || String(l.assigned_sales_person_id || '').trim() === myId || String(l.sales_person_id || '').trim() === myId || String(l.created_by || '').trim() === myId || String(l.partner_id || '').trim() === myId || String(l.block_assigned_to || '').trim() === myId)) ||
+      const matchesAssignee = (
+        (myId && (assignedTo === myId || String(l.assigned_sales_rep_id || '').trim() === myId || String(l.assigned_sales_person_id || '').trim() === myId || String(l.sales_person_id || '').trim() === myId || String(l.partner_id || '').trim() === myId || String(l.block_assigned_to || '').trim() === myId)) ||
         (myEmail && (assignedTo.toLowerCase() === myEmail || assignedToEmail === myEmail)) ||
         (myName && (assignedTo.toLowerCase() === myName || assignedToName === myName || assignedSalesPersonName === myName)) ||
         (myFirstName && myFirstName.length >= 3 && (assignedTo.toLowerCase() === myFirstName || assignedToName === myFirstName || assignedSalesPersonName === myFirstName))
       );
+
+      if (matchesAssignee) return true;
+      // Only fallback to created_by if lead is not assigned to someone else
+      if (!assignedTo && myId && String(l.created_by || '').trim() === myId) return true;
+      return false;
     });
   }, [leads, isAdmin, currentUser]);
 
@@ -2544,10 +2643,11 @@ export default function MyCRM() {
           const assignedSalesPersonName = String(l.assigned_sales_person_name || '').toLowerCase().trim();
 
           const isAssignedToMe = (
-            (myId && (assignedTo === myId || String(l.assigned_sales_rep_id || '').trim() === myId || String(l.assigned_sales_person_id || '').trim() === myId || String(l.sales_person_id || '').trim() === myId || String(l.created_by || '').trim() === myId || String(l.partner_id || '').trim() === myId || String(l.block_assigned_to || '').trim() === myId)) ||
+            (myId && (assignedTo === myId || String(l.assigned_sales_rep_id || '').trim() === myId || String(l.assigned_sales_person_id || '').trim() === myId || String(l.sales_person_id || '').trim() === myId || String(l.partner_id || '').trim() === myId || String(l.block_assigned_to || '').trim() === myId)) ||
             (myEmail && (assignedTo.toLowerCase() === myEmail || assignedToEmail === myEmail)) ||
             (myName && (assignedTo.toLowerCase() === myName || assignedToName === myName || assignedSalesPersonName === myName)) ||
-            (myFirstName && myFirstName.length >= 3 && (assignedTo.toLowerCase() === myFirstName || assignedToName === myFirstName || assignedSalesPersonName === myFirstName))
+            (myFirstName && myFirstName.length >= 3 && (assignedTo.toLowerCase() === myFirstName || assignedToName === myFirstName || assignedSalesPersonName === myFirstName)) ||
+            (!assignedTo && myId && String(l.created_by || '').trim() === myId)
           );
           if (!isAssignedToMe) return false;
         }
@@ -6266,6 +6366,27 @@ _Forwarded via LEAMSS CRM_`;
                                     <FileText className="w-3 h-3 text-purple-600" /> Pre-Assessment Report
                                   </Button>
                                 )}
+                                {(lead.payment_status === 'paid' || lead.is_paid || (lead.amount_paid && Number(lead.amount_paid) > 0)) && (
+                                  lead.refund_status === 'refund_initiated' ? (
+                                    <Badge className="bg-amber-50 text-amber-800 border-amber-300 text-[10px] font-semibold flex items-center gap-1" title="Refund request submitted to Admin">
+                                      <Clock className="w-2.5 h-2.5 text-amber-600" /> Refund Pending
+                                    </Badge>
+                                  ) : lead.refund_status === 'refunded' || lead.is_refunded ? (
+                                    <Badge className="bg-slate-100 text-slate-600 border-slate-300 text-[10px] font-semibold flex items-center gap-1">
+                                      <Check className="w-2.5 h-2.5 text-slate-600" /> Refunded
+                                    </Badge>
+                                  ) : (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handleOpenPARefundModal(lead)}
+                                      className="h-7 px-2 text-xs font-semibold text-rose-700 border-rose-300 bg-rose-50/70 hover:bg-rose-100 flex items-center gap-1"
+                                      title="Request Pre-Assessment refund for this client"
+                                    >
+                                      <RotateCcw className="w-3 h-3 text-rose-600" /> Request Refund
+                                    </Button>
+                                  )
+                                )}
                                 <Button
                                   size="sm"
                                   variant="ghost"
@@ -9182,6 +9303,27 @@ _Forwarded via LEAMSS CRM_`;
               <Button size="sm" variant="outline" onClick={() => setShowMeetingModal(true)} className="h-7 text-xs gap-1 bg-white">
                 <Video className="w-3 h-3" /> Meeting
               </Button>
+              {(selectedLead.payment_status === 'paid' || selectedLead.is_paid || (selectedLead.amount_paid && Number(selectedLead.amount_paid) > 0)) && (
+                selectedLead.refund_status === 'refund_initiated' ? (
+                  <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-xs px-2.5 py-1 font-semibold flex items-center gap-1 shadow-xs">
+                    <Clock className="w-3.5 h-3.5 text-amber-600" /> PA Refund Pending Admin
+                  </Badge>
+                ) : selectedLead.refund_status === 'refunded' || selectedLead.is_refunded ? (
+                  <Badge className="bg-slate-200 text-slate-700 border-slate-300 text-xs px-2.5 py-1 font-semibold flex items-center gap-1 shadow-xs">
+                    <Check className="w-3.5 h-3.5 text-slate-600" /> PA Refunded
+                  </Badge>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleOpenPARefundModal(selectedLead)}
+                    className="h-7 text-xs border-rose-300 text-rose-700 bg-rose-50/70 hover:bg-rose-100 font-semibold gap-1 shadow-xs"
+                    title="Request Pre-Assessment refund from Admin"
+                  >
+                    <RotateCcw className="w-3 h-3 text-rose-600" /> Request PA Refund
+                  </Button>
+                )
+              )}
               <Button size="sm" onClick={() => setShowConvertModal(true)} className="h-7 text-xs bg-purple-600 hover:bg-purple-700 text-white gap-1 font-bold ml-auto shadow-sm">
                 <ShieldCheck className="w-3.5 h-3.5" /> Convert to Client
               </Button>
@@ -9825,21 +9967,22 @@ _Forwarded via LEAMSS CRM_`;
                             <button
                               type="button"
                               onClick={() => {
-                                const entered = window.prompt(
-                                  `Enter Razorpay Payment ID for ${selectedLead.name || 'this client'} (e.g. pay_UD1MQ5ta6ArPMi):`,
-                                  selectedLead.razorpay_payment_id && selectedLead.razorpay_payment_id !== '—' && selectedLead.razorpay_payment_id !== '-' ? selectedLead.razorpay_payment_id : ''
+                                const curr = (selectedLead.razorpay_payment_id && selectedLead.razorpay_payment_id !== '—' && selectedLead.razorpay_payment_id !== '-') ? selectedLead.razorpay_payment_id : '';
+                                const enteredId = window.prompt(
+                                  `Enter or link Razorpay Payment ID for ${selectedLead.name || 'client'} (e.g. pay_UD1MQ5ta6ArPMi):`,
+                                  curr
                                 );
-                                if (entered && entered.trim()) {
-                                  handleCheckRazorpayPayment(selectedLead, entered.trim());
+                                if (enteredId && enteredId.trim()) {
+                                  handleCheckRazorpayPayment(selectedLead, enteredId.trim());
                                 }
                               }}
-                              className="text-[10px] text-blue-600 hover:text-blue-800 hover:underline font-semibold flex items-center gap-0.5"
-                              title="Directly enter payment ID to verify"
+                              className="text-[10px] text-blue-600 hover:text-blue-800 font-bold hover:underline cursor-pointer"
+                              title="Enter or link Razorpay Payment ID directly"
                             >
-                              {selectedLead.razorpay_payment_id && selectedLead.razorpay_payment_id !== '—' && selectedLead.razorpay_payment_id !== '-' ? 'Re-verify' : '+ Link Payment ID'}
+                              {(selectedLead.razorpay_payment_id && selectedLead.razorpay_payment_id !== '—' && selectedLead.razorpay_payment_id !== '-') ? 'Re-verify' : '+ Link Payment ID'}
                             </button>
                           </div>
-                          <span className="font-mono text-xs text-slate-800 select-all block">
+                          <span className="font-mono text-xs text-slate-800 select-all block mt-0.5">
                             {selectedLead.razorpay_payment_id || selectedLead.payment_id || '—'}
                           </span>
                         </div>
@@ -9951,6 +10094,27 @@ _Forwarded via LEAMSS CRM_`;
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             {markingPaidId === selectedLead.id ? 'Recording...' : `Mark as Paid (₹${(selectedLead.payment_amount && Number(selectedLead.payment_amount) !== 999 && Number(selectedLead.payment_amount) !== 2427) ? selectedLead.payment_amount : 5100})`}
                           </Button>
+                        )}
+                        {(selectedLead.is_paid || selectedLead.payment_status === 'paid' || (selectedLead.amount_paid && Number(selectedLead.amount_paid) > 0)) && (
+                          selectedLead.refund_status === 'refund_initiated' ? (
+                            <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-xs px-2.5 py-1 font-semibold flex items-center gap-1 shadow-xs">
+                              <Clock className="w-3.5 h-3.5 text-amber-600" /> PA Refund Pending Admin Approval
+                            </Badge>
+                          ) : selectedLead.refund_status === 'refunded' || selectedLead.is_refunded ? (
+                            <Badge className="bg-slate-200 text-slate-700 border-slate-300 text-xs px-2.5 py-1 font-semibold flex items-center gap-1 shadow-xs">
+                              <Check className="w-3.5 h-3.5 text-slate-600" /> PA Refunded
+                            </Badge>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleOpenPARefundModal(selectedLead)}
+                              className="h-7 text-xs border-rose-300 text-rose-700 bg-rose-50/80 hover:bg-rose-100 font-semibold gap-1.5 shadow-xs"
+                              title="Request Pre-Assessment refund for this client"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 text-rose-600" /> Request PA Refund
+                            </Button>
+                          )
                         )}
                         <Button
                           size="sm"
@@ -14102,6 +14266,7 @@ _Forwarded via LEAMSS CRM_`;
                   <Upload className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Replace Resume</span>
                   <input
+                    id="modal-resume-replace-input"
                     type="file"
                     accept=".pdf,.doc,.docx,.txt"
                     className="hidden"
@@ -15646,6 +15811,137 @@ _Forwarded via LEAMSS CRM_`;
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setShowPartnerReportModal(false)}>
               Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ──────────────────────────────────────────────────────────── */}
+      {/* PRE-ASSESSMENT REFUND REQUEST MODAL FOR SALESPERSON */}
+      {/* ──────────────────────────────────────────────────────────── */}
+      <Dialog open={paRefundModal.open} onOpenChange={(open) => {
+        if (!open && !paRefundModal.submitting) {
+          setPaRefundModal(prev => ({ ...prev, open: false, lead: null }));
+        }
+      }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold text-slate-900">
+              <RotateCcw className="w-5 h-5 text-rose-600" /> Request Pre-Assessment Refund
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">
+              Submit a refund request for this client's Pre-Assessment payment directly to Admin for approval.
+            </DialogDescription>
+          </DialogHeader>
+
+          {paRefundModal.lead && (
+            <div className="space-y-4 py-1 text-xs">
+              {/* Client Info Card */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
+                <div>
+                  <div className="font-bold text-slate-900 text-sm">
+                    {paRefundModal.lead.name || paRefundModal.lead.full_name || 'Client'}
+                  </div>
+                  <div className="text-slate-500 text-[11px] mt-0.5">
+                    {paRefundModal.lead.lead_number} • {paRefundModal.lead.email || 'No email registered'}
+                  </div>
+                </div>
+                <Badge className="bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold text-[11px]">
+                  Paid Pre-Assessment
+                </Badge>
+              </div>
+
+              {/* Editable Refund Amount */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="font-semibold text-slate-700">Refund Amount (₹) *</label>
+                  <span className="text-[10px] text-slate-500 font-medium">
+                    Max refundable: ₹{Number(paRefundModal.maxAmount || 5100).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-semibold">₹</span>
+                  <Input
+                    type="number"
+                    min="1"
+                    max={paRefundModal.maxAmount || 5100}
+                    step="1"
+                    value={paRefundModal.amount}
+                    onChange={(e) => setPaRefundModal(prev => ({ ...prev, amount: e.target.value }))}
+                    className="pl-7 h-9 text-sm font-bold text-slate-900 border-slate-300 focus:border-rose-500 focus:ring-rose-500"
+                    placeholder="Enter refund amount"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-400 italic">
+                  Pre-filled with paid fee. You can edit this amount for full or partial refund.
+                </p>
+              </div>
+
+              {/* Reason for Refund */}
+              <div className="space-y-1.5">
+                <label className="font-semibold text-slate-700">Reason for Refund *</label>
+                <Select
+                  value={paRefundModal.reason}
+                  onValueChange={(val) => setPaRefundModal(prev => ({ ...prev, reason: val }))}
+                >
+                  <SelectTrigger className="h-9 text-xs border-slate-300">
+                    <SelectValue placeholder="Select reason" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Client requested refund">Client requested refund</SelectItem>
+                    <SelectItem value="Client not interested in proceeding">Client not interested in proceeding</SelectItem>
+                    <SelectItem value="Ineligible profile (CRS / eligibility requirements not met)">Ineligible profile (CRS / eligibility requirements not met)</SelectItem>
+                    <SelectItem value="Duplicate payment made by client">Duplicate payment made by client</SelectItem>
+                    <SelectItem value="Other / Special approval">Other / Special approval</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Salesperson Remarks / Notes */}
+              <div className="space-y-1.5">
+                <label className="font-semibold text-slate-700">Salesperson Remarks / Notes</label>
+                <Textarea
+                  rows={3}
+                  value={paRefundModal.notes}
+                  onChange={(e) => setPaRefundModal(prev => ({ ...prev, notes: e.target.value }))}
+                  placeholder="Explain why the client is requesting a refund for Admin's review..."
+                  className="text-xs border-slate-300 focus:border-rose-500"
+                />
+              </div>
+
+              {/* Workflow Notice */}
+              <div className="p-2.5 bg-rose-50/70 border border-rose-200 rounded-md text-[11px] text-rose-800 leading-relaxed">
+                <strong>Admin Review Flow:</strong> Upon submission, this request goes straight to Admin's <strong>Refund Manager → PA Refunds</strong>. Once Admin reviews & approves, the exact amount will be deducted from corporate revenue and recorded in Section 4b.
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={paRefundModal.submitting}
+              onClick={() => setPaRefundModal(prev => ({ ...prev, open: false, lead: null }))}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={paRefundModal.submitting}
+              onClick={handleSubmitPARefund}
+              className="bg-rose-600 hover:bg-rose-700 text-white font-semibold flex items-center gap-1.5"
+            >
+              {paRefundModal.submitting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Submitting...
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="w-3.5 h-3.5" /> Submit Request to Admin
+                </>
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

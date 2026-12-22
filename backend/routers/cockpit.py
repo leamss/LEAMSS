@@ -44,6 +44,141 @@ from core.navratri_automation import (
 router = APIRouter(prefix="/cockpit", tags=["Cockpit"])
 
 
+def _render_missing_resume_html(filename: str, reason: str = "upstream_404") -> str:
+    """Generates a clean, branded HTML response when a resume document is missing or 404 from upstream."""
+    clean_fname = filename or "Candidate_Resume.pdf"
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Resume Preview - {clean_fname}</title>
+  <style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{
+      background: #0b1120;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }}
+    .container {{
+      max-width: 520px;
+      width: 100%;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 32px 28px;
+      text-align: center;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+    }}
+    .icon-wrap {{
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 16px;
+      border-radius: 12px;
+      background: rgba(245, 158, 11, 0.15);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+    }}
+    .status-badge {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      color: #fbbf24;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      margin-bottom: 14px;
+    }}
+    h1 {{
+      font-size: 18px;
+      font-weight: 700;
+      color: #ffffff;
+      margin-bottom: 8px;
+    }}
+    p {{
+      font-size: 13px;
+      line-height: 1.6;
+      color: #94a3b8;
+      margin-bottom: 18px;
+    }}
+    .file-card {{
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 22px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-align: left;
+    }}
+    .file-card .icon {{ font-size: 20px; }}
+    .file-card .details {{ min-width: 0; flex: 1; }}
+    .file-card .title {{ font-size: 12px; font-weight: 600; color: #38bdf8; font-family: ui-monospace, monospace; word-break: break-all; }}
+    .file-card .sub {{ font-size: 10px; color: #64748b; margin-top: 2px; }}
+    .steps-box {{
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 14px;
+      text-align: left;
+      font-size: 12px;
+      color: #cbd5e1;
+      margin-bottom: 20px;
+      line-height: 1.5;
+    }}
+    .steps-box strong {{ color: #10b981; }}
+    .footer-note {{
+      font-size: 11px;
+      color: #64748b;
+    }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="icon-wrap">📄</div>
+    <div class="status-badge">Website File Not Found (HTTP 404)</div>
+    <h1>Resume Reference Registered on Website</h1>
+    <p>The candidate registered this resume name on the website portal, but the file was not accessible from the public web server directory.</p>
+    
+    <div class="file-card">
+      <div class="icon">📎</div>
+      <div class="details">
+        <div class="title">{clean_fname}</div>
+        <div class="sub">Linked in Website Database Record</div>
+      </div>
+    </div>
+
+    <div class="steps-box">
+      <strong>How to attach this resume:</strong><br>
+      Click the button below or <strong>Replace Resume</strong> in the top-right header to upload the client's resume file directly into secure CRM database storage.
+    </div>
+
+    <div style="margin-bottom: 22px;">
+      <button type="button" onclick="try { window.parent.postMessage({ action: 'TRIGGER_RESUME_REPLACE' }, '*'); } catch(e){}" style="background: #059669; color: #ffffff; border: none; padding: 11px 24px; font-size: 13px; font-weight: 600; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.3); transition: background 0.15s ease;" onmouseover="this.style.background='#047857'" onmouseout="this.style.background='#059669'">
+        📤 Upload / Replace Resume Now
+      </button>
+    </div>
+
+    <div class="footer-note">LEAMSS Document Vault &bull; Secure Storage</div>
+  </div>
+</body>
+</html>"""
+
+
 async def _proxy_external_resume(url: str, filename: Optional[str] = None) -> Response:
     """Fetches an external resume (e.g. from leamss.com) and streams it inline without X-Frame-Options blocking."""
     import httpx
@@ -52,47 +187,148 @@ async def _proxy_external_resume(url: str, filename: Optional[str] = None) -> Re
 
     clean_url = str(url or "").strip()
     if not clean_url:
-        raise HTTPException(status_code=400, detail="Empty resume URL")
+        return Response(content=_render_missing_resume_html(filename or "resume.pdf"), media_type="text/html", status_code=200)
 
-    if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
-        if clean_url.startswith("/"):
-            clean_url = f"https://leamss.com{clean_url}"
-        else:
-            clean_url = f"https://leamss.com/{clean_url}"
-
-    fname = filename or clean_url.split("/")[-1].split("?")[0] or "resume.pdf"
+    # Clean base filename
+    raw_fname = clean_url.split("/")[-1].split("?")[0] or "resume.pdf"
+    fname = filename or raw_fname
     if not fname.lower().endswith((".pdf", ".doc", ".docx", ".png", ".jpg", ".jpeg")):
         fname = f"{fname}.pdf"
 
+    clean_path = raw_fname.lstrip("/")
+
+    # Build comprehensive candidate URLs to probe on website server
+    candidates = []
+    if clean_url.startswith("http://") or clean_url.startswith("https://"):
+        candidates.append(clean_url)
+    else:
+        candidates.append(f"https://leamss.com/{clean_path}")
+
+    # Additional standard Laravel/WordPress upload paths
+    candidates.extend([
+        f"https://leamss.com/storage/{clean_path}",
+        f"https://leamss.com/storage/resumes/{clean_path}",
+        f"https://leamss.com/uploads/{clean_path}",
+        f"https://leamss.com/uploads/resumes/{clean_path}",
+        f"https://leamss.com/public/storage/resumes/{clean_path}",
+        f"https://leamss.com/public/uploads/resumes/{clean_path}",
+        f"https://leamss.com/storage/app/public/resumes/{clean_path}",
+    ])
+
+    # De-duplicate while preserving order
+    seen_urls = set()
+    urls_to_try = []
+    for u in candidates:
+        if u not in seen_urls:
+            seen_urls.add(u)
+            urls_to_try.append(u)
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; LEAMSS-CRM/3.0; +https://leamss.com)",
+        "Accept": "*/*",
+    }
+
     try:
-        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True, verify=False) as client:
-            resp = await client.get(clean_url)
-            if resp.status_code != 200:
-                _log.warning(f"Upstream resume fetch failed ({resp.status_code}): {clean_url}")
-                raise HTTPException(status_code=resp.status_code, detail=f"Failed to fetch resume: upstream status {resp.status_code}")
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, verify=False, headers=headers) as client:
+            for fetch_url in urls_to_try:
+                try:
+                    resp = await client.get(fetch_url)
+                    if resp.status_code == 200 and len(resp.content) > 0:
+                        content = resp.content
+                        content_type = resp.headers.get("content-type") or "application/pdf"
+                        if fname.lower().endswith(".pdf"):
+                            content_type = "application/pdf"
+                        elif fname.lower().endswith(".docx"):
+                            content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        elif fname.lower().endswith(".doc"):
+                            content_type = "application/msword"
 
-            content = resp.content
-            content_type = resp.headers.get("content-type") or "application/pdf"
-            if fname.lower().endswith(".pdf"):
-                content_type = "application/pdf"
-            elif fname.lower().endswith(".docx"):
-                content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            elif fname.lower().endswith(".doc"):
-                content_type = "application/msword"
-
-            headers = {
-                "Content-Disposition": f'inline; filename="{fname}"',
-                "Content-Type": content_type,
-                "Content-Length": str(len(content)),
-                "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "public, max-age=3600",
-            }
-            return Response(content=content, media_type=content_type, headers=headers)
-    except HTTPException:
-        raise
+                        res_headers = {
+                            "Content-Disposition": f'inline; filename="{fname}"',
+                            "Content-Type": content_type,
+                            "Content-Length": str(len(content)),
+                            "Access-Control-Allow-Origin": "*",
+                            "Cache-Control": "public, max-age=3600",
+                        }
+                        return Response(content=content, media_type=content_type, headers=res_headers)
+                except Exception:
+                    continue
     except Exception as e:
-        _log.error(f"Error proxying resume: {e}")
-        raise HTTPException(status_code=502, detail=f"Failed to proxy resume: {str(e)}")
+        _log.warning(f"Error during HTTP probe for resume {clean_url}: {e}")
+
+    # Fallback: Check MongoDB GridFS across all buckets
+    candidate_buckets = ("bulk_resumes", "resume_files", "assessment_reports", "fs", "resumes", "lead_resumes")
+    for bname in candidate_buckets:
+        try:
+            gfs = AsyncIOMotorGridFSBucket(db, bucket_name=bname)
+            search_or = [
+                {"filename": clean_path},
+                {"filename": fname},
+                {"filename": {"$regex": re.escape(clean_path), "$options": "i"}},
+            ]
+            async for gfile in gfs.find({"$or": search_or}):
+                grid_out = await gfs.open_download_stream(gfile._id)
+                if grid_out:
+                    file_bytes = await grid_out.read()
+                    ctype = (gfile.metadata or {}).get("contentType") or "application/pdf"
+                    return Response(
+                        content=file_bytes,
+                        media_type=ctype,
+                        headers={
+                            "Content-Disposition": f'inline; filename="{gfile.filename or fname}"',
+                            "Content-Type": ctype,
+                            "Content-Length": str(len(file_bytes)),
+                            "Access-Control-Allow-Origin": "*",
+                        }
+                    )
+        except Exception:
+            pass
+
+    # Fallback: Check if lead doc in MongoDB has an alternate resume_file_id
+    try:
+        lead_doc = await db.leads.find_one({
+            "$or": [
+                {"resume_url": {"$regex": re.escape(clean_path), "$options": "i"}},
+                {"resume_path": {"$regex": re.escape(clean_path), "$options": "i"}},
+                {"resume_filename": clean_path},
+                {"resume_filename": fname},
+            ]
+        })
+        if lead_doc and lead_doc.get("resume_file_id"):
+            from bson import ObjectId
+            rfid = str(lead_doc["resume_file_id"]).strip()
+            if ObjectId.is_valid(rfid):
+                roid = ObjectId(rfid)
+                for bname in candidate_buckets:
+                    try:
+                        gfs = AsyncIOMotorGridFSBucket(db, bucket_name=bname)
+                        grid_out = await gfs.open_download_stream(roid)
+                        if grid_out:
+                            file_bytes = await grid_out.read()
+                            ctype = (grid_out.metadata or {}).get("contentType") or "application/pdf"
+                            return Response(
+                                content=file_bytes,
+                                media_type=ctype,
+                                headers={
+                                    "Content-Disposition": f'inline; filename="{grid_out.filename or fname}"',
+                                    "Content-Type": ctype,
+                                    "Content-Length": str(len(file_bytes)),
+                                    "Access-Control-Allow-Origin": "*",
+                                }
+                            )
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    # If all lookups fail, return clean HTML card instead of raw JSON 404
+    html_content = _render_missing_resume_html(fname)
+    return Response(
+        content=html_content,
+        media_type="text/html",
+        status_code=200,
+        headers={"Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*"}
+    )
 
 
 @router.get("/resume-proxy")
@@ -259,15 +495,28 @@ async def get_cockpit_resume(file_id: str):
                 raw_url = lead_doc.get("resume_url") or lead_doc.get("resume_path") or lead_doc.get("resume_link")
                 if raw_url and (str(raw_url).startswith("http://") or str(raw_url).startswith("https://") or "leamss.com" in str(raw_url)):
                     fname = lead_doc.get("resume_filename") or f"{lead_doc.get('name', 'candidate')}_resume.pdf"
-                    return await _proxy_external_resume(str(raw_url), fname)
+                    try:
+                        return await _proxy_external_resume(str(raw_url), fname)
+                    except Exception:
+                        pass
 
-    # Fallback 5: Check GridFS by exact or regex filename match
+    # Fallback 5: Check GridFS by exact or regex filename match, lead name, email, or lead number
     if not grid_out:
+        search_terms = [clean_id]
+        if 'lead_doc' in locals() and lead_doc:
+            for k in ("name", "email", "phone", "lead_number", "resume_filename"):
+                val = str(lead_doc.get(k) or "").strip()
+                if val and val not in search_terms:
+                    search_terms.append(val)
+
         for bname in candidate_buckets:
             try:
                 gfs = AsyncIOMotorGridFSBucket(db, bucket_name=bname)
-                async for gfile in gfs.find({"$or": [{"filename": clean_id}, {"filename": {"$regex": re.escape(clean_id), "$options": "i"}}]}):
-                    grid_out = await gfs.open_download_stream(gfile._id)
+                for term in search_terms:
+                    async for gfile in gfs.find({"$or": [{"filename": term}, {"filename": {"$regex": re.escape(term), "$options": "i"}}]}):
+                        grid_out = await gfs.open_download_stream(gfile._id)
+                        if grid_out:
+                            break
                     if grid_out:
                         break
                 if grid_out:
@@ -276,7 +525,15 @@ async def get_cockpit_resume(file_id: str):
                 pass
 
     if not grid_out:
-        raise HTTPException(status_code=404, detail="Requested document or report not found")
+        fname = clean_id or "document.pdf"
+        if not fname.lower().endswith((".pdf", ".doc", ".docx", ".png", ".jpg", ".jpeg")):
+            fname = f"{fname}.pdf"
+        return Response(
+            content=_render_missing_resume_html(fname),
+            media_type="text/html",
+            status_code=200,
+            headers={"Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*"}
+        )
 
     filename = grid_out.filename or "document.pdf"
     content_type = (grid_out.metadata or {}).get("contentType") or "application/pdf"
