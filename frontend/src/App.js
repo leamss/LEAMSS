@@ -381,6 +381,11 @@ function App() {
               <CompanyTargetExpenses />
             </RequirePermission>
           } />
+          <Route path="/portal/performance" element={
+            <RequirePermission anyOf={['employee.view.all', 'user.view.all', 'system.view.all', 'target.view.own']} allowRoles={['admin_owner', 'admin', 'super_admin', 'case_manager', 'sales_executive', 'sr_sales_executive', 'sales_head', 'sales_manager', 'salesperson']}>
+              <Navigate to="/admin/employees?tab=sales-performance" replace />
+            </RequirePermission>
+          } />
           <Route path="/sales/dashboard" element={
             <RequirePermission anyOf={['pa.create.own', 'pa.view.own']}>
               <SalesDashboard />

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
 import DashboardShell from '@/components/DashboardShell';
@@ -20,6 +20,9 @@ const API = `${BACKEND_URL}/api`;
 
 export default function CompanyTargetExpenses() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const isGrowthPool = location.pathname.includes('growth-pool');
+  const activeSidebarTab = isGrowthPool ? 'hub-growth-pool' : 'nav-company-target';
   const currentUser = JSON.parse(localStorage.getItem('user') || '{}');
   const userRole = String(currentUser?.role || '').toLowerCase();
   const userRbacRole = String(currentUser?.rbac_role || '').toLowerCase();
@@ -441,14 +444,14 @@ export default function CompanyTargetExpenses() {
       items: [
         { id: 'hub-home', icon: Home, label: 'Hub Home', onClick: () => navigate('/admin/employees') },
         { id: 'hub-performance', icon: Award, label: 'Performance Scorecard', onClick: () => navigate('/portal/performance') },
-        { id: 'hub-growth-pool', icon: Scale, label: 'Growth Pool (30:70)', onClick: () => navigate('/admin/company-target') },
+        { id: 'hub-growth-pool', icon: Scale, label: 'Growth Pool (30:70)', onClick: () => navigate('/portal/growth-pool') },
       ],
     },
     {
       groupLabel: 'Admin & HR',
       defaultOpen: true,
       items: [
-        { id: 'nav-company-target', icon: Target, label: 'Company Target & NRR', onClick: () => {} },
+        { id: 'nav-company-target', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
         { id: 'nav-hr-analytics', icon: BarChart3, label: 'HR Analytics', onClick: () => navigate('/admin/hr/analytics') },
         { id: 'nav-leave-approvals', icon: CheckSquare, label: 'Leave Approvals', onClick: () => navigate('/portal/leave-approvals') },
         { id: 'nav-attendance-report', icon: Clock, label: 'Attendance Report', onClick: () => navigate('/admin/workforce-report') },
@@ -542,8 +545,8 @@ export default function CompanyTargetExpenses() {
       user={currentUser}
       roleLabel="Admin Portal"
       navGroups={navGroups}
-      activeTab="nav-company-target"
-      pageTitle="Company Target & NRR"
+      activeTab={activeSidebarTab}
+      pageTitle={isGrowthPool ? 'Growth Pool (30:70)' : 'Company Target & NRR'}
       onLogout={() => { localStorage.removeItem('token'); localStorage.removeItem('user'); navigate('/'); }}
     >
       <div className="max-w-7xl mx-auto px-4 md:px-6 py-5 space-y-5" data-testid="company-target-expenses-page">
