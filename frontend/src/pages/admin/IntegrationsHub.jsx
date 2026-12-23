@@ -233,6 +233,16 @@ const PROVIDER_METADATA = {
     tagline: 'Accept cross-border consultation payments in USD, AUD, CAD, and GBP from clients abroad.',
     statusType: 'connect'
   },
+  axis_bank: {
+    key: 'axis_bank',
+    name: 'Axis Bank (Neo for Corporate)',
+    category: 'payments',
+    icon: Building2,
+    color: 'bg-[#800020]',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200',
+    tagline: 'Link Axis Corporate Current Account for live balance, transaction reconciliation, and automated settlement tracking.',
+    statusType: 'connect'
+  },
   quickbooks: {
     key: 'quickbooks',
     name: 'QuickBooks Accounting',
@@ -1691,6 +1701,81 @@ function sendToLeamss(payload) {
                   </div>
                 )}
 
+                {/* Axis Bank Neo Corporate Fields */}
+                {activeProvider === 'axis_bank' && (
+                  <div className="space-y-3">
+                    <div className="p-2.5 bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 rounded-lg text-xs text-rose-800 dark:text-rose-300">
+                      <p className="font-semibold flex items-center gap-1.5">
+                        <Building2 className="h-4 w-4 text-[#800020]" />
+                        Axis Bank Corporate API & Connected Banking
+                      </p>
+                      <p className="text-[11px] mt-0.5 opacity-90">
+                        Connect your Neo for Corporate current account. Real-time balance and transactions will reconcile with your payment ledger.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs font-medium">Corporate ID (Corp ID)</Label>
+                        <Input
+                          placeholder="e.g. LADHANIEDU or Corp Code"
+                          value={formData.credentials.corporate_id || ''}
+                          onChange={(e) => setFormData(f => ({ ...f, credentials: { ...f.credentials, corporate_id: e.target.value } }))}
+                          className="h-8 text-xs mt-1"
+                          data-testid="axis-corp-id-input"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-medium">Account Number</Label>
+                        <Input
+                          placeholder="924020021437590"
+                          value={formData.credentials.account_number || ''}
+                          onChange={(e) => setFormData(f => ({ ...f, credentials: { ...f.credentials, account_number: e.target.value } }))}
+                          className="h-8 text-xs mt-1"
+                          data-testid="axis-account-num-input"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs font-medium">Client ID / Channel ID</Label>
+                        <Input
+                          placeholder="Client ID from Axis API Portal"
+                          value={formData.credentials.client_id || ''}
+                          onChange={(e) => setFormData(f => ({ ...f, credentials: { ...f.credentials, client_id: e.target.value } }))}
+                          className="h-8 text-xs mt-1"
+                          data-testid="axis-client-id-input"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-medium">Client Secret / API Key</Label>
+                        <Input
+                          type="password"
+                          placeholder="••••••••••••••••"
+                          value={formData.credentials.client_secret || ''}
+                          onChange={(e) => setFormData(f => ({ ...f, credentials: { ...f.credentials, client_secret: e.target.value } }))}
+                          className="h-8 text-xs mt-1"
+                          data-testid="axis-client-secret-input"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <Label className="text-xs font-medium">Encryption Key / Checksum Secret</Label>
+                      <Input
+                        type="password"
+                        placeholder="Public certificate key or checksum secret"
+                        value={formData.credentials.encryption_key || ''}
+                        onChange={(e) => setFormData(f => ({ ...f, credentials: { ...f.credentials, encryption_key: e.target.value } }))}
+                        className="h-8 text-xs mt-1"
+                        data-testid="axis-encryption-key-input"
+                      />
+                      <p className="text-[10px] text-slate-400 mt-1">Used for bank-grade SHA256/RSA signature validation on account statements.</p>
+                    </div>
+                  </div>
+                )}
+
                 {/* Slack Fields */}
                 {activeProvider === 'slack' && (
                   <div className="space-y-3">
@@ -1875,7 +1960,7 @@ function sendToLeamss(payload) {
                 )}
 
                 {/* Generic / Approved Request Tools (Apollo.io, HubSpot, ActiveCampaign, QuickBooks, etc.) */}
-                {!['zoho', 'sheets', 'google_sheets', 'facebook', 'meta', 'google_ads', 'instagram', 'linkedin', 'whatsapp_business', 'google_gmail', 'google_calendar', 'calendly', 'zoom', 'razorpay', 'cashfree', 'paypal', 'slack', 'zapier', 'make', 'rest_api', 'webhooks', 'google_drive', 'analytics4', 'search_console', 'leamss_ai'].includes(activeProvider) && (
+                {!['zoho', 'sheets', 'google_sheets', 'facebook', 'meta', 'google_ads', 'instagram', 'linkedin', 'whatsapp_business', 'google_gmail', 'google_calendar', 'calendly', 'zoom', 'razorpay', 'cashfree', 'paypal', 'axis_bank', 'slack', 'zapier', 'make', 'rest_api', 'webhooks', 'google_drive', 'analytics4', 'search_console', 'leamss_ai'].includes(activeProvider) && (
                   <div className="space-y-3">
                     <div className="bg-emerald-50 dark:bg-emerald-950/30 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 text-xs">
                       <p className="font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
