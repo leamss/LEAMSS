@@ -82,15 +82,26 @@ def _build_qr_payload(secret: str, email: str) -> tuple[str, str]:
     return uri, f"data:image/png;base64,{qr_b64}"
 
 
+def _is_log_active(log_doc: Optional[Dict[str, Any]]) -> bool:
+    if not log_doc:
+        return False
+    sessions = log_doc.get("sessions") or []
+    if sessions:
+        return any(s.get("punch_in_at") and not s.get("punch_out_at") for s in sessions if isinstance(s, dict))
+    return bool(log_doc.get("punch_in_at") and not log_doc.get("punch_out_at"))
+
+
 async def _get_shift_mfa_state(user: Dict[str, Any]) -> Dict[str, Any]:
-    user_id = user["id"]
+    user_refs = [str(x).strip() for x in (user.get("id"), user.get("employee_id"), user.get("email")) if x and str(x).strip()]
     today_str = now_ist().strftime("%Y-%m-%d")
-    log = await attendance_logs_col.find_one({"user_id": user_id, "date": today_str})
+    logs = await attendance_logs_col.find({"user_id": {"$in": user_refs}, "date": today_str}).sort("created_at", -1).to_list(20)
+    active_log = next((l for l in logs if _is_log_active(l)), None)
+    log = active_log or (logs[0] if logs else None)
 
     is_admin_exempt = _is_admin(user)
     requires_punch_in = (user.get("user_type", "internal") == "internal") and not is_admin_exempt
-    is_shift_active = bool(log and log.get("punch_in_at") and not log.get("punch_out_at"))
-    is_punched_out = bool(log and log.get("punch_out_at"))
+    is_shift_active = bool(active_log)
+    is_punched_out = bool(log and not is_shift_active and log.get("punch_out_at"))
 
     mfa_enabled = user.get("two_fa_required") is not False
     totp_configured = bool(user.get("two_fa_enabled") and user.get("two_fa_secret"))
