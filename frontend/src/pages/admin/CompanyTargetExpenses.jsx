@@ -441,7 +441,7 @@ export default function CompanyTargetExpenses() {
       items: [
         { id: 'hub-home', icon: Home, label: 'Hub Home', onClick: () => navigate('/admin/employees') },
         { id: 'hub-performance', icon: Award, label: 'Performance Scorecard', onClick: () => navigate('/portal/performance') },
-        { id: 'hub-growth-pool', icon: Scale, label: 'Growth Pool (30:70)', onClick: () => navigate('/portal/growth-pool') },
+        { id: 'hub-growth-pool', icon: Scale, label: 'Growth Pool (30:70)', onClick: () => navigate('/admin/company-target') },
       ],
     },
     {
@@ -610,7 +610,11 @@ export default function CompanyTargetExpenses() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => navigate('/portal/growth-pool')}
+              onClick={() => {
+                const el = document.getElementById('quarterly-target-panel');
+                if (el) el.scrollIntoView({ behavior: 'smooth' });
+                else navigate('/admin/company-target');
+              }}
               className="h-9 text-xs font-semibold border-slate-300"
             >
               View Growth Pool (30:70) →
