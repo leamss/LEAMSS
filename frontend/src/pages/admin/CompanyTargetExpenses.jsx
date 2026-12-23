@@ -622,24 +622,24 @@ export default function CompanyTargetExpenses() {
         ) : (
           <>
             {/* Corporate Live Financial Health & Statutory P&L Banner */}
-            <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-700/80" data-testid="live-financial-pnl-strip">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-700/60">
+            <div className="bg-white text-slate-900 rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200" data-testid="live-financial-pnl-strip">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <div className="flex items-center gap-2.5">
-                  <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                  <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200">
                     <Landmark className="h-5 w-5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-black text-white">Live Company Financial Calculations &amp; Axis Bank Reconciliation</h2>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Live Auto-Reconciled</span>
+                      <h2 className="text-sm font-black text-slate-900">Live Company Financial Calculations &amp; Axis Bank Reconciliation</h2>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">Live Auto-Reconciled</span>
                     </div>
-                    <p className="text-[11px] text-slate-300 mt-0.5">
+                    <p className="text-[11px] text-slate-500 mt-0.5">
                       Deduplicating Client Collections • Exact Gateway Cut (2% MDR + 18% GST) • Net in Axis Bank Dombivali East • Partner Inflows
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <Badge className={`px-3 py-1 text-xs font-black uppercase tracking-wider shadow-xs ${isCompanyProfitable ? 'bg-emerald-500 text-slate-950' : 'bg-rose-500 text-white'}`}>
+                  <Badge className={`px-3 py-1 text-xs font-black uppercase tracking-wider shadow-2xs ${isCompanyProfitable ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'}`}>
                     {isCompanyProfitable ? '● Company Net Profit' : '● Company Net Deficit / Loss'}
                   </Badge>
                 </div>
@@ -647,54 +647,54 @@ export default function CompanyTargetExpenses() {
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5 pt-3.5">
                 {/* Gross Collections */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Gross Collections</div>
-                  <div className="text-base font-black font-mono text-white mt-1">₹{grossCollections.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{clientPayments.length} Client Txns</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Gross Collections</div>
+                  <div className="text-base font-black font-mono text-slate-900 mt-1">₹{grossCollections.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">{clientPayments.length} Client Txns</div>
                 </div>
 
                 {/* Gateway Cut (MDR + GST) */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Gateway Cut (MDR + GST)</div>
-                  <div className="text-base font-black font-mono text-rose-300 mt-1">−₹{totalGatewayCuts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Razorpay Fee &amp; GST</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-rose-600 uppercase tracking-wider">Gateway Cut (MDR + GST)</div>
+                  <div className="text-base font-black font-mono text-rose-600 mt-1">−₹{totalGatewayCuts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">Razorpay Fee &amp; GST</div>
                 </div>
 
                 {/* Client Refunds Deducted */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">Refunds Deducted</div>
-                  <div className="text-base font-black font-mono text-amber-300 mt-1">−₹{refundsDeducted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{refundsList.length} Approved Claim{refundsList.length === 1 ? '' : 's'}</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">Refunds Deducted</div>
+                  <div className="text-base font-black font-mono text-amber-600 mt-1">−₹{refundsDeducted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">{refundsList.length} Approved Claim{refundsList.length === 1 ? '' : 's'}</div>
                 </div>
 
                 {/* Actual Revenue (Net in Axis Bank minus Refunds) */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Actual Net Revenue</div>
-                  <div className="text-base font-black font-mono text-emerald-300 mt-1">₹{actualNetRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Net Inward − Refunds</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider">Actual Net Revenue</div>
+                  <div className="text-base font-black font-mono text-emerald-700 mt-1">₹{actualNetRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">Net Inward − Refunds</div>
                 </div>
 
                 {/* Partner Inflows */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-sky-400 uppercase tracking-wider">Partner Receipts</div>
-                  <div className="text-base font-black font-mono text-sky-300 mt-1">+₹{partnerInflows.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{partnerPayments.length} Partner Inflows</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-sky-600 uppercase tracking-wider">Partner Receipts</div>
+                  <div className="text-base font-black font-mono text-sky-700 mt-1">+₹{partnerInflows.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">{partnerPayments.length} Partner Inflows</div>
                 </div>
 
                 {/* Total Automated Expenses */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Automated Expenses</div>
-                  <div className="text-base font-black font-mono text-rose-300 mt-1">₹{totalExpenses.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Salaries, PF, Rent, Ops</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-rose-600 uppercase tracking-wider">Automated Expenses</div>
+                  <div className="text-base font-black font-mono text-rose-600 mt-1">₹{totalExpenses.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">Salaries, PF, Rent, Ops</div>
                 </div>
 
                 {/* Actual Net Profit / Loss */}
-                <div className={`border rounded-xl p-3 ${isCompanyProfitable ? 'bg-emerald-950/50 border-emerald-500/60' : 'bg-rose-950/50 border-rose-500/60'}`}>
-                  <div className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">Net Profit / Loss</div>
-                  <div className={`text-base sm:text-lg font-black font-mono mt-1 ${isCompanyProfitable ? 'text-emerald-400' : 'text-rose-400'}`}>
+                <div className={`border rounded-xl p-3 ${isCompanyProfitable ? 'bg-emerald-50/90 border-emerald-300' : 'bg-rose-50/90 border-rose-300'}`}>
+                  <div className={`text-[10px] font-bold uppercase tracking-wider ${isCompanyProfitable ? 'text-emerald-800' : 'text-rose-800'}`}>Net Profit / Loss</div>
+                  <div className={`text-base sm:text-lg font-black font-mono mt-1 ${isCompanyProfitable ? 'text-emerald-700' : 'text-rose-700'}`}>
                     {isCompanyProfitable ? '+' : ''}₹{companyNetProfitLoss.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </div>
-                  <div className="text-[10px] text-slate-300 font-mono mt-0.5">
+                  <div className={`text-[10px] font-mono mt-0.5 ${isCompanyProfitable ? 'text-emerald-600' : 'text-rose-600'}`}>
                     {isCompanyProfitable ? 'Company Profitable' : 'Carried Forward Loss'}
                   </div>
                 </div>
