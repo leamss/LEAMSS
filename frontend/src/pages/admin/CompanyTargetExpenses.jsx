@@ -488,6 +488,11 @@ export default function CompanyTargetExpenses() {
   const gateMet = Boolean(nrr.nrr_gate_met);
   const isLocked = Boolean(nrr.is_locked || ['finance_verified', 'approved', 'paid'].includes(poolDetail?.status));
 
+  const partnerPayments = nrr.partner_payments || [];
+  const clientPayments = nrr.client_payments || [];
+  const refundsList = nrr.refunds_list || [];
+  const axisBankSummary = nrr.axis_bank_summary || {};
+
   // Live Company Financial Calculations & Deductions
   const actualClientGross = clientPayments.reduce((acc, p) => acc + (Number(p.gross_amount) || 0), 0);
   const grossCollections = actualClientGross > 0 ? actualClientGross : Number(nrr.live_total_revenue || nrr.gross_collections || liveTotalRevenue || 0);
@@ -496,10 +501,6 @@ export default function CompanyTargetExpenses() {
   const totalGstOnFee = Number(nrr.total_gst_on_fee ?? nrr.total_gst_liability ?? 0);
   const actualNetRevenue = Number(nrr.actual_net_revenue_ex_gst ?? (grossCollections - totalGatewayCuts - refundsDeducted));
   const partnerInflows = Number(nrr.partner_payments_received ?? 0);
-  const partnerPayments = nrr.partner_payments || [];
-  const clientPayments = nrr.client_payments || [];
-  const refundsList = nrr.refunds_list || [];
-  const axisBankSummary = nrr.axis_bank_summary || {};
   const companyNetProfitLoss = Number(nrr.company_net_profit_loss ?? ((actualNetRevenue + partnerInflows) - totalExpenses));
   const isCompanyProfitable = companyNetProfitLoss >= 0;
 
