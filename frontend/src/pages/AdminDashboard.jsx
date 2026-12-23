@@ -18,7 +18,7 @@ import {
   Search, DollarSign, TrendingUp, CheckCircle, XCircle, Clock,
   MessageSquare, Filter, Calendar, RefreshCw, AlertTriangle, Copy, Mail, Gift,
   Menu, X, Bell, Loader2, CreditCard, BarChart3, Activity, Megaphone,
-  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Building2
+  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, ShieldOff, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Building2
 } from 'lucide-react';
 import BulkOperations from '@/pages/BulkOperations';
 import SLATracker from '@/pages/SLATracker';
@@ -447,6 +447,17 @@ const AdminDashboard = () => {
       const msg = error?.response?.data?.detail || error?.message || 'Unknown error';
       console.error('Impersonate failed:', error);
       toast.error(`Failed to impersonate: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+    }
+  };
+
+  const handleResetUserMFA = async (targetUser) => {
+    if (!window.confirm(`Remove MFA / 2FA verification requirement for ${targetUser.name}?`)) return;
+    try {
+      await axios.post(`${API}/users/${targetUser.id}/reset-mfa`, {}, getAuthHeader());
+      toast.success(`MFA / 2FA verification removed for ${targetUser.name}`);
+      setAllUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, two_fa_enabled: false, two_fa_required: false } : u));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to remove MFA');
     }
   };
 
@@ -1208,6 +1219,7 @@ const AdminDashboard = () => {
     resetSelections();
   } },
     { id: 'pipeline-cockpit', icon: Zap, label: '⚡ Pipeline Cockpit', onClick: () => navigate('/admin/cockpit') },
+    { id: 'sales-incentive-top', icon: IndianRupee, label: '💰 Sales Incentive Hub (Policy v1.1)', onClick: () => navigate('/admin/sales/commissions') },
     { id: 'atlas-search-top', icon: Globe, label: '🇦🇺 Migration Atlas', onClick: () => navigate('/admin/atlas/search') },
     { id: 'atlas-audit-top', icon: BarChart3, label: '📊 Atlas — Coverage Audit', onClick: () => navigate('/admin/anz-intel/audit') },
     {
@@ -1215,11 +1227,13 @@ const AdminDashboard = () => {
       defaultOpen: true,
       items: [
         { id: 'revenue-dashboard', icon: BarChart3, label: 'Revenue Dashboard', onClick: () => { setActiveTab('revenue-dashboard'); resetSelections(); } },
+        { id: 'sales-commissions-sf', icon: IndianRupee, label: 'Sales Incentive Hub (Policy v1.1)', onClick: () => navigate('/admin/sales/commissions') },
         { id: 'axis-bank-ledger', icon: Building2, label: 'Axis Bank & Payment Ledger', onClick: () => { setActiveTab('axis-bank-ledger'); resetSelections(); } },
+        { id: 'company-target-admin', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
         { id: 'refund-manager', icon: XCircle, label: 'Refund Manager', onClick: () => { setActiveTab('refund-manager'); resetSelections(); } },
         { id: 'reminders', icon: Bell, label: 'Payment Reminders', onClick: () => { setActiveTab('reminders'); resetSelections(); } },
         { id: 'total-sales', icon: TrendingUp, label: 'Sales Report', onClick: () => { setActiveTab('total-sales'); resetSelections(); } },
-        { id: 'finance-center-link', icon: DollarSign, label: 'Commissions (→ Finance)', onClick: () => navigate('/admin/finance') },
+        { id: 'partner-commissions-link', icon: DollarSign, label: 'Partner Commissions', onClick: () => { setActiveTab('commissions'); resetSelections(); } },
         { id: 'revenue-forecast', icon: TrendingUp, label: 'Revenue Forecast', onClick: () => { setActiveTab('revenue-forecast'); resetSelections(); } },
         { id: 'commission-analytics-link', icon: DollarSign, label: 'Analytics (→ Finance)', onClick: () => navigate('/admin/finance') },
       ]
@@ -1294,6 +1308,7 @@ const AdminDashboard = () => {
         { id: 'vendor-categories', icon: Layers, label: 'Vendor Categories', onClick: () => navigate('/admin/vendors/categories') },
         { id: 'allocations', icon: IndianRupee, label: 'Cost Allocations', onClick: () => navigate('/admin/allocations') },
         { id: 'finance', icon: TrendingUp, label: 'Finance Center', onClick: () => navigate('/admin/finance') },
+        { id: 'sales-commissions-hub', icon: IndianRupee, label: 'Sales Commissions & Incentives', onClick: () => navigate('/admin/sales/commissions') },
         { id: 'commission-slabs', icon: Trophy, label: 'Commission Slabs', onClick: () => navigate('/admin/sales/commission-slabs') },
         { id: 'payouts', icon: Briefcase, label: 'Payout Queue', onClick: () => navigate('/admin/payouts') },
         // Phase 4C Unification — Cost Structures has been merged into Products (System → Products).
@@ -1795,6 +1810,25 @@ const AdminDashboard = () => {
           {/* Commissions Tab */}
           {activeTab === 'commissions' && (
             <div className="space-y-6" data-testid="commissions-content">
+              {/* Sales Team Policy v1.1 Quick Access Banner */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-gradient-to-r from-emerald-50 via-teal-50 to-sky-50 border border-emerald-200 rounded-xl shadow-sm">
+                <div>
+                  <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                    <IndianRupee className="h-4 w-4 text-emerald-600" />
+                    Internal Sales Team Incentive Hub (Policy LEAMSS-HR-09 v1.1)
+                  </h4>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    View full team calculations: PR bands, 50:50 staging, 30-day hold countdown, maker-checker approvals, and 180-day refund clawbacks.
+                  </p>
+                </div>
+                <Button
+                  onClick={() => navigate('/admin/sales/commissions')}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs shrink-0"
+                >
+                  Open Sales Incentive Center →
+                </Button>
+              </div>
+
               {/* Filters Card */}
               <Card className="p-6">
                 <h3 className="text-lg font-semibold mb-4 text-slate-800 flex items-center gap-2">
@@ -2538,29 +2572,50 @@ const AdminDashboard = () => {
                   <UserPlus className="mr-2 h-4 w-4" />Create User
                 </Button>
               </div>
-              {['admin', 'case_manager', 'partner', 'client'].map(role => {
-                const roleUsers = filteredUsers.filter(u => u.role === role);
-                if (roleUsers.length === 0) return null;
+              {[
+                { id: 'admin', title: 'Administrators', filter: u => u.role === 'admin' || u.role === 'admin_owner' || u.role === 'super_admin' },
+                { id: 'employee', title: 'Employees & Team Members', filter: u => u.user_type === 'internal' || u.employee_id || (!['admin', 'admin_owner', 'super_admin', 'case_manager', 'partner', 'client'].includes(u.role)) },
+                { id: 'case_manager', title: 'Case Managers', filter: u => u.role === 'case_manager' && u.user_type !== 'internal' && !u.employee_id },
+                { id: 'partner', title: 'Partners', filter: u => u.role === 'partner' },
+                { id: 'client', title: 'Clients', filter: u => u.role === 'client' },
+              ].map(group => {
+                const groupUsers = filteredUsers.filter(group.filter);
+                if (groupUsers.length === 0) return null;
                 return (
-                  <Card key={role} className="p-6" data-testid={`users-${role}`}>
-                    <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800">
-                      {role === 'case_manager' ? 'Case Managers' : role === 'admin' ? 'Administrators' : `${role}s`}
-                      <Badge className="ml-2 bg-slate-100 text-slate-600">{roleUsers.length}</Badge>
+                  <Card key={group.id} className="p-6" data-testid={`users-${group.id}`}>
+                    <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800 flex items-center justify-between">
+                      <span>{group.title}</span>
+                      <Badge className="ml-2 bg-slate-100 text-slate-600">{groupUsers.length}</Badge>
                     </h3>
                     <div className="space-y-3">
-                      {roleUsers.map((usr) => (
-                        <div key={usr.id} className="flex justify-between items-center p-3 border rounded-lg hover:bg-slate-50">
+                      {groupUsers.map((usr) => (
+                        <div key={usr.id} className="flex flex-col sm:flex-row sm:justify-between sm:items-center p-3 border rounded-lg hover:bg-slate-50 gap-2">
                           <div>
-                            <p className="font-medium text-slate-800">
-                              {usr.name}
-                            </p>
-                            <p className="text-sm text-slate-600">{usr.email}</p>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="font-medium text-slate-800">{usr.name}</p>
+                              {usr.employee_id && <Badge variant="outline" className="text-[10px] font-mono">{usr.employee_id}</Badge>}
+                              <Badge className="bg-teal-50 text-teal-700 text-[10px]">{usr.designation || usr.rbac_role || usr.role}</Badge>
+                              {(usr.two_fa_enabled || usr.two_fa_required) && (
+                                <Badge className="bg-amber-100 text-amber-800 text-[10px]">2FA Active</Badge>
+                              )}
+                            </div>
+                            <p className="text-sm text-slate-600">{usr.email} {usr.department ? `· ${usr.department}` : ''}</p>
                           </div>
-                          <div className="flex gap-2">
-                            {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
-                            {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
+                          <div className="flex gap-2 items-center flex-wrap">
+                            {(usr.two_fa_enabled || usr.two_fa_required) && (
+                              <Button onClick={() => handleResetUserMFA(usr)} size="sm" variant="outline" className="text-amber-700 border-amber-300 hover:bg-amber-50 text-xs" title="Remove MFA / 2FA verification">
+                                <ShieldOff className="h-3.5 w-3.5 mr-1" />Remove MFA
+                              </Button>
+                            )}
+                            {usr.role !== 'admin' && usr.role !== 'admin_owner' && usr.role !== 'super_admin' && (
+                              <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)">
+                                <Eye className="h-4 w-4 mr-1" />Switch
+                              </Button>
+                            )}
                             <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
-                            {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>}
+                            {usr.role !== 'admin' && usr.role !== 'admin_owner' && usr.role !== 'super_admin' && (
+                              <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>
+                            )}
                           </div>
                         </div>
                       ))}

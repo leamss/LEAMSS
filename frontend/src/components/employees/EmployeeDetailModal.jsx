@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { User, Shield, Activity, Edit, X, UserCheck, UserX, KeyRound, ArrowRight, Eye, History, Mail, Link2, Copy } from 'lucide-react';
+import { User, Shield, ShieldOff, ArrowRightLeft, Activity, Edit, X, UserCheck, UserX, KeyRound, ArrowRight, Eye, History, Mail, Link2, Copy } from 'lucide-react';
 import DashboardPreviewModal from './DashboardPreviewModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -143,6 +143,50 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
     }
   };
 
+  const handleResetMFA = async () => {
+    if (!window.confirm(`Remove MFA / 2FA verification requirement for ${user.name}?`)) return;
+    try {
+      await axios.post(`${API}/employees/${employeeId}/reset-mfa`, {}, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success(`MFA / 2FA verification removed for ${user.name}`);
+      setUser(u => ({ ...u, two_fa_enabled: false, two_fa_required: false }));
+      if (onUpdated) onUpdated();
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Failed to remove MFA';
+      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    }
+  };
+
+  const handleSwitchAccount = async () => {
+    try {
+      const currentToken = localStorage.getItem('token');
+      const currentUser = localStorage.getItem('user');
+      localStorage.setItem('admin_token', currentToken);
+      localStorage.setItem('admin_user', currentUser);
+
+      const res = await axios.post(`${API}/auth/impersonate/${employeeId}`, {}, { headers: { Authorization: `Bearer ${token}` } });
+      localStorage.setItem('token', res.data.token);
+      localStorage.setItem('user', JSON.stringify(res.data.user));
+
+      const u = res.data.user;
+      const routes = {
+        admin: '/admin', admin_owner: '/admin',
+        partner: '/partner',
+        case_manager: '/case-manager',
+        client: '/client',
+        sales_executive: '/sales/dashboard',
+        sr_sales_executive: '/sales/dashboard',
+        sales_manager: '/sales/dashboard',
+        sales_head: '/sales/dashboard',
+      };
+      const target = routes[u.role] || routes[u.rbac_role] || '/portal/welcome';
+      toast.success(`Switched to ${user.name}'s account`);
+      setTimeout(() => { window.location.assign(target); }, 100);
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Failed to switch account';
+      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    }
+  };
+
   const copyText = (txt) => { navigator.clipboard.writeText(txt); toast.success('Copied!'); };
 
   if (!user) {
@@ -171,12 +215,20 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
               <p className="text-slate-600 text-sm mt-1">{user.designation || user.rbac_role} · {user.department || 'No dept'}</p>
               <p className="text-slate-500 text-xs mt-0.5">{user.email} · {user.mobile || 'No mobile'}</p>
             </div>
-            <div className="flex gap-1">
+            <div className="flex gap-1 items-center flex-wrap">
+              <Button size="sm" onClick={handleSwitchAccount} className="bg-[#2a777a] hover:bg-[#236466] text-white" title="Switch to this employee account">
+                <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Switch
+              </Button>
               <Button variant="outline" size="sm" onClick={() => setShowPreview(true)} className="text-amber-600 border-amber-200" data-testid="view-dashboard-btn">
                 <Eye className="h-3.5 w-3.5 mr-1" /> View Dashboard
               </Button>
               {canManage && (
                 <>
+                  {(user.two_fa_enabled || user.two_fa_required) && (
+                    <Button variant="outline" size="sm" onClick={handleResetMFA} className="text-amber-700 border-amber-300 hover:bg-amber-50" title="Remove / Reset MFA verification">
+                      <ShieldOff className="h-3.5 w-3.5 mr-1" /> Remove MFA
+                    </Button>
+                  )}
                   <Button variant="outline" size="sm" onClick={() => setResetPwdDialog({ open: true, delivery: 'show_once', reason: '' })} data-testid="reset-pwd-btn"><KeyRound className="h-3.5 w-3.5 mr-1" /> Reset Pwd</Button>
                   <Button variant="outline" size="sm" onClick={toggleActive} className={user.employment_status === 'active' ? 'text-rose-600 border-rose-200' : 'text-emerald-600 border-emerald-200'} data-testid="toggle-active-btn">
                     {user.employment_status === 'active' ? <><UserX className="h-3.5 w-3.5 mr-1" /> Deactivate</> : <><UserCheck className="h-3.5 w-3.5 mr-1" /> Reactivate</>}
@@ -240,12 +292,21 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                     ['Work Mode', user.work_mode || '—'],
                     ['Work Location', user.work_location || '—'],
                     ['Reports To', user.manager?.name || '—'],
-                    ['2FA Enabled', user.two_fa_enabled ? 'Yes' : 'No'],
+                    ['2FA / MFA Status', (
+                      <span className="flex items-center gap-2">
+                        <span>{user.two_fa_enabled ? 'Active (Enabled)' : (user.two_fa_required ? 'Required on login' : 'Disabled')}</span>
+                        {(user.two_fa_enabled || user.two_fa_required) && (
+                          <Button size="xs" variant="outline" onClick={handleResetMFA} className="h-6 px-2 text-xs text-amber-700 border-amber-300 hover:bg-amber-50">
+                            <ShieldOff className="h-3 w-3 mr-1" /> Remove MFA
+                          </Button>
+                        )}
+                      </span>
+                    )],
                     ['User Type', user.user_type],
                   ].map(([k, v]) => (
                     <div key={k} className="border-b border-slate-100 pb-2">
                       <p className="text-xs text-slate-500 uppercase tracking-wider">{k}</p>
-                      <p className="font-medium text-slate-800 mt-0.5">{v}</p>
+                      <div className="font-medium text-slate-800 mt-0.5">{v}</div>
                     </div>
                   ))}
                 </div>

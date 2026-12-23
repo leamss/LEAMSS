@@ -883,3 +883,34 @@ async def reset_employee_password(
         }}
     )
     return {"message": "Password reset", "temporary_password": new_pwd}
+
+
+@router.post("/{employee_id}/reset-mfa")
+async def reset_employee_mfa(
+    employee_id: str,
+    current_user: dict = Depends(require_any_permission("employee.update.all", "user.update.any")),
+):
+    user = await users_col.find_one({"id": employee_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    await users_col.update_one(
+        {"id": employee_id},
+        {"$set": {
+            "two_fa_enabled": False,
+            "two_fa_required": False,
+            "two_fa_secret": None,
+            "totp_verified_session": False,
+            "mfa_verified": False,
+        }}
+    )
+    await activity_log_col.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        "entity_type": "employee",
+        "entity_id": employee_id,
+        "action": "mfa_reset",
+        "details": {"employee_name": user.get("name"), "employee_email": user.get("email")},
+        "created_at": datetime.now(timezone.utc),
+    })
+    return {"message": f"MFA / 2FA verification removed for {user.get('name')}"}
+
