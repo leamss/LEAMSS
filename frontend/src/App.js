@@ -392,7 +392,10 @@ function App() {
             </RequirePermission>
           } />
           <Route path="/sales/my-crm" element={
-            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own']}>
+            <RequirePermission
+              anyOf={['lead_pool', 'my_crm', 'lead.view.own', 'lead.view.team', 'lead.view.all', 'pa.view.own', 'pa.create.own']}
+              allowRoles={['admin_owner', 'admin', 'vp', 'branch_manager', 'sales_head', 'sales_manager', 'sr_sales_counsellor', 'sales_counsellor', 'case_manager']}
+            >
               <MyCRM />
             </RequirePermission>
           } />

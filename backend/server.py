@@ -170,6 +170,7 @@ from routers.payroll import router as payroll_router
 from routers.reimbursements import router as reimbursements_router
 from routers.hr_analytics import router as hr_analytics_router
 from routers.content_studio import router as content_studio_router
+from routers.website_blogs import router as website_blogs_router
 from routers.site_audit import router as site_audit_router
 from routers.dev_tracker import router as dev_tracker_router
 from routers.internal_chat import router as internal_chat_router
@@ -690,7 +691,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           admin_client_portal_preview_router, portal_hub_router, tasks_router,
           announcements_policies_router, employee_documents_router,
           onboarding_assets_router, payroll_router,
-          reimbursements_router, hr_analytics_router, content_studio_router,
+          reimbursements_router, hr_analytics_router, content_studio_router, website_blogs_router,
           site_audit_router, dev_tracker_router,
           internal_chat_router, support_tickets_router, rbac_v2_router, country_workflows_router,atlas_countries_router,atlas_country_admin_router,
           eoi_backlog_router, bulk_assessments_router, fee_master_router, email_settings_router, email_templates_router, public_resume_router,
