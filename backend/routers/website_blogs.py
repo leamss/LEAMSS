@@ -135,10 +135,11 @@ async def _get_mysql_config() -> Dict[str, Any]:
 
 
 async def _bridge_call(cfg: Dict[str, Any], action: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    body = {"action": action, **(payload or {})}
+    body = {"action": action, "bridge_key": cfg["bridge_key"], **(payload or {})}
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         resp = await client.post(
             cfg["bridge_url"],
+            params={"key": cfg["bridge_key"]},
             json=body,
             headers={"X-Bridge-Key": cfg["bridge_key"], "Content-Type": "application/json"},
         )

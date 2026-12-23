@@ -21,7 +21,10 @@ function respond($data, $code = 200) {
     exit;
 }
 
-$incomingKey = $_SERVER['HTTP_X_BRIDGE_KEY'] ?? ($_GET['key'] ?? '');
+$rawBody = file_get_contents('php://input');
+$payload = $rawBody ? (json_decode($rawBody, true) ?: []) : [];
+
+$incomingKey = $_SERVER['HTTP_X_BRIDGE_KEY'] ?? ($payload['bridge_key'] ?? ($_GET['key'] ?? ''));
 if (!BRIDGE_SECRET_KEY || BRIDGE_SECRET_KEY === '__BRIDGE_KEY__' || !hash_equals(BRIDGE_SECRET_KEY, (string)$incomingKey)) {
     respond(['ok' => false, 'error' => 'Unauthorized: invalid bridge key'], 401);
 }
@@ -109,8 +112,6 @@ function saveBase64Image($dataUrl) {
     return $filename;
 }
 
-$rawBody = file_get_contents('php://input');
-$payload = $rawBody ? (json_decode($rawBody, true) ?: []) : [];
 $action = $_GET['action'] ?? ($payload['action'] ?? 'ping');
 
 if ($action === 'ping') {
