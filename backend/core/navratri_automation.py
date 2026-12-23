@@ -709,12 +709,34 @@ async def mark_lead_paid_and_transition(
         raise ValueError("Lead not found")
 
     now = datetime.now(timezone.utc)
+    final_amount = payment_amount if payment_amount is not None else (lead.get("payment_amount") or 1.0)
+    final_mode = payment_mode or lead.get("payment_mode") or "online"
+    final_ref = razorpay_payment_id or lead.get("razorpay_payment_id") or f"TXN-LD{str(lead.get('unique_id') or lead_id)[:6].upper()}"
+
+    existing_history = list(lead.get("payment_history") or [])
+    history_entry = {
+        "id": f"pay_{now.strftime('%Y%m%d%H%M%S')}",
+        "payment_id": final_ref,
+        "amount": final_amount,
+        "method": final_mode,
+        "payment_mode": final_mode,
+        "status": "success",
+        "date": now.isoformat(),
+        "created_at": now.isoformat(),
+    }
+    existing_history.append(history_entry)
+
     update_data = {
+        "is_paid": True,
         "payment_status": "success",
         "stage": "payment_done",
         "paid_at": now.isoformat(),
-        "payment_mode": payment_mode or lead.get("payment_mode") or "online",
-        "payment_amount": payment_amount if payment_amount is not None else (lead.get("payment_amount") or 1.0),
+        "payment_date": now.isoformat(),
+        "payment_mode": final_mode,
+        "payment_method": final_mode,
+        "payment_amount": final_amount,
+        "amount_paid": final_amount,
+        "payment_history": existing_history,
         "report_generated": False,
         "report_status": "pending",
         "latest_report_snapshot_id": None,

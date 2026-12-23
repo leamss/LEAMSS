@@ -23,6 +23,7 @@ from core.database import (
     db, users_col, growth_pools_col, growth_pool_policy_col,
     incentive_calculations_col, growth_pool_audit_col,
     sales_col, pre_assessments_col, refunds_col,
+    leads_col, payment_transactions_col,
 )
 from core.growth_pool_engine import (
     EQUAL_SHARE_RATIO, CONTRIBUTION_SHARE_RATIO, DEFAULT_NRR_POOL_SHARE_PCT,
@@ -654,6 +655,227 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
                         "status": "Direct Bank Credit",
                         "source": "pre_assessment_case_created",
                     })
+
+    # 3. CRM Lead Payments / Consultations / Marked Payments inside quarter
+    try:
+        async for lead in leads_col.find(
+            {
+                "$or": [
+                    {"payment_status": {"$in": ["paid", "captured", "success", "completed"]}},
+                    {"is_paid": True},
+                    {"stage": "payment_done"},
+                    {"timeline.activity_type": "payment_received"},
+                ]
+            },
+            {
+                "_id": 0, "id": 1, "unique_id": 1, "name": 1, "client_name": 1, "first_name": 1, "last_name": 1,
+                "email": 1, "service": 1, "program": 1, "campaign": 1, "target_country": 1,
+                "payment_status": 1, "is_paid": 1, "stage": 1, "paid_at": 1, "payment_date": 1,
+                "updated_at": 1, "created_at": 1, "payment_amount": 1, "amount_paid": 1, "amount": 1,
+                "payment_mode": 1, "payment_method": 1, "razorpay_payment_id": 1, "transaction_id": 1,
+                "payment_history": 1, "sale_id": 1, "case_id": 1, "timeline": 1,
+            }
+        ):
+            lid = str(lead.get("id") or lead.get("unique_id") or "")
+            client_name = (
+                lead.get("name")
+                or lead.get("client_name")
+                or f"{lead.get('first_name', '')} {lead.get('last_name', '')}".strip()
+                or lead.get("email")
+                or "CRM Client"
+            )
+            pkg = (
+                lead.get("service")
+                or lead.get("program")
+                or lead.get("campaign")
+                or lead.get("target_country")
+                or "Consultation & Profile Evaluation"
+            )
+
+            timeline_payments = []
+            for act in (lead.get("timeline") or []):
+                if isinstance(act, dict) and act.get("activity_type") == "payment_received":
+                    act_amt = float(act.get("amount") or 0.0)
+                    act_dt = _parse_dt_utc(act.get("timestamp")) or _parse_dt_utc(act.get("created_at"))
+                    if act_amt > 0 and act_dt and start_utc <= act_dt < end_utc:
+                        timeline_payments.append({
+                            "amount": act_amt,
+                            "date": act_dt,
+                            "ref": act.get("id") or f"act_{act_dt.strftime('%Y%m%d%H%M%S')}"
+                        })
+
+            ph = lead.get("payment_history") or []
+            found_payments = False
+
+            # 3a. If lead has itemized payment_history list, parse each payment
+            if isinstance(ph, list) and len(ph) > 0:
+                for idx, entry in enumerate(ph):
+                    if not isinstance(entry, dict):
+                        continue
+                    amt = float(entry.get("amount") or entry.get("payment_amount") or 0.0)
+                    if amt <= 0:
+                        continue
+                    p_status = str(entry.get("status") or entry.get("payment_status") or "").lower()
+                    if p_status in ["failed", "cancelled", "refunded"]:
+                        continue
+                    dt = (
+                        _parse_dt_utc(entry.get("date"))
+                        or _parse_dt_utc(entry.get("paid_at"))
+                        or _parse_dt_utc(entry.get("created_at"))
+                        or _parse_dt_utc(lead.get("paid_at"))
+                        or _parse_dt_utc(lead.get("payment_date"))
+                        or _parse_dt_utc(lead.get("updated_at"))
+                    )
+                    if dt and start_utc <= dt < end_utc:
+                        entry_ref = str(entry.get("payment_id") or entry.get("id") or entry.get("transaction_id") or f"idx_{idx}")
+                        dedup_key = f"lead_{lid}_{entry_ref}_{amt:.2f}"
+                        if dedup_key in seen_payment_keys or f"tx_{entry_ref}" in seen_payment_keys:
+                            continue
+                        seen_payment_keys.add(dedup_key)
+                        seen_payment_keys.add(f"tx_{entry_ref}")
+
+                        sales_collections += amt
+                        pay_m = entry.get("method") or entry.get("payment_method") or lead.get("payment_mode") or lead.get("payment_method") or "Razorpay Payment Link"
+                        t_ref = entry.get("payment_id") or entry.get("transaction_id") or lead.get("razorpay_payment_id") or f"TXN-LD{lid[:6].upper()}"
+                        cut = _calc_axis_gateway_cut(amt, pay_m, t_ref)
+                        client_payments.append({
+                            "id": f"pay_lead_{lid}_{idx}",
+                            "sale_id": str(lead.get("sale_id") or lid),
+                            "client_name": client_name,
+                            "package_name": pkg,
+                            "gross_amount": round(amt, 2),
+                            "channel": cut["channel"],
+                            "rate_pct": cut["rate_pct"],
+                            "fee_cut": cut["fee_cut"],
+                            "gst_on_fee": cut["gst_on_fee"],
+                            "gateway_cut": cut["total_cut"],
+                            "total_cut": cut["total_cut"],
+                            "net_axis_amount": cut["net_axis"],
+                            "net_bank_settled": cut["net_axis"],
+                            "actual_revenue_ex_gst": cut["net_axis"],
+                            "gst_rate_pct": cut["rate_pct"],
+                            "gst_amount": cut["gst_on_fee"],
+                            "date": dt.isoformat(),
+                            "payment_method": pay_m,
+                            "transaction_ref": t_ref,
+                            "axis_utr": f"AXIS{t_ref[-8:].upper() if len(t_ref)>=8 else t_ref.upper()}",
+                            "status": "Settled in Axis Bank" if cut["total_cut"] > 0 else "Direct Bank Credit",
+                            "source": "crm_lead_payment",
+                        })
+                        found_payments = True
+
+            # 3b. If no payment_history items, extract top-level marked payment or timeline entry
+            if not found_payments:
+                amt = float(lead.get("payment_amount") or lead.get("amount_paid") or lead.get("amount") or (timeline_payments[0]["amount"] if timeline_payments else 0.0))
+                if amt > 0:
+                    dt = (
+                        _parse_dt_utc(lead.get("paid_at"))
+                        or _parse_dt_utc(lead.get("payment_date"))
+                        or (timeline_payments[0]["date"] if timeline_payments else None)
+                        or _parse_dt_utc(lead.get("updated_at"))
+                        or _parse_dt_utc(lead.get("created_at"))
+                    )
+                    if dt and start_utc <= dt < end_utc:
+                        t_ref = str(
+                            lead.get("razorpay_payment_id")
+                            or lead.get("transaction_id")
+                            or (timeline_payments[0]["ref"] if timeline_payments else None)
+                            or f"TXN-LD{lid[:6].upper() if lid else 'LEAD'}"
+                        )
+                        dedup_key = f"lead_{lid}_{amt:.2f}"
+                        if dedup_key not in seen_payment_keys and f"tx_{t_ref}" not in seen_payment_keys:
+                            seen_payment_keys.add(dedup_key)
+                            seen_payment_keys.add(f"tx_{t_ref}")
+                            sales_collections += amt
+                            pay_m = lead.get("payment_mode") or lead.get("payment_method") or "QR Scanner (Razorpay UPI)"
+                            cut = _calc_axis_gateway_cut(amt, pay_m, t_ref)
+                            client_payments.append({
+                                "id": f"pay_lead_{lid}",
+                                "sale_id": str(lead.get("sale_id") or lid),
+                                "client_name": client_name,
+                                "package_name": pkg,
+                                "gross_amount": round(amt, 2),
+                                "channel": cut["channel"],
+                                "rate_pct": cut["rate_pct"],
+                                "fee_cut": cut["fee_cut"],
+                                "gst_on_fee": cut["gst_on_fee"],
+                                "gateway_cut": cut["total_cut"],
+                                "total_cut": cut["total_cut"],
+                                "net_axis_amount": cut["net_axis"],
+                                "net_bank_settled": cut["net_axis"],
+                                "actual_revenue_ex_gst": cut["net_axis"],
+                                "gst_rate_pct": cut["rate_pct"],
+                                "gst_amount": cut["gst_on_fee"],
+                                "date": dt.isoformat(),
+                                "payment_method": pay_m,
+                                "transaction_ref": t_ref,
+                                "axis_utr": f"AXIS{t_ref[-8:].upper() if len(t_ref)>=8 else t_ref.upper()}",
+                                "status": "Settled in Axis Bank" if cut["total_cut"] > 0 else "Direct Bank Credit",
+                                "source": "crm_lead_payment",
+                            })
+    except Exception:
+        pass
+
+    # 4. Standalone Gateway Transactions (payment_transactions_col)
+    try:
+        async for tx in payment_transactions_col.find(
+            {
+                "$or": [
+                    {"payment_status": {"$in": ["paid", "complete", "captured", "success"]}},
+                    {"status": {"$in": ["paid", "complete", "captured", "success"]}},
+                ]
+            },
+            {"_id": 0}
+        ):
+            amt = float(tx.get("amount") or 0.0)
+            if amt <= 0:
+                continue
+            dt = _parse_dt_utc(tx.get("created_at")) or _parse_dt_utc(tx.get("updated_at"))
+            if dt and start_utc <= dt < end_utc:
+                tx_id = str(tx.get("id") or tx.get("session_id") or "")
+                t_ref = str(tx.get("transaction_id") or tx.get("session_id") or f"TXN-{tx_id[:8].upper()}")
+                sid = str(tx.get("sale_id") or "")
+
+                dedup_key = f"tx_{t_ref}_{amt:.2f}"
+                if dedup_key in seen_payment_keys or f"tx_{t_ref}" in seen_payment_keys:
+                    continue
+                if sid and any(k.startswith(f"sale_{sid}") for k in seen_payment_keys):
+                    continue
+                seen_payment_keys.add(dedup_key)
+                seen_payment_keys.add(f"tx_{t_ref}")
+
+                sales_collections += amt
+                meta = tx.get("metadata") or {}
+                c_name = meta.get("client_name") or tx.get("client_name") or "Gateway Client"
+                p_name = meta.get("product_name") or tx.get("product_name") or "Immigration & Visa Consultation"
+                pay_m = tx.get("payment_method") or "Stripe / Online Gateway"
+                cut = _calc_axis_gateway_cut(amt, pay_m, t_ref)
+                client_payments.append({
+                    "id": f"pay_tx_{tx_id}",
+                    "sale_id": sid or tx_id,
+                    "client_name": c_name,
+                    "package_name": p_name,
+                    "gross_amount": round(amt, 2),
+                    "channel": cut["channel"],
+                    "rate_pct": cut["rate_pct"],
+                    "fee_cut": cut["fee_cut"],
+                    "gst_on_fee": cut["gst_on_fee"],
+                    "gateway_cut": cut["total_cut"],
+                    "total_cut": cut["total_cut"],
+                    "net_axis_amount": cut["net_axis"],
+                    "net_bank_settled": cut["net_axis"],
+                    "actual_revenue_ex_gst": cut["net_axis"],
+                    "gst_rate_pct": cut["rate_pct"],
+                    "gst_amount": cut["gst_on_fee"],
+                    "date": dt.isoformat(),
+                    "payment_method": pay_m,
+                    "transaction_ref": t_ref,
+                    "axis_utr": f"AXIS{t_ref[-8:].upper() if len(t_ref)>=8 else t_ref.upper()}",
+                    "status": "Settled in Axis Bank" if cut["total_cut"] > 0 else "Direct Bank Credit",
+                    "source": "payment_gateway",
+                })
+    except Exception:
+        pass
 
     # Sort client payments by date descending
     client_payments.sort(key=lambda p: p.get("date") or "", reverse=True)

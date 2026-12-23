@@ -1361,9 +1361,11 @@ export default function CompanyTargetExpenses() {
                       className="h-8 px-2.5 text-xs border border-slate-300 rounded-lg bg-white font-medium text-slate-700"
                     >
                       <option value="all">All Channels</option>
+                      <option value="crm_lead_payment">CRM Lead Payments &amp; Consultations</option>
                       <option value="client_installment">Sales Installments</option>
                       <option value="sale_approved">Approved Sales</option>
                       <option value="pre_assessment_step1">Pre-Assessment Fees</option>
+                      <option value="payment_gateway">Online Payment Gateway</option>
                     </select>
                   </div>
                 </div>
