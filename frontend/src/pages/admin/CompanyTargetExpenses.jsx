@@ -1567,16 +1567,24 @@ export default function CompanyTargetExpenses() {
                     <div className="space-y-2 max-h-56 overflow-y-auto">
                       {refundsList.map((rf, idx) => (
                         <div key={rf.id || idx} className="flex items-center justify-between text-xs bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                          <div>
-                            <div className="font-bold text-slate-900">{rf.client_name}</div>
-                            <div className="text-[11px] text-slate-500">{rf.reason}</div>
+                          <div className="pr-2">
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                              <span>{rf.client_name}</span>
+                              {rf.client_email && (
+                                <span className="text-[10px] text-slate-400 font-normal">({rf.client_email})</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-600 mt-0.5">{rf.reason}</div>
+                            {rf.product_name && (
+                              <div className="text-[10px] text-slate-400 italic mt-0.5">{rf.product_name}</div>
+                            )}
                             {rf.date && (
                               <div className="text-[10px] text-slate-400 font-mono mt-0.5">
                                 {new Date(rf.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
                               </div>
                             )}
                           </div>
-                          <div className="text-right font-mono">
+                          <div className="text-right font-mono shrink-0">
                             <strong className="text-rose-700 text-sm">−₹{(Number(rf.amount) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
                             <div className="text-[10px] font-semibold text-emerald-700">● Approved &amp; Deducted</div>
                           </div>

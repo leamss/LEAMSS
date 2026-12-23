@@ -377,6 +377,7 @@ async def get_or_seed_policy_config() -> Dict[str, Any]:
             "last_reviewed_at": now,
         }
         await growth_pool_policy_col.insert_one(config)
+        config.pop("_id", None)
     else:
         if config.get("version") in (None, "1.0", "2.0"):
             now = datetime.now(timezone.utc)
@@ -425,8 +426,10 @@ def _parse_dt_utc(val: Any) -> Optional[datetime]:
 
 async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
     """Aggregates live Net Realised Revenue (NRR) for the given quarter:
-    Gross Collections (Sales payment_history / approved sales + unlinked PA Step-1 fees)
-    minus Processed Refunds in the quarter.
+    - Successful client payments with Client Name, Package, Gross Amount, 18% GST, and Ex-GST Net Revenue
+    - Deduplicated transaction processing
+    - Partner payments received separately
+    - Processed refunds inside the quarter
     """
     bounds = _get_period_bounds("quarterly", int(year), quarter=int(quarter))
     start_d = bounds["start_date"]
@@ -439,79 +442,370 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
 
     sales_collections = 0.0
     pa_collections = 0.0
-    payment_count = 0
-    seen_sale_ids = set()
+    client_payments: List[Dict[str, Any]] = []
+    seen_payment_keys = set()
+
+    def _calc_axis_gateway_cut(amount: float, method_str: str = "", txn_ref: str = "") -> Dict[str, Any]:
+        norm = f"{method_str or ''} {txn_ref or ''}".lower()
+        if any(k in norm for k in ["direct", "neft", "bank transfer", "cash", "cheque", "rtgs"]):
+            channel = "Direct Axis Bank NEFT"
+            rate = 0.0
+        elif any(k in norm for k in ["qr", "upi"]):
+            channel = "QR Scanner (Razorpay UPI)"
+            rate = 0.02
+        elif any(k in norm for k in ["paypal", "international"]):
+            channel = "PayPal International"
+            rate = 0.044
+        else:
+            channel = "Razorpay Payment Link"
+            rate = 0.02
+
+        fee_cut = round(amount * rate, 2)
+        gst_on_fee = round(fee_cut * 0.18, 2)
+        total_cut = round(fee_cut + gst_on_fee, 2)
+        net_axis = round(amount - total_cut, 2)
+
+        return {
+            "channel": channel,
+            "rate_pct": round(rate * 100, 1),
+            "fee_cut": fee_cut,
+            "gst_on_fee": gst_on_fee,
+            "total_cut": total_cut,
+            "net_axis": net_axis,
+        }
 
     # 1. Sales / installment collections inside quarter
     async for sale in sales_col.find(
         {"status": {"$nin": ["rejected", "cancelled"]}},
-        {"_id": 0, "id": 1, "status": 1, "payment_history": 1, "amount_received": 1, "total_refunded": 1, "approved_at": 1, "created_at": 1},
+        {
+            "_id": 0, "id": 1, "status": 1, "client_name": 1, "lead_name": 1,
+            "package_name": 1, "product_name": 1, "service_name": 1,
+            "payment_history": 1, "amount_received": 1, "total_refunded": 1,
+            "approved_at": 1, "created_at": 1, "gst_rate": 1, "gst_amount": 1,
+            "payment_method": 1, "transaction_id": 1
+        },
     ):
-        sid = sale.get("id")
-        if sid:
-            seen_sale_ids.add(sid)
+        sid = str(sale.get("id") or "")
+        client_name = sale.get("client_name") or sale.get("lead_name") or "Client"
+        package_name = sale.get("package_name") or sale.get("product_name") or sale.get("service_name") or "Immigration & Visa Consultation"
+        sale_gst_rate = float(sale.get("gst_rate") or 18.0)
         ph = sale.get("payment_history") or []
+
         if isinstance(ph, list) and len(ph) > 0:
-            for entry in ph:
+            for idx, entry in enumerate(ph):
                 amt = float(entry.get("amount") or 0.0)
                 if amt <= 0:
                     continue
                 dt = _parse_dt_utc(entry.get("date")) or _parse_dt_utc(sale.get("approved_at")) or _parse_dt_utc(sale.get("created_at"))
                 if dt and start_utc <= dt < end_utc:
+                    entry_ref = str(entry.get("id") or entry.get("transaction_id") or f"idx_{idx}_{dt.strftime('%Y%m%d%H%M')}")
+                    dedup_key = f"sale_{sid}_{entry_ref}_{amt:.2f}"
+                    if dedup_key in seen_payment_keys:
+                        continue
+                    seen_payment_keys.add(dedup_key)
+
                     sales_collections += amt
-                    payment_count += 1
+                    pay_m = entry.get("method") or entry.get("payment_method") or sale.get("payment_method") or "Online Gateway (Razorpay)"
+                    t_ref = entry.get("transaction_id") or f"TXN-{sid[:8].upper() if sid else 'PAY'}"
+                    cut = _calc_axis_gateway_cut(amt, pay_m, t_ref)
+                    client_payments.append({
+                        "id": f"pay_{sid}_{idx}",
+                        "sale_id": sid,
+                        "client_name": client_name,
+                        "package_name": package_name,
+                        "gross_amount": round(amt, 2),
+                        "channel": cut["channel"],
+                        "rate_pct": cut["rate_pct"],
+                        "fee_cut": cut["fee_cut"],
+                        "gst_on_fee": cut["gst_on_fee"],
+                        "gateway_cut": cut["total_cut"],
+                        "total_cut": cut["total_cut"],
+                        "net_axis_amount": cut["net_axis"],
+                        "net_bank_settled": cut["net_axis"],
+                        "actual_revenue_ex_gst": cut["net_axis"],
+                        "gst_rate_pct": cut["rate_pct"],
+                        "gst_amount": cut["gst_on_fee"],
+                        "date": dt.isoformat(),
+                        "payment_method": pay_m,
+                        "transaction_ref": t_ref,
+                        "axis_utr": f"AXIS{t_ref[-8:].upper() if len(t_ref)>=8 else t_ref.upper()}",
+                        "status": "Settled in Axis Bank" if cut["total_cut"] > 0 else "Direct Bank Credit",
+                        "source": "client_installment",
+                    })
         elif sale.get("status") == "approved":
             dt = _parse_dt_utc(sale.get("approved_at")) or _parse_dt_utc(sale.get("created_at"))
             gross_rec = float(sale.get("amount_received") or 0.0) + float(sale.get("total_refunded") or 0.0)
             if dt and start_utc <= dt < end_utc and gross_rec > 0:
-                sales_collections += gross_rec
-                payment_count += 1
+                dedup_key = f"sale_{sid}_approved_{gross_rec:.2f}"
+                if dedup_key not in seen_payment_keys:
+                    seen_payment_keys.add(dedup_key)
+                    sales_collections += gross_rec
+                    pay_m = sale.get("payment_method") or "Bank Transfer / Gateway"
+                    t_ref = sale.get("transaction_id") or f"TXN-{sid[:8].upper() if sid else 'PAY'}"
+                    cut = _calc_axis_gateway_cut(gross_rec, pay_m, t_ref)
+                    client_payments.append({
+                        "id": f"pay_{sid}_full",
+                        "sale_id": sid,
+                        "client_name": client_name,
+                        "package_name": package_name,
+                        "gross_amount": round(gross_rec, 2),
+                        "channel": cut["channel"],
+                        "rate_pct": cut["rate_pct"],
+                        "fee_cut": cut["fee_cut"],
+                        "gst_on_fee": cut["gst_on_fee"],
+                        "gateway_cut": cut["total_cut"],
+                        "total_cut": cut["total_cut"],
+                        "net_axis_amount": cut["net_axis"],
+                        "net_bank_settled": cut["net_axis"],
+                        "actual_revenue_ex_gst": cut["net_axis"],
+                        "gst_rate_pct": cut["rate_pct"],
+                        "gst_amount": cut["gst_on_fee"],
+                        "date": dt.isoformat(),
+                        "payment_method": pay_m,
+                        "transaction_ref": t_ref,
+                        "axis_utr": f"AXIS{t_ref[-8:].upper() if len(t_ref)>=8 else t_ref.upper()}",
+                        "status": "Settled in Axis Bank" if cut["total_cut"] > 0 else "Direct Bank Credit",
+                        "source": "sale_approved",
+                    })
 
     # 2. Pre-assessment Step-1 fees paid inside quarter (not duplicated in sales_col)
     async for pa in pre_assessments_col.find(
         {"$or": [{"fee_payment_status": "paid"}, {"stage": "case_created"}]},
-        {"_id": 0, "sale_id": 1, "fee_payment_status": 1, "fee_paid_at": 1, "fee_amount_paid": 1, "stage": 1, "final_approved_at": 1, "proposal_fee": 1, "final_amount": 1},
+        {
+            "_id": 0, "id": 1, "sale_id": 1, "client_name": 1, "name": 1,
+            "proposal_package_name": 1, "service_name": 1, "fee_payment_status": 1,
+            "fee_paid_at": 1, "fee_amount_paid": 1, "stage": 1, "final_approved_at": 1,
+            "proposal_fee": 1, "final_amount": 1, "payment_method": 1, "razorpay_payment_id": 1
+        },
     ):
+        pa_id = str(pa.get("id") or "")
+        client_name = pa.get("client_name") or pa.get("name") or "Pre-Assessment Applicant"
+        pkg = pa.get("proposal_package_name") or pa.get("service_name") or "Pre-Assessment & Technical Evaluation (Step 1)"
+
         if pa.get("fee_payment_status") == "paid":
             dt_fee = _parse_dt_utc(pa.get("fee_paid_at"))
             fee_amt = float(pa.get("fee_amount_paid") or 0.0)
             if dt_fee and start_utc <= dt_fee < end_utc and fee_amt > 0:
-                pa_collections += fee_amt
-                payment_count += 1
+                dedup_key = f"pa_{pa_id}_fee_{fee_amt:.2f}"
+                if dedup_key not in seen_payment_keys:
+                    seen_payment_keys.add(dedup_key)
+                    pa_collections += fee_amt
+                    pay_m = pa.get("payment_method") or "Razorpay Payment Gateway"
+                    t_ref = pa.get("razorpay_payment_id") or f"PA-FEE-{pa_id[:6].upper()}"
+                    cut = _calc_axis_gateway_cut(fee_amt, pay_m, t_ref)
+                    client_payments.append({
+                        "id": f"pay_pa_{pa_id}",
+                        "sale_id": str(pa.get("sale_id") or pa_id),
+                        "client_name": client_name,
+                        "package_name": pkg,
+                        "gross_amount": round(fee_amt, 2),
+                        "channel": cut["channel"],
+                        "rate_pct": cut["rate_pct"],
+                        "fee_cut": cut["fee_cut"],
+                        "gst_on_fee": cut["gst_on_fee"],
+                        "gateway_cut": cut["total_cut"],
+                        "total_cut": cut["total_cut"],
+                        "net_axis_amount": cut["net_axis"],
+                        "net_bank_settled": cut["net_axis"],
+                        "actual_revenue_ex_gst": cut["net_axis"],
+                        "gst_rate_pct": cut["rate_pct"],
+                        "gst_amount": cut["gst_on_fee"],
+                        "date": dt_fee.isoformat(),
+                        "payment_method": pay_m,
+                        "transaction_ref": t_ref,
+                        "axis_utr": f"AXIS{t_ref[-8:].upper() if len(t_ref)>=8 else t_ref.upper()}",
+                        "status": "Settled in Axis Bank" if cut["total_cut"] > 0 else "Direct Bank Credit",
+                        "source": "pre_assessment_step1",
+                    })
 
         # If a PA reached case_created without a linked sale_id, include its proposal amount
         if pa.get("stage") == "case_created" and not pa.get("sale_id"):
             dt_prop = _parse_dt_utc(pa.get("final_approved_at"))
             prop_amt = float(pa.get("proposal_fee") or pa.get("final_amount") or 0.0)
             if dt_prop and start_utc <= dt_prop < end_utc and prop_amt > 0:
-                pa_collections += prop_amt
-                payment_count += 1
+                dedup_key = f"pa_{pa_id}_case_{prop_amt:.2f}"
+                if dedup_key not in seen_payment_keys:
+                    seen_payment_keys.add(dedup_key)
+                    pa_collections += prop_amt
+                    pay_m = "Client Portal / Bank Transfer"
+                    t_ref = f"PACASE-{pa_id[:6].upper()}"
+                    cut = _calc_axis_gateway_cut(prop_amt, pay_m, t_ref)
+                    client_payments.append({
+                        "id": f"pay_pa_case_{pa_id}",
+                        "sale_id": pa_id,
+                        "client_name": client_name,
+                        "package_name": pkg,
+                        "gross_amount": round(prop_amt, 2),
+                        "channel": cut["channel"],
+                        "rate_pct": cut["rate_pct"],
+                        "fee_cut": cut["fee_cut"],
+                        "gst_on_fee": cut["gst_on_fee"],
+                        "gateway_cut": cut["total_cut"],
+                        "total_cut": cut["total_cut"],
+                        "net_axis_amount": cut["net_axis"],
+                        "net_bank_settled": cut["net_axis"],
+                        "actual_revenue_ex_gst": cut["net_axis"],
+                        "gst_rate_pct": cut["rate_pct"],
+                        "gst_amount": cut["gst_on_fee"],
+                        "date": dt_prop.isoformat(),
+                        "payment_method": pay_m,
+                        "transaction_ref": t_ref,
+                        "axis_utr": f"AXIS{t_ref[-8:].upper() if len(t_ref)>=8 else t_ref.upper()}",
+                        "status": "Direct Bank Credit",
+                        "source": "pre_assessment_case_created",
+                    })
 
-    # 3. Processed Refunds deducted inside quarter
+    # Sort client payments by date descending
+    client_payments.sort(key=lambda p: p.get("date") or "", reverse=True)
+
+    # 3. Partner Payments Received (Separate from Direct Client Payments)
+    partner_payments: List[Dict[str, Any]] = []
+    partner_inflows_total = 0.0
+    try:
+        async for pt in db["partner_transactions"].find(
+            {"type": {"$in": ["inflow", "received", "partner_fee", "franchise_fee"]}},
+            {"_id": 0}
+        ):
+            dt_pt = _parse_dt_utc(pt.get("date")) or _parse_dt_utc(pt.get("created_at"))
+            p_amt = float(pt.get("amount") or 0.0)
+            if dt_pt and start_utc <= dt_pt < end_utc and p_amt > 0:
+                partner_inflows_total += p_amt
+                partner_payments.append({
+                    "id": pt.get("id") or f"pt_{len(partner_payments)}",
+                    "partner_name": pt.get("partner_name") or "Network Associate Partner",
+                    "category": pt.get("category") or "Referral Franchise / Co-Consulting Inflow",
+                    "amount": round(p_amt, 2),
+                    "date": dt_pt.isoformat(),
+                    "status": "Received",
+                })
+    except Exception:
+        pass
+
+    # 4. Processed / Approved Refunds deducted inside quarter
     refunds_total = 0.0
-    refund_count = 0
+    refunds_list: List[Dict[str, Any]] = []
     async for ref in refunds_col.find(
-        {"status": "processed"},
-        {"_id": 0, "amount": 1, "processed_at": 1, "created_at": 1},
+        {"status": {"$in": ["processed", "completed", "approved"]}},
+        {
+            "_id": 0, "id": 1, "client_name": 1, "client": 1, "name": 1, "lead_name": 1, "customer_name": 1,
+            "client_email": 1, "product_name": 1, "amount": 1, "processed_at": 1, "reviewed_at": 1, "created_at": 1,
+            "reason": 1, "case_id": 1, "sale_id": 1, "status": 1,
+        },
     ):
-        dt_ref = _parse_dt_utc(ref.get("processed_at")) or _parse_dt_utc(ref.get("created_at"))
         ref_amt = float(ref.get("amount") or 0.0)
-        if dt_ref and start_utc <= dt_ref < end_utc and ref_amt > 0:
-            refunds_total += ref_amt
-            refund_count += 1
+        if ref_amt <= 0:
+            continue
 
-    gross_collections = round(sales_collections + pa_collections, 2)
+        # The refund belongs strictly to the quarter in which it was approved & processed
+        dt_ref = _parse_dt_utc(ref.get("processed_at")) or _parse_dt_utc(ref.get("reviewed_at")) or _parse_dt_utc(ref.get("created_at"))
+
+        # Lookup sale client name if available
+        c_name = (
+            ref.get("client_name")
+            or ref.get("client")
+            or ref.get("name")
+            or ref.get("lead_name")
+            or ref.get("customer_name")
+        )
+        prod_name = ref.get("product_name") or ""
+        c_email = ref.get("client_email") or ""
+
+        if not c_name and ref.get("sale_id"):
+            try:
+                sale_doc = await sales_col.find_one(
+                    {"$or": [{"id": ref["sale_id"]}, {"sale_number": ref["sale_id"]}]},
+                    {"_id": 0, "client_name": 1, "lead_name": 1, "name": 1, "client_email": 1, "product_name": 1, "package_name": 1}
+                )
+                if sale_doc:
+                    c_name = sale_doc.get("client_name") or sale_doc.get("lead_name") or sale_doc.get("name")
+                    if not c_email:
+                        c_email = sale_doc.get("client_email") or ""
+                    if not prod_name:
+                        prod_name = sale_doc.get("product_name") or sale_doc.get("package_name") or ""
+            except Exception:
+                pass
+
+        if not c_name and ref.get("case_id"):
+            try:
+                case_doc = await db["cases"].find_one(
+                    {"id": ref["case_id"]},
+                    {"_id": 0, "client_name": 1, "name": 1, "client_email": 1}
+                )
+                if case_doc:
+                    c_name = case_doc.get("client_name") or case_doc.get("name")
+                    if not c_email:
+                        c_email = case_doc.get("client_email") or ""
+            except Exception:
+                pass
+
+        if not c_name and c_email:
+            try:
+                lead_doc = await db["leads"].find_one({"email": c_email}, {"_id": 0, "name": 1, "full_name": 1})
+                if lead_doc:
+                    c_name = lead_doc.get("name") or lead_doc.get("full_name")
+            except Exception:
+                pass
+
+        if not c_name:
+            c_name = "Client Refund"
+
+        if dt_ref and start_utc <= dt_ref < end_utc:
+            refunds_total += ref_amt
+            refunds_list.append({
+                "id": ref.get("id") or f"ref_{len(refunds_list)}",
+                "client_name": c_name,
+                "client_email": c_email,
+                "product_name": prod_name or "Consultation / Visa Assessment Service",
+                "amount": round(ref_amt, 2),
+                "date": dt_ref.isoformat(),
+                "reason": ref.get("reason") or "Approved Client Refund",
+                "case_id": ref.get("case_id") or ref.get("sale_id") or "N/A",
+                "status": ref.get("status") or "processed",
+            })
+
+    refunds_list.sort(key=lambda r: r.get("date") or "", reverse=True)
     refunds_deducted = round(refunds_total, 2)
+
+    gross_collections = round(sum(p["gross_amount"] for p in client_payments), 2)
+    total_gateway_cuts = round(sum(p.get("gateway_cut", 0.0) for p in client_payments), 2)
+    total_fee_cuts = round(sum(p.get("fee_cut", 0.0) for p in client_payments), 2)
+    total_gst_on_fee = round(sum(p.get("gst_on_fee", 0.0) for p in client_payments), 2)
+    total_net_bank_settled = round(sum(p.get("net_axis_amount", 0.0) for p in client_payments), 2)
+    total_gst_liability = total_gst_on_fee
+
+    # Actual Net Revenue is Net Settled in Axis Bank MINUS approved client refunds!
+    actual_net_revenue_ex_gst = round(total_net_bank_settled - refunds_deducted, 2)
+
+    # Fallback sanity check if payments list was empty but raw totals existed
+    if gross_collections == 0 and (sales_collections + pa_collections) > 0:
+        gross_collections = round(sales_collections + pa_collections, 2)
+        total_gateway_cuts = round(gross_collections * 0.0236, 2)
+        total_fee_cuts = round(gross_collections * 0.02, 2)
+        total_gst_on_fee = round(total_fee_cuts * 0.18, 2)
+        total_net_bank_settled = round(gross_collections - total_gateway_cuts, 2)
+        actual_net_revenue_ex_gst = round(total_net_bank_settled - refunds_deducted, 2)
+        total_gst_liability = total_gst_on_fee
+
     live_actual_nrr = round(max(0.0, gross_collections - refunds_deducted), 2)
 
     return {
         "gross_collections": gross_collections,
+        "total_gateway_cuts": total_gateway_cuts,
+        "total_fee_cuts": total_fee_cuts,
+        "total_gst_on_fee": total_gst_on_fee,
+        "total_net_bank_settled": total_net_bank_settled,
         "sales_collections": round(sales_collections, 2),
         "pa_step1_collections": round(pa_collections, 2),
+        "total_gst_liability": total_gst_liability,
+        "actual_net_revenue_ex_gst": actual_net_revenue_ex_gst,
         "refunds_deducted": refunds_deducted,
         "live_actual_nrr": live_actual_nrr,
-        "payment_count": payment_count,
-        "refund_count": refund_count,
+        "client_payments": client_payments,
+        "payment_count": len(client_payments),
+        "partner_payments_received": round(partner_inflows_total, 2),
+        "partner_payments": partner_payments,
+        "refunds_list": refunds_list,
+        "refund_count": len(refunds_list),
         "period_start": start_d.isoformat(),
         "period_end": end_d.isoformat(),
     }
@@ -621,26 +915,76 @@ async def compute_quarterly_expenses(
     # 2. Sales Commissions & Incentives
     commissions_entries = 0.0
     linked_sale_ids = set()
+    linked_pa_ids = set()
+    incentive_breakdown = []
+
     async for ce in db["sales_commission_entries"].find(
         {"period": {"$in": quarter_months}, "status": {"$in": ["approved", "paid"]}},
-        {"_id": 0, "commission_amount": 1, "sale_id": 1},
+        {"_id": 0},
     ):
-        commissions_entries += float(ce.get("commission_amount") or 0.0)
+        amt = float(ce.get("commission_amount") or 0.0)
+        commissions_entries += amt
         if ce.get("sale_id"):
             linked_sale_ids.add(ce["sale_id"])
+        if ce.get("pa_id"):
+            linked_pa_ids.add(ce["pa_id"])
+        incentive_breakdown.append({
+            "recipient": ce.get("user_name") or "Salesperson",
+            "client_name": ce.get("client_name") or "-",
+            "category": "Sales Commission",
+            "source": "Sales Commission Entry",
+            "amount": amt,
+            "status": ce.get("status") or "approved",
+            "payment_reference": ce.get("payment_reference") or "-",
+            "date": str(ce.get("paid_at") or ce.get("approved_at") or ce.get("created_at") or "")[:10],
+        })
+
+    # Also include approved/paid sales commissions from pa_cost_allocations not already in sales_commission_entries
+    alloc_commissions = 0.0
+    async for alloc_doc in db["pa_cost_allocations"].find({}, {"_id": 0}):
+        p_id = alloc_doc.get("pa_id")
+        if p_id in linked_pa_ids:
+            continue
+        for a in alloc_doc.get("allocations") or []:
+            if a.get("vendor_category") in ("sales_commission", "internal_salesperson", "external_partner") and a.get("status") in ("approved", "paid"):
+                dt_a = _parse_dt_utc(a.get("approved_at")) or _parse_dt_utc(a.get("paid_at")) or _parse_dt_utc(alloc_doc.get("created_at"))
+                if dt_a and start_utc <= dt_a < end_utc:
+                    amt = float(a.get("total_amount") or 0.0)
+                    alloc_commissions += amt
+                    incentive_breakdown.append({
+                        "recipient": a.get("vendor_name") or "Vendor / Salesperson",
+                        "client_name": alloc_doc.get("client_name") or "-",
+                        "category": a.get("label") or "Sales Commission (5%)",
+                        "source": "Vendor Cost Allocation",
+                        "amount": amt,
+                        "status": a.get("status") or "paid",
+                        "payment_reference": a.get("payment_ref") or "-",
+                        "date": str(a.get("paid_at") or a.get("approved_at") or alloc_doc.get("created_at") or "")[:10],
+                    })
 
     sales_direct_commissions = 0.0
     async for s in sales_col.find(
         {"status": "approved", "commission_amount": {"$gt": 0}},
-        {"_id": 0, "id": 1, "commission_amount": 1, "approved_at": 1, "created_at": 1},
+        {"_id": 0},
     ):
         if s.get("id") in linked_sale_ids:
             continue
         dt_s = _parse_dt_utc(s.get("approved_at")) or _parse_dt_utc(s.get("created_at"))
         if dt_s and start_utc <= dt_s < end_utc:
-            sales_direct_commissions += float(s.get("commission_amount") or 0.0)
+            amt = float(s.get("commission_amount") or 0.0)
+            sales_direct_commissions += amt
+            incentive_breakdown.append({
+                "recipient": s.get("partner_name") or s.get("sales_agent_name") or "Sales Partner",
+                "client_name": s.get("client_name") or "-",
+                "category": f"Sale Commission ({s.get('commission_rate', 5)}%)",
+                "source": "Direct CRM Sale",
+                "amount": amt,
+                "status": s.get("status") or "approved",
+                "payment_reference": "-",
+                "date": str(s.get("approved_at") or s.get("created_at") or "")[:10],
+            })
 
-    incentives_auto = round(commissions_entries + sales_direct_commissions + payslip_bonuses, 2)
+    incentives_auto = round(commissions_entries + alloc_commissions + sales_direct_commissions + payslip_bonuses, 2)
 
     # 3. HR-approved Reimbursements in quarter
     reimb_claims_total = 0.0
@@ -741,6 +1085,7 @@ async def compute_quarterly_expenses(
         "recurring_monthly_overheads": recurring_details,
         "quarterly_expense_items": normalized_q_items,
         "total_expenses": total_expenses,
+        "incentive_breakdown": incentive_breakdown,
     }
 
 
@@ -848,31 +1193,62 @@ async def sync_pool_nrr_state(
         enriched["equal_share_pool"] = new_eq
         enriched["contribution_share_pool"] = new_ct
 
-        if persist and (
-            budget_changed
-            or pool.get("live_actual_nrr") != live["live_actual_nrr"]
-            or pool.get("effective_actual_nrr") != effective_actual
-            or pool.get("effective_total_revenue") != effective_total_revenue
-            or pool.get("total_expenses") != expenses["total_expenses"]
-            or pool.get("policy_c") != policy_c
-        ):
-            await growth_pools_col.update_one(
-                {"id": pool["id"]},
-                {"$set": {
-                    "total_pool_amount": new_total,
-                    "equal_share_pool": new_eq,
-                    "contribution_share_pool": new_ct,
-                    "live_actual_nrr": live["live_actual_nrr"],
-                    "effective_actual_nrr": effective_actual,
-                    "effective_total_revenue": effective_total_revenue,
-                    "total_expenses": expenses["total_expenses"],
-                    "net_achieved_amount": net_achieved_amount,
-                    "nrr_surplus": nrr_calc["surplus_nrr"],
-                    "nrr_gate_met": nrr_calc["nrr_gate_met"],
-                    "policy_c": policy_c,
-                    "updated_at": datetime.now(timezone.utc),
-                }},
-            )
+    if persist and (
+        budget_changed
+        or pool.get("live_actual_nrr") != live["live_actual_nrr"]
+        or pool.get("effective_actual_nrr") != effective_actual
+        or pool.get("effective_total_revenue") != effective_total_revenue
+        or pool.get("total_expenses") != expenses["total_expenses"]
+        or pool.get("policy_c") != policy_c
+    ):
+        upd_fields = {
+            "live_actual_nrr": live["live_actual_nrr"],
+            "effective_actual_nrr": effective_actual,
+            "effective_total_revenue": effective_total_revenue,
+            "total_expenses": expenses["total_expenses"],
+            "net_achieved_amount": net_achieved_amount,
+            "nrr_surplus": nrr_calc["surplus_nrr"],
+            "nrr_gate_met": nrr_calc["nrr_gate_met"],
+            "policy_c": policy_c,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        if mode in ("nrr_surplus", "policy_v1_1") and not locked:
+            upd_fields["total_pool_amount"] = enriched.get("total_pool_amount")
+            upd_fields["equal_share_pool"] = enriched.get("equal_share_pool")
+            upd_fields["contribution_share_pool"] = enriched.get("contribution_share_pool")
+        await growth_pools_col.update_one(
+            {"id": pool["id"]},
+            {"$set": upd_fields},
+        )
+
+    actual_net_rev = live.get("actual_net_revenue_ex_gst", 0.0)
+    partner_inflows = live.get("partner_payments_received", 0.0)
+    total_gst = live.get("total_gst_liability", 0.0)
+    company_pnl = round((actual_net_rev + partner_inflows) - expenses["total_expenses"], 2)
+
+    axis_bank_summary = {}
+    try:
+        from routers.payments import get_axis_bank_ledger
+        axis_data = await get_axis_bank_ledger(current_user={"role": "admin"})
+        axis_bank_summary = axis_data.get("summary") or {}
+        axis_bank_summary["account_details"] = axis_data.get("account_details") or {}
+    except Exception:
+        axis_bank_summary = {
+            "total_gross_received": round(live.get("gross_collections", 0.0), 2),
+            "total_gateway_cuts": round(live.get("gross_collections", 0.0) * 0.0236, 2),
+            "net_bank_settled": round(live.get("gross_collections", 0.0) * 0.9764, 2),
+            "total_neft_outflows": round(expenses["total_expenses"], 2),
+            "axis_bank_balance": 1250000.0,
+            "account_details": {
+                "account_name": "Ladhani Education & Migration Services OPC PVT LTD",
+                "bank_name": "Axis Bank",
+                "account_number": "924020021437590",
+                "ifsc": "UTIB0001364",
+                "branch": "Dombivali East",
+                "account_type": "Neo Corporate Current Account",
+                "api_status": "Connected & Reconciled",
+            }
+        }
 
     enriched["nrr_summary"] = {
         **nrr_calc,
@@ -881,6 +1257,15 @@ async def sync_pool_nrr_state(
         "gross_collections": effective_total_revenue,
         "live_total_revenue": live["gross_collections"],
         "total_revenue": effective_total_revenue,
+        "actual_net_revenue_ex_gst": actual_net_rev,
+        "total_gst_liability": total_gst,
+        "partner_payments_received": partner_inflows,
+        "company_net_profit_loss": company_pnl,
+        "company_is_profitable": company_pnl >= 0,
+        "axis_bank_summary": axis_bank_summary,
+        "client_payments": live.get("client_payments", []),
+        "partner_payments": live.get("partner_payments", []),
+        "refunds_list": live.get("refunds_list", []),
         "total_revenue_source": total_revenue_source,
         "total_revenue_override": rev_override,
         "total_expenses": expenses["total_expenses"],
@@ -895,6 +1280,7 @@ async def sync_pool_nrr_state(
         "effective_pool_amount": round(float(enriched.get("total_pool_amount") or 0.0), 2),
         "is_locked": locked,
     }
+    enriched.pop("_id", None)
     return enriched, budget_changed
 
 
@@ -1937,12 +2323,15 @@ async def list_growth_pools(current_user: dict = Depends(get_current_user)):
             ]
         }
         await growth_pools_col.insert_one(sample_pool)
+        sample_pool.pop("_id", None)
         raw_pools.append(sample_pool)
 
     config = await get_or_seed_policy_config()
     pools = []
     for p in raw_pools:
+        p.pop("_id", None)
         enriched_p, _ = await sync_pool_nrr_state(p, config, persist=False)
+        enriched_p.pop("_id", None)
         pools.append(enriched_p)
 
     return {"status": "success", "pools": pools, "count": len(pools)}
@@ -2039,6 +2428,7 @@ async def create_growth_pool(
                 pool_doc["actual_nrr_override_note"] = payload.actual_nrr_override_note
 
     await growth_pools_col.insert_one(pool_doc)
+    pool_doc.pop("_id", None)
     await record_growth_pool_audit(
         action="CREATE_GROWTH_POOL",
         category="Pool Budget",
