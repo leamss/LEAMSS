@@ -145,7 +145,19 @@ async def list_employees(
     current_user: dict = Depends(require_any_permission("employee.view.all", "user.view.all")),
 ):
     """List internal employees with filters."""
-    query = {"user_type": "internal"}
+    query = {
+        "$or": [
+            {"user_type": "internal"},
+            {"employee_id": {"$exists": True, "$ne": None, "$ne": ""}},
+            {"department": {"$exists": True, "$ne": None, "$ne": ""}},
+            {"rbac_role": {"$exists": True, "$ne": None, "$ne": ""}},
+            {"role": {"$in": [
+                "sales_executive", "sr_sales_executive", "sales_counsellor",
+                "sales_manager", "sales_head", "employee", "hr", "operations",
+                "case_manager", "salesperson"
+            ]}}
+        ]
+    }
     if department:
         query["department"] = department
     if role:

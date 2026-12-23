@@ -20,7 +20,6 @@ const API = `${BACKEND_URL}/api`;
 // Lazy-loaded existing employee modules
 const EmployeesDashboard = lazy(() => import('@/components/employees/EmployeesDashboard'));
 const DepartmentsPage = lazy(() => import('@/components/employees/DepartmentsPage'));
-const RolesPage = lazy(() => import('@/components/employees/RolesPage'));
 const EmployeesList = lazy(() => import('@/components/employees/EmployeesList'));
 const AddEmployeeForm = lazy(() => import('@/components/employees/AddEmployeeForm'));
 const OrgChart = lazy(() => import('@/components/employees/OrgChart'));
@@ -31,7 +30,6 @@ const PAGE_TITLES = {
   'sales-performance': 'Sales Person Performance & Activity Overview',
   'emp-dashboard': 'Employees Dashboard',
   'emp-departments': 'Departments',
-  'emp-roles': 'Roles & Permissions',
   'emp-list': 'All Employees',
   'emp-add': 'Add Employee',
   'emp-org-chart': 'Org Chart',
@@ -59,7 +57,6 @@ const GROUP_CARDS = {
     cards: [
       { id: 'emp-dashboard', icon: LayoutDashboard, title: 'Dashboard', desc: 'Workforce overview & stats', internal: true },
       { id: 'emp-departments', icon: Building2, title: 'Departments', desc: 'Eight departments + heads', internal: true },
-      { id: 'emp-roles', icon: Shield, title: 'Roles', desc: 'Company roles, hierarchy levels & permissions', internal: true },
       { id: 'emp-list', icon: UsersRound, title: 'All Employees', desc: 'Search, filter, manage', internal: true },
       { id: 'emp-org-chart', icon: Network, title: 'Org Chart', desc: 'Reports-to hierarchy', internal: true },
       { id: 'emp-add', icon: UserPlus, title: 'Add Employee', desc: 'Three-step onboarding form', internal: true },
@@ -166,9 +163,7 @@ export default function EmployeesPortal() {
   const [user, setUser] = useState(null);
   const [stats, setStats] = useState(null);
   const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'hub-home');
-  // Phase 22 Slice 22.1 — default to "me" group so user lands on personal workspace
-  // (includes My Payslips, My Tasks, My Profile, etc.) instead of communication-only chat/tickets.
-  const [activeGroup, setActiveGroup] = useState('me');
+  const [activeGroup, setActiveGroup] = useState('employees');
   const [empListFilter, setEmpListFilter] = useState(null);
 
   useEffect(() => {
@@ -213,7 +208,6 @@ export default function EmployeesPortal() {
       items: [
         { id: 'emp-dashboard', icon: LayoutDashboard, label: 'Dashboard', onClick: () => { setActiveTab('emp-dashboard'); setEmpListFilter(null); } },
         { id: 'emp-departments', icon: Building2, label: 'Departments', onClick: () => { setActiveTab('emp-departments'); setEmpListFilter(null); } },
-        { id: 'emp-roles', icon: Shield, label: 'Roles', onClick: () => { setActiveTab('emp-roles'); setEmpListFilter(null); } },
         { id: 'emp-list', icon: UsersRound, label: 'All Employees', onClick: () => { setActiveTab('emp-list'); setEmpListFilter(null); } },
         { id: 'emp-org-chart', icon: Network, label: 'Org Chart', onClick: () => { setActiveTab('emp-org-chart'); } },
         { id: 'emp-add', icon: UserPlus, label: 'Add Employee', onClick: () => { setActiveTab('emp-add'); } },
@@ -278,8 +272,6 @@ export default function EmployeesPortal() {
         return <EmployeesDashboard onNavigate={onNavigateInternal} />;
       case 'emp-departments':
         return <DepartmentsPage onNavigate={onNavigateInternal} />;
-      case 'emp-roles':
-        return <RolesPage onNavigate={onNavigateInternal} />;
       case 'emp-list':
         return <EmployeesList initialFilter={empListFilter} onNavigate={(t) => setActiveTab(t)} />;
       case 'emp-add':
