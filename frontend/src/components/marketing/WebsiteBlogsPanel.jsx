@@ -13,6 +13,7 @@ import {
   Calendar, Globe, Users, Activity, ExternalLink, Settings, Loader2,
   FolderOpen, Clock, X,
 } from 'lucide-react';
+import RichBlogEditor from '@/components/marketing/RichBlogEditor';
 
 const BACKEND_URL =
   process.env.REACT_APP_BACKEND_URL ||
@@ -812,12 +813,10 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
             </div>
 
             <div>
-              <Label>Blog Description (HTML / Article Content) *</Label>
-              <Textarea
-                rows={9}
+              <Label>Blog Description *</Label>
+              <RichBlogEditor
                 value={form.content}
-                onChange={(e) => setForm({ ...form, content: e.target.value })}
-                placeholder="Write or paste the full blog HTML/article..."
+                onChange={(html) => setForm((prev) => ({ ...prev, content: html }))}
               />
             </div>
 
