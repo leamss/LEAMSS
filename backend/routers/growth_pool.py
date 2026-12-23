@@ -877,8 +877,14 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
     except Exception:
         pass
 
-    # Sort client payments by date descending
-    client_payments.sort(key=lambda p: p.get("date") or "", reverse=True)
+    # Sort client payments by true UTC timestamp descending
+    def _get_payment_sort_key(p):
+        d_str = p.get("date")
+        d_dt = _parse_dt_utc(d_str)
+        ts = d_dt.timestamp() if d_dt else 0.0
+        return (ts, float(p.get("gross_amount") or 0.0))
+
+    client_payments.sort(key=_get_payment_sort_key, reverse=True)
 
     # 3. Partner Payments Received (Separate from Direct Client Payments)
     partner_payments: List[Dict[str, Any]] = []
@@ -1476,7 +1482,7 @@ async def sync_pool_nrr_state(
         **nrr_calc,
         **live,
         "policy_c": policy_c,
-        "gross_collections": effective_total_revenue,
+        "gross_collections": round(live.get("gross_collections", 0.0), 2),
         "live_total_revenue": live["gross_collections"],
         "total_revenue": effective_total_revenue,
         "actual_net_revenue_ex_gst": actual_net_rev,
