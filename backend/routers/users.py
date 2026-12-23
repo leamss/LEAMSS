@@ -145,38 +145,3 @@ async def reset_password(user_id: str, data: dict, current_user: dict = Depends(
     })
     
     return {"message": f"Password reset for {user['name']} ({user['email']})"}
-
-
-@router.post("/{user_id}/reset-mfa")
-async def reset_user_mfa(user_id: str, current_user: dict = Depends(get_current_user)):
-    """Admin reset/remove MFA/2FA verification for an employee or user."""
-    if current_user.get("role") not in ["admin", "admin_owner", "super_admin"]:
-        raise HTTPException(status_code=403, detail="Admin only")
-    
-    user = await users_col.find_one({"id": user_id}, {"_id": 0})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-        
-    await users_col.update_one(
-        {"id": user_id},
-        {"$set": {
-            "two_fa_enabled": False,
-            "two_fa_required": False,
-            "two_fa_secret": None,
-            "totp_verified_session": False,
-            "mfa_verified": False,
-        }}
-    )
-    
-    await audit_logs_col.insert_one({
-        "id": str(uuid.uuid4()),
-        "user_id": current_user["id"],
-        "action": "mfa_reset",
-        "entity_type": "user",
-        "entity_id": user_id,
-        "new_value": {"user_name": user.get("name"), "user_email": user.get("email")},
-        "created_at": datetime.now(timezone.utc)
-    })
-    
-    return {"message": f"MFA / 2FA verification removed for {user.get('name')}"}
-
