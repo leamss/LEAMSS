@@ -360,11 +360,11 @@ async def list_manageable_mfa_employees(
     caller_refs = list(dict.fromkeys(caller_refs))
 
     if is_full:
-        query = {"user_type": "internal", "status": "active"}
+        query = {"role": {"$ne": "client"}, "status": {"$nin": ["terminated", "inactive", "deleted"]}}
     elif caller_refs:
         query = {
-            "user_type": "internal",
-            "status": "active",
+            "role": {"$ne": "client"},
+            "status": {"$nin": ["terminated", "inactive", "deleted"]},
             "$or": [
                 {"reports_to": {"$in": caller_refs}},
                 {"reporting_manager_id": {"$in": caller_refs}},

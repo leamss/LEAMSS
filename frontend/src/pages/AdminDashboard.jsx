@@ -2591,7 +2591,27 @@ const AdminDashboard = () => {
                               </p>
                               <p className="text-sm text-slate-600">{usr.email}</p>
                             </div>
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 flex-wrap">
+                              {usr.role !== 'admin' && (
+                                <Button
+                                  onClick={async () => {
+                                    if (!window.confirm(`Reset Authenticator QR & Device Trust for ${usr.name || usr.email}?`)) return;
+                                    try {
+                                      await axios.post(`${API}/totp/employee/${usr.id}/manage`, { action: 'reset_all', reset_devices: true }, getAuthHeader());
+                                      toast.success(`MFA & Authenticator reset for ${usr.name || usr.email}`);
+                                    } catch (e) {
+                                      toast.error(e.response?.data?.detail || 'Failed to reset MFA');
+                                    }
+                                  }}
+                                  size="sm"
+                                  variant="outline"
+                                  className="text-amber-700 border-amber-300 hover:bg-amber-50"
+                                  data-testid={`reset-mfa-${usr.id}`}
+                                  title="Reset Authenticator QR & Device Trust"
+                                >
+                                  Reset MFA
+                                </Button>
+                              )}
                               {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
                               {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
                               <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
