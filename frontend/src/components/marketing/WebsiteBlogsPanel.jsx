@@ -73,6 +73,9 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
   // Modal state for MySQL Connection Settings
   const [cfgOpen, setCfgOpen] = useState(false);
   const [cfgForm, setCfgForm] = useState({
+    mode: 'bridge',
+    bridge_url: 'https://leamss.com/leamss-blog-bridge.php',
+    bridge_key: '',
     host: '',
     port: 3306,
     user: 'hosldwuh_staging',
@@ -81,6 +84,7 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
     website_url: 'https://leamss.com',
   });
   const [savingCfg, setSavingCfg] = useState(false);
+  const [testingBridge, setTestingBridge] = useState(false);
 
   const loadBlogs = useCallback(async () => {
     setLoading(true);
@@ -251,6 +255,9 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
     try {
       const { data } = await axios.get(`${API}/website-blogs/config`, auth);
       setCfgForm({
+        mode: data.mode || 'bridge',
+        bridge_url: data.bridge_url || 'https://leamss.com/leamss-blog-bridge.php',
+        bridge_key: data.bridge_key || '',
         host: data.host || '',
         port: data.port || 3306,
         user: data.user || 'hosldwuh_staging',
@@ -264,21 +271,56 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
     setCfgOpen(true);
   };
 
-  const saveMysqlConfig = async () => {
-    if (!cfgForm.host.trim() || !cfgForm.database.trim()) {
+  const downloadBridgeScript = async () => {
+    try {
+      const { data } = await axios.get(`${API}/website-blogs/bridge-script`, {
+        ...auth,
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'leamss-blog-bridge.php';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success('Downloaded leamss-blog-bridge.php — upload it to public_html/ in cPanel File Manager');
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to download bridge script');
+    }
+  };
+
+  const saveMysqlConfig = async (testAfter = false) => {
+    if (cfgForm.mode === 'bridge') {
+      if (!cfgForm.bridge_url.trim()) {
+        toast.error('Bridge URL is required');
+        return;
+      }
+    } else if (!cfgForm.host.trim() || !cfgForm.database.trim()) {
       toast.error('MySQL Host and Database are required');
       return;
     }
     setSavingCfg(true);
     try {
       await axios.post(`${API}/website-blogs/config`, cfgForm, auth);
-      toast.success('Website MySQL connection saved');
-      setCfgOpen(false);
-      await loadBlogs();
+      if (testAfter && cfgForm.mode === 'bridge') {
+        setTestingBridge(true);
+        const { data } = await axios.post(`${API}/website-blogs/test-bridge`, {}, auth);
+        toast.success(`Connected to leamss.com! Found table: ${data.blog_table}`);
+        setCfgOpen(false);
+        await loadBlogs();
+        await syncWithWebsite();
+      } else {
+        toast.success('Website connection saved');
+        setCfgOpen(false);
+        await loadBlogs();
+      }
     } catch (e) {
-      toast.error(e.response?.data?.detail || 'Failed to save settings');
+      toast.error(e.response?.data?.detail || 'Failed to connect');
     } finally {
       setSavingCfg(false);
+      setTestingBridge(false);
     }
   };
 
@@ -757,50 +799,108 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
         </div>
       )}
 
-      {/* MYSQL CONNECTION SETTINGS MODAL */}
+      {/* WEBSITE CONNECTION SETTINGS MODAL */}
       {cfgOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <Card className="w-full max-w-md bg-white p-6 space-y-4">
+          <Card className="w-full max-w-lg bg-white p-6 space-y-4">
             <div className="flex items-center justify-between border-b pb-2">
-              <h3 className="font-bold text-slate-900">Connect leamss.com MySQL</h3>
+              <h3 className="font-bold text-slate-900">Connect leamss.com/admin/blogs</h3>
               <Button variant="ghost" size="sm" onClick={() => setCfgOpen(false)}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
-            <div className="space-y-3">
-              <div>
-                <Label>MySQL Host</Label>
-                <Input value={cfgForm.host} onChange={(e) => setCfgForm({ ...cfgForm, host: e.target.value })} placeholder="e.g., 103.x.x.x or leamss.com" />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label>Port</Label>
-                  <Input type="number" value={cfgForm.port} onChange={(e) => setCfgForm({ ...cfgForm, port: Number(e.target.value) })} />
-                </div>
-                <div>
-                  <Label>Database</Label>
-                  <Input value={cfgForm.database} onChange={(e) => setCfgForm({ ...cfgForm, database: e.target.value })} />
-                </div>
-              </div>
-              <div>
-                <Label>MySQL Username</Label>
-                <Input value={cfgForm.user} onChange={(e) => setCfgForm({ ...cfgForm, user: e.target.value })} />
-              </div>
-              <div>
-                <Label>MySQL Password (leave blank to keep existing)</Label>
-                <Input type="password" value={cfgForm.password} onChange={(e) => setCfgForm({ ...cfgForm, password: e.target.value })} />
-              </div>
-              <div>
-                <Label>Website Base URL</Label>
-                <Input value={cfgForm.website_url} onChange={(e) => setCfgForm({ ...cfgForm, website_url: e.target.value })} />
-              </div>
+
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={cfgForm.mode === 'bridge' ? 'default' : 'outline'}
+                className={cfgForm.mode === 'bridge' ? 'bg-[#2a777a] text-white' : ''}
+                onClick={() => setCfgForm({ ...cfgForm, mode: 'bridge' })}
+              >
+                HTTPS Bridge (cPanel)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={cfgForm.mode === 'mysql' ? 'default' : 'outline'}
+                className={cfgForm.mode === 'mysql' ? 'bg-[#2a777a] text-white' : ''}
+                onClick={() => setCfgForm({ ...cfgForm, mode: 'mysql' })}
+              >
+                Direct MySQL
+              </Button>
             </div>
+
+            {cfgForm.mode === 'bridge' ? (
+              <div className="space-y-3">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
+                  <p className="font-semibold text-slate-900">2-Step cPanel Setup (Works even if port 3306 is closed):</p>
+                  <p>1. Download the bridge file (your unique secret key is already embedded).</p>
+                  <p>2. Upload <code className="bg-white px-1 py-0.5 rounded border">leamss-blog-bridge.php</code> into <code className="bg-white px-1 py-0.5 rounded border">public_html/</code> in cPanel File Manager.</p>
+                  <Button type="button" size="sm" variant="outline" onClick={downloadBridgeScript} className="border-[#2a777a] text-[#2a777a]">
+                    Download leamss-blog-bridge.php
+                  </Button>
+                </div>
+                <div>
+                  <Label>Bridge URL</Label>
+                  <Input
+                    value={cfgForm.bridge_url}
+                    onChange={(e) => setCfgForm({ ...cfgForm, bridge_url: e.target.value })}
+                    placeholder="https://leamss.com/leamss-blog-bridge.php"
+                  />
+                </div>
+                <div>
+                  <Label>Website Base URL</Label>
+                  <Input
+                    value={cfgForm.website_url}
+                    onChange={(e) => setCfgForm({ ...cfgForm, website_url: e.target.value })}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <Label>MySQL Host</Label>
+                  <Input value={cfgForm.host} onChange={(e) => setCfgForm({ ...cfgForm, host: e.target.value })} placeholder="e.g., 103.x.x.x or leamss.com" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <Label>Port</Label>
+                    <Input type="number" value={cfgForm.port} onChange={(e) => setCfgForm({ ...cfgForm, port: Number(e.target.value) })} />
+                  </div>
+                  <div>
+                    <Label>Database</Label>
+                    <Input value={cfgForm.database} onChange={(e) => setCfgForm({ ...cfgForm, database: e.target.value })} />
+                  </div>
+                </div>
+                <div>
+                  <Label>MySQL Username</Label>
+                  <Input value={cfgForm.user} onChange={(e) => setCfgForm({ ...cfgForm, user: e.target.value })} />
+                </div>
+                <div>
+                  <Label>MySQL Password (leave blank to keep existing)</Label>
+                  <Input type="password" value={cfgForm.password} onChange={(e) => setCfgForm({ ...cfgForm, password: e.target.value })} />
+                </div>
+                <div>
+                  <Label>Website Base URL</Label>
+                  <Input value={cfgForm.website_url} onChange={(e) => setCfgForm({ ...cfgForm, website_url: e.target.value })} />
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setCfgOpen(false)}>Cancel</Button>
-              <Button className="bg-[#2a777a] hover:bg-[#1d5658] text-white" onClick={saveMysqlConfig} disabled={savingCfg}>
-                {savingCfg && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-                Save Connection
-              </Button>
+              {cfgForm.mode === 'bridge' ? (
+                <Button className="bg-[#2a777a] hover:bg-[#1d5658] text-white" onClick={() => saveMysqlConfig(true)} disabled={savingCfg || testingBridge}>
+                  {(savingCfg || testingBridge) && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+                  Save, Test &amp; Sync
+                </Button>
+              ) : (
+                <Button className="bg-[#2a777a] hover:bg-[#1d5658] text-white" onClick={() => saveMysqlConfig(false)} disabled={savingCfg}>
+                  {savingCfg && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+                  Save Connection
+                </Button>
+              )}
             </div>
           </Card>
         </div>

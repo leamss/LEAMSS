@@ -6,11 +6,15 @@ from __future__ import annotations
 import os
 import re
 import uuid
+import secrets
 import logging
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from core.auth import get_current_user
@@ -97,14 +101,29 @@ async def _log_blog_audit(
 async def _get_mysql_config() -> Dict[str, Any]:
     saved = await settings_col.find_one({"key": "website_mysql_config"}, {"_id": 0})
     cfg = (saved or {}).get("value") or {}
+    bridge_url = (cfg.get("bridge_url") or os.environ.get("WEBSITE_BLOG_BRIDGE_URL") or "").strip()
+    bridge_key = (cfg.get("bridge_key") or os.environ.get("WEBSITE_BLOG_BRIDGE_KEY") or "").strip()
+    if not bridge_key:
+        bridge_key = secrets.token_hex(20)
+        await settings_col.update_one(
+            {"key": "website_mysql_config"},
+            {"$set": {"key": "website_mysql_config", "value": {**cfg, "bridge_key": bridge_key}, "updated_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
     host = cfg.get("host") or os.environ.get("WEBSITE_MYSQL_HOST") or os.environ.get("MYSQL_HOST") or ""
     port = int(cfg.get("port") or os.environ.get("WEBSITE_MYSQL_PORT") or os.environ.get("MYSQL_PORT") or 3306)
     user = cfg.get("user") or os.environ.get("WEBSITE_MYSQL_USER") or os.environ.get("MYSQL_USER") or "hosldwuh_staging"
     password = cfg.get("password") or os.environ.get("WEBSITE_MYSQL_PASSWORD") or os.environ.get("MYSQL_PASSWORD") or ""
     database = cfg.get("database") or os.environ.get("WEBSITE_MYSQL_DB") or os.environ.get("MYSQL_DB") or "hosldwuh_staging"
     website_url = (cfg.get("website_url") or os.environ.get("WEBSITE_BASE_URL") or "https://leamss.com").rstrip("/")
-    configured = bool(host and user and database and (password or cfg.get("allow_empty_password")))
+    mode = cfg.get("mode") or ("bridge" if bridge_url else "mysql")
+    bridge_ok = bool(bridge_url and bridge_key)
+    mysql_ok = bool(host and user and database and (password or cfg.get("allow_empty_password")))
+    configured = bridge_ok if mode == "bridge" else (mysql_ok or bridge_ok)
     return {
+        "mode": mode,
+        "bridge_url": bridge_url,
+        "bridge_key": bridge_key,
         "host": host,
         "port": port,
         "user": user,
@@ -113,6 +132,23 @@ async def _get_mysql_config() -> Dict[str, Any]:
         "website_url": website_url,
         "configured": configured,
     }
+
+
+async def _bridge_call(cfg: Dict[str, Any], action: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    body = {"action": action, **(payload or {})}
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        resp = await client.post(
+            cfg["bridge_url"],
+            json=body,
+            headers={"X-Bridge-Key": cfg["bridge_key"], "Content-Type": "application/json"},
+        )
+    try:
+        data = resp.json()
+    except Exception:
+        raise RuntimeError(f"Bridge returned HTTP {resp.status_code}: {resp.text[:200]}")
+    if resp.status_code >= 400 or not data.get("ok"):
+        raise RuntimeError(data.get("error") or f"Bridge HTTP {resp.status_code}")
+    return data
 
 
 def _open_pymysql(cfg: Dict[str, Any]):
@@ -382,11 +418,14 @@ class CategoryCreateRequest(BaseModel):
 
 
 class MysqlConfigRequest(BaseModel):
-    host: str
+    mode: str = "bridge"  # bridge | mysql
+    bridge_url: str = ""
+    bridge_key: str = ""
+    host: str = ""
     port: int = 3306
-    user: str
+    user: str = ""
     password: str = ""
-    database: str
+    database: str = ""
     website_url: str = "https://leamss.com"
 
 
@@ -442,10 +481,15 @@ async def sync_with_website(current_user: dict = Depends(get_current_user)):
         }
 
     try:
-        res = _sync_mysql_pull_and_push_sync(cfg, [])
+        if cfg["mode"] == "bridge" and cfg["bridge_url"]:
+            res = await _bridge_call(cfg, "list")
+            for b in res.get("blogs", []):
+                b["website_url"] = f"{cfg['website_url']}/blog/{b.get('slug', '')}"
+        else:
+            res = _sync_mysql_pull_and_push_sync(cfg, [])
     except Exception as exc:
-        logger.warning("Website blog MySQL sync error: %s", exc)
-        raise HTTPException(status_code=502, detail=f"Could not connect to leamss.com MySQL: {exc}")
+        logger.warning("Website blog sync error: %s", exc)
+        raise HTTPException(status_code=502, detail=f"Could not connect to leamss.com: {exc}")
 
     now = datetime.now(timezone.utc)
     cats_synced = 0
@@ -556,14 +600,18 @@ async def create_website_blog(req: BlogCreateRequest, current_user: dict = Depen
     sync_error = None
     if req.sync_to_website and cfg["configured"]:
         try:
-            wb_id = _upsert_blog_in_mysql_sync(cfg, doc)
+            if cfg["mode"] == "bridge" and cfg["bridge_url"]:
+                bres = await _bridge_call(cfg, "upsert", {"blog": doc})
+                wb_id = bres.get("website_blog_id")
+            else:
+                wb_id = _upsert_blog_in_mysql_sync(cfg, doc)
             if wb_id:
                 doc["website_blog_id"] = wb_id
                 doc["synced_to_website"] = True
                 doc["last_synced_at"] = now
         except Exception as exc:
             sync_error = str(exc)
-            logger.warning("Failed to push new blog to MySQL: %s", exc)
+            logger.warning("Failed to push new blog to website: %s", exc)
 
     await blogs_col.insert_one(doc)
     await _log_blog_audit(
@@ -622,7 +670,11 @@ async def update_website_blog(blog_id: str, req: BlogUpdateRequest, current_user
     sync_error = None
     if req.sync_to_website and cfg["configured"]:
         try:
-            wb_id = _upsert_blog_in_mysql_sync(cfg, merged)
+            if cfg["mode"] == "bridge" and cfg["bridge_url"]:
+                bres = await _bridge_call(cfg, "upsert", {"blog": merged})
+                wb_id = bres.get("website_blog_id")
+            else:
+                wb_id = _upsert_blog_in_mysql_sync(cfg, merged)
             if wb_id:
                 updates["website_blog_id"] = wb_id
                 updates["synced_to_website"] = True
@@ -653,9 +705,12 @@ async def delete_website_blog(blog_id: str, current_user: dict = Depends(get_cur
     cfg = await _get_mysql_config()
     if existing.get("website_blog_id") and cfg["configured"]:
         try:
-            _delete_blog_in_mysql_sync(cfg, str(existing["website_blog_id"]))
+            if cfg["mode"] == "bridge" and cfg["bridge_url"]:
+                await _bridge_call(cfg, "delete", {"website_blog_id": str(existing["website_blog_id"])})
+            else:
+                _delete_blog_in_mysql_sync(cfg, str(existing["website_blog_id"]))
         except Exception as exc:
-            logger.warning("Failed to delete blog from MySQL: %s", exc)
+            logger.warning("Failed to delete blog from website: %s", exc)
 
     await blogs_col.delete_one({"id": blog_id})
     await _log_blog_audit(
@@ -754,6 +809,9 @@ async def get_blog_mysql_config(current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Admin / HOD only")
     cfg = await _get_mysql_config()
     return {
+        "mode": cfg["mode"],
+        "bridge_url": cfg["bridge_url"],
+        "bridge_key": cfg["bridge_key"],
         "host": cfg["host"],
         "port": cfg["port"],
         "user": cfg["user"],
@@ -770,7 +828,11 @@ async def save_blog_mysql_config(req: MysqlConfigRequest, current_user: dict = D
         raise HTTPException(status_code=403, detail="Admin / HOD only")
     existing = await _get_mysql_config()
     password = req.password if req.password else existing["password"]
+    bridge_key = req.bridge_key.strip() if req.bridge_key.strip() else existing["bridge_key"]
     val = {
+        "mode": req.mode if req.mode in ("bridge", "mysql") else "bridge",
+        "bridge_url": req.bridge_url.strip(),
+        "bridge_key": bridge_key,
         "host": req.host.strip(),
         "port": int(req.port or 3306),
         "user": req.user.strip(),
@@ -783,5 +845,38 @@ async def save_blog_mysql_config(req: MysqlConfigRequest, current_user: dict = D
         {"$set": {"key": "website_mysql_config", "value": val, "updated_at": datetime.now(timezone.utc)}},
         upsert=True,
     )
-    await _log_blog_audit(current_user, "mysql_config_updated", details={"host": val["host"], "database": val["database"]})
+    await _log_blog_audit(
+        current_user,
+        "website_config_updated",
+        details={"mode": val["mode"], "bridge_url": val["bridge_url"], "host": val["host"]},
+    )
     return {"ok": True, "configured": True}
+
+
+@router.get("/bridge-script")
+async def download_bridge_script(current_user: dict = Depends(get_current_user)):
+    if not _is_manager_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Admin / HOD only")
+    cfg = await _get_mysql_config()
+    tpl_path = Path(__file__).resolve().parent.parent / "templates" / "leamss_blog_bridge.php"
+    if not tpl_path.is_file():
+        raise HTTPException(status_code=404, detail="Bridge template missing")
+    content = tpl_path.read_text(encoding="utf-8").replace("__BRIDGE_KEY__", cfg["bridge_key"])
+    return PlainTextResponse(
+        content=content,
+        headers={"Content-Disposition": 'attachment; filename="leamss-blog-bridge.php"'},
+    )
+
+
+@router.post("/test-bridge")
+async def test_bridge_connection(current_user: dict = Depends(get_current_user)):
+    if not _is_manager_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Admin / HOD only")
+    cfg = await _get_mysql_config()
+    if not cfg["bridge_url"]:
+        raise HTTPException(status_code=400, detail="Bridge URL is not set yet")
+    try:
+        res = await _bridge_call(cfg, "ping")
+        return {"ok": True, **res}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Bridge test failed: {exc}")
