@@ -473,12 +473,22 @@ export default function CompanyTargetExpenses() {
   const isPolicyV11Mode = poolMode === 'policy_v1_1';
   const isAutoPoolMode = isNrrMode || isPolicyV11Mode;
   const policyCSummary = nrr.policy_c || poolDetail?.policy_c || {};
-  const targetNrr = Number(nrr.company_target_nrr ?? poolDetail?.company_target_nrr ?? 0);
-  const actualNrr = Number(nrr.actual_nrr ?? poolDetail?.effective_actual_nrr ?? 0);
+  const partnerPayments = nrr.partner_payments || [];
+  const clientPayments = nrr.client_payments || [];
+  const refundsList = nrr.refunds_list || [];
+  const axisBankSummary = nrr.axis_bank_summary || {};
+
+  // Live Company Financial Calculations & Deductions
+  const actualClientGross = clientPayments.reduce((acc, p) => acc + (Number(p.gross_amount) || 0), 0);
   const liveTotalRevenue = Number(nrr.live_total_revenue ?? nrr.gross_collections ?? 0);
+  const grossCollections = actualClientGross > 0 ? actualClientGross : Number(nrr.live_total_revenue || nrr.gross_collections || liveTotalRevenue || 0);
+  const totalRevenue = grossCollections > 0 ? grossCollections : Number(nrr.total_revenue ?? nrr.gross_collections ?? poolDetail?.effective_total_revenue ?? 0);
   const refundsDeducted = Number(nrr.refunds_deducted ?? 0);
   const expData = nrr.expense_breakdown || {};
   const totalExpenses = Number(nrr.total_expenses ?? expData.total_expenses ?? poolDetail?.total_expenses ?? 0);
+
+  const targetNrr = Number(nrr.company_target_nrr ?? poolDetail?.company_target_nrr ?? 0);
+  const actualNrr = Number(nrr.actual_nrr ?? poolDetail?.effective_actual_nrr ?? 0);
   const netAchieved = Number(nrr.net_achieved_amount ?? Math.max(0, totalRevenue - refundsDeducted - totalExpenses));
   const sharePct = Number(nrr.nrr_pool_share_pct ?? poolDetail?.nrr_pool_share_pct ?? 10);
   const surplus = Number(nrr.surplus_nrr ?? Math.max(0, actualNrr - targetNrr));
@@ -487,15 +497,6 @@ export default function CompanyTargetExpenses() {
   const gateMet = Boolean(nrr.nrr_gate_met);
   const isLocked = Boolean(nrr.is_locked || ['finance_verified', 'approved', 'paid'].includes(poolDetail?.status));
 
-  const partnerPayments = nrr.partner_payments || [];
-  const clientPayments = nrr.client_payments || [];
-  const refundsList = nrr.refunds_list || [];
-  const axisBankSummary = nrr.axis_bank_summary || {};
-
-  // Live Company Financial Calculations & Deductions
-  const actualClientGross = clientPayments.reduce((acc, p) => acc + (Number(p.gross_amount) || 0), 0);
-  const grossCollections = actualClientGross > 0 ? actualClientGross : Number(nrr.live_total_revenue || nrr.gross_collections || liveTotalRevenue || 0);
-  const totalRevenue = grossCollections > 0 ? grossCollections : Number(nrr.total_revenue ?? nrr.gross_collections ?? poolDetail?.effective_total_revenue ?? 0);
   const totalGatewayCuts = Number(nrr.total_gateway_cuts ?? 0);
   const totalFeeCuts = Number(nrr.total_fee_cuts ?? 0);
   const totalGstOnFee = Number(nrr.total_gst_on_fee ?? nrr.total_gst_liability ?? 0);
