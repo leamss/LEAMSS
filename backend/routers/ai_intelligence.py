@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from core.database import db
 from routers.auth import get_current_user
+from core.auth import has_case_manager_portal_access
 
 router = APIRouter(prefix="/ai-intel", tags=["AI Intelligence"])
 
@@ -256,7 +257,7 @@ Return ONLY valid JSON with these fields (use null for missing):
 @router.post("/auto-fill/{case_id}")
 async def auto_fill_client_info(case_id: str, current_user: dict = Depends(get_current_user)):
     """Extract data from all case documents and auto-fill client info sheet"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
 
     case = await cases_col.find_one({"id": case_id}, {"_id": 0})

@@ -15,13 +15,19 @@ import os
 from typing import Dict, Any, List, Optional, Tuple
 from openai import AsyncOpenAI
 import re
+import httpx
 from datetime import datetime
-
 
 logger = logging.getLogger(__name__)
 
 PERPLEXITY_API_KEY = os.environ.get("PERPLEXITY_API_KEY", "")
 PERPLEXITY_MODEL = "sonar-pro"
+
+_SHARED_HTTP_CLIENT = httpx.AsyncClient(
+    verify=False,
+    timeout=httpx.Timeout(45.0, connect=10.0),
+    limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+)
 
 MAX_TEXT_CHARS = 24_000  # safe Claude input budget
 
@@ -320,8 +326,16 @@ def infer_company_nature(company_name: str, context_text: str = "") -> str:
     return "Professional & Commercial Services"
 
 
+DATE_SPAN_REGEX = re.compile(
+    r'(\b(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s+\d{4}|\d{1,2}/\d{4}|(?:19|20)\d{2})\s*(?:—|–|-|to)\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s+\d{4}|\d{1,2}/\d{4}|(?:19|20)\d{2}|Present|Current|Till Date|Now)\b)',
+    re.IGNORECASE
+)
+
+
 def parse_work_experience_blocks(text: str) -> list:
-    """Extract all employment positions with real company, title, dates, company nature, and duty bullet points."""
+    """Extract all employment positions with real company, title, dates, company nature, and duty bullet points.
+    Handles multi-line company headers, modern date ranges without parentheses, and duty bullet parsing.
+    """
     sec_match = re.search(
         r'(?:WORK EXPERIENCE|PROFESSIONAL EXPERIENCE|EMPLOYMENT HISTORY|EXPERIENCE|EMPLOYMENT)\s*[:\n]+(.*?)(?=\n\s*(?:EDUCATION|ACADEMIC|QUALIFICATIONS|LANGUAGE|SKILLS|CERTIFICATIONS|PROJECTS|\Z))',
         text,
@@ -332,6 +346,7 @@ def parse_work_experience_blocks(text: str) -> list:
 
     entries = []
     current_entry = None
+    current_company = ""
 
     header_pattern = re.compile(
         r'^(?P<title>[A-Za-z0-9\s\(\)\/\-\,\&]+?)\s*(?:—|–|-|\||at|\@)\s*(?P<company>[A-Za-z0-9\s\.\,\&]+?)(?:,\s*(?P<loc>[A-Za-z\s]+?))?\s*\((?P<dates>[^\)]+)\)$',
@@ -340,47 +355,69 @@ def parse_work_experience_blocks(text: str) -> list:
 
     for line in lines:
         line_s = line.strip()
-        m = header_pattern.match(line_s)
-        if m:
+        dm = DATE_SPAN_REGEX.search(line_s)
+        hm = header_pattern.match(line_s)
+
+        if hm:
             if current_entry:
                 entries.append(current_entry)
-
-            title = m.group("title").strip()
-            company = m.group("company").strip()
-            location = (m.group("loc") or "").strip()
-            dates = m.group("dates").strip()
-            is_cur = any(k in dates.lower() for k in ["present", "current", "till date", "now"])
-
+            title = hm.group("title").strip()
+            company = hm.group("company").strip()
+            dates = hm.group("dates").strip()
+            current_company = company
             current_entry = {
                 "designation": title,
                 "employer": company,
-                "location": location,
+                "location": (hm.group("loc") or "").strip(),
                 "dates": dates,
-                "is_current": is_cur,
+                "is_current": any(k in dates.lower() for k in ["present", "current", "till date", "now"]),
                 "company_nature": infer_company_nature(company, title),
                 "duty_bullets": [],
             }
-        elif current_entry:
-            # Check if this line is another job title before bullets
-            alt_m = header_pattern.match(line_s)
-            if alt_m:
+        elif dm:
+            if current_entry:
                 entries.append(current_entry)
-                title = alt_m.group("title").strip()
-                company = alt_m.group("company").strip()
-                dates = alt_m.group("dates").strip()
-                current_entry = {
-                    "designation": title,
-                    "employer": company,
-                    "location": (alt_m.group("loc") or "").strip(),
-                    "dates": dates,
-                    "is_current": any(k in dates.lower() for k in ["present", "current", "till date", "now"]),
-                    "company_nature": infer_company_nature(company, title),
-                    "duty_bullets": [],
-                }
-            else:
-                bullet = re.sub(r'^[\-\*•·–—\d\.\)]\s*', '', line_s).strip()
-                if bullet and len(bullet) > 3:
-                    current_entry["duty_bullets"].append(bullet)
+
+            dates = dm.group(1).strip()
+            rem = line_s.replace(dates, "").strip("()[]—–-|, \t")
+
+            # Check if line contains both title and company
+            title = rem
+            company = current_company
+            if " at " in rem.lower():
+                parts = re.split(r'\s+at\s+', rem, flags=re.I)
+                title, company = parts[0].strip(), parts[1].strip()
+                current_company = company
+            elif any(sep in rem for sep in ["—", "–", "|"]):
+                parts = re.split(r'\s*[—–|]\s*', rem)
+                title = parts[0].strip()
+                if len(parts) > 1 and not current_company:
+                    company = parts[1].strip()
+                    current_company = company
+
+            # Clean promotion markers like [Promoted]
+            title = re.sub(r'\[.*?\]', '', title).strip()
+            title = re.sub(r'\s+', ' ', title) or "Professional"
+
+            current_entry = {
+                "designation": title,
+                "employer": company or "Corporate Enterprise",
+                "location": "",
+                "dates": dates,
+                "is_current": any(k in dates.lower() for k in ["present", "current", "till date", "now"]),
+                "company_nature": infer_company_nature(company, title),
+                "duty_bullets": [],
+            }
+        elif current_entry and (line_s.startswith(('•', '-', '*', '·', '–', '—')) or len(line_s) > 30):
+            bullet = re.sub(r'^[\-\*•·–—\d\.\)]\s*', '', line_s).strip()
+            if bullet:
+                current_entry["duty_bullets"].append(bullet)
+        else:
+            # Standalone line without dates: check if it's a corporate company header line
+            if len(line_s) < 80 and not line_s.endswith('.'):
+                comp_cand = re.split(r'\s*[—–|-]\s*', line_s)[0].strip()
+                if comp_cand and len(comp_cand) > 2 and not any(k in comp_cand.lower() for k in ["overview", "summary", "responsibilities", "duties", "achievements"]):
+                    current_company = comp_cand
 
     if current_entry:
         entries.append(current_entry)
@@ -391,7 +428,6 @@ def parse_work_experience_blocks(text: str) -> list:
         e["duties"] = "; ".join(e["duty_bullets"]) if e["duty_bullets"] else f"Practiced as {e['designation']} at {e['employer']}."
         e["company_nature"] = infer_company_nature(e["employer"], f"{e['designation']} {e['duties']}")
 
-        # Parse years from dates string (e.g. "2019 - Present" -> cur_year - 2019)
         dates_s = e.get("dates", "")
         years_found = [int(y) for y in re.findall(r'\b(19\d{2}|20[012]\d)\b', dates_s)]
         if len(years_found) == 2:
@@ -653,23 +689,39 @@ def parse_resume_heuristically(text: str) -> dict:
     current_company_nature = most_recent_job.get("company_nature") or infer_company_nature(current_employer, field)
 
     if not current_prof:
-        # Fallback to keyword matching if no explicit job header found
+        # Search summary / top header lines first (first 600 characters)
+        top_snippet = text_lower[:800]
         PROFESSION_KEYWORDS = [
-            ("Solicitor", ["solicitor", "advocate", "lawyer", "barrister", "legal practitioner"]),
+            ("Finance Manager", ["finance manager", "financial manager", "director of finance", "head of finance", "vp finance", "cfo"]),
+            ("Senior Financial Analyst", ["senior financial analyst", "financial analyst", "fp&a", "finance partner", "financial modeling"]),
+            ("Financial Investment Manager", ["investment manager", "portfolio manager", "asset manager", "wealth manager"]),
+            ("Management Consultant", ["management consultant", "strategy consultant", "business consultant", "advisory consultant"]),
             ("Senior Clinical Project Manager", ["senior clinical project manager", "lead clinical project manager"]),
             ("Clinical Project Manager", ["clinical project manager", "clinical trial manager", "clinical operations leader"]),
+            ("Solicitor", ["solicitor", "advocate", "lawyer", "barrister", "legal practitioner"]),
             ("Registered Nurse", ["registered nurse", "staff nurse", "clinical nurse"]),
-            ("Software Engineer", ["senior software engineer", "software engineer", "software developer", "full stack developer"]),
+            ("Senior Software Engineer", ["senior software engineer", "lead software engineer", "principal software engineer"]),
+            ("Software Engineer", ["software engineer", "software developer", "full stack developer", "backend developer", "frontend developer"]),
             ("Chef", ["head chef", "sous chef", "executive chef", "demi chef", "chef de partie", "chef"]),
             ("Civil Engineer", ["civil engineer", "civil structural engineer"]),
             ("Mechanical Engineer", ["mechanical engineer"]),
-            ("Accountant (General)", ["accountant", "chartered accountant"]),
+            ("Tax Accountant", ["tax accountant", "taxation accountant"]),
+            ("Accountant (General)", ["general accountant", "senior accountant", "chartered accountant", "financial accountant", "staff accountant"]),
             ("Primary School Teacher", ["primary school teacher", "primary teacher"]),
         ]
+        # Check top snippet first
         for prof_title, kw_list in PROFESSION_KEYWORDS:
-            if any(k in text_lower for k in kw_list):
+            if any(k in top_snippet for k in kw_list):
                 current_prof = prof_title
                 break
+
+        # Fallback to full text if still not found
+        if not current_prof:
+            for prof_title, kw_list in PROFESSION_KEYWORDS:
+                if any(k in text_lower for k in kw_list):
+                    current_prof = prof_title
+                    break
+
         if not current_prof:
             current_prof = "Software Engineer" if "software" in field.lower() or "computer" in field.lower() else "Professional"
 
@@ -738,6 +790,13 @@ def parse_resume_heuristically(text: str) -> dict:
             "duties": w.get("duties"),
         })
 
+    flat_duty_bullets = []
+    for w in work_history_formatted:
+        if w.get("duty_bullets"):
+            flat_duty_bullets.extend(w["duty_bullets"])
+        elif w.get("duties"):
+            flat_duty_bullets.append(w["duties"])
+
     return {
         "client_name": name,
         "client_email": email,
@@ -746,6 +805,8 @@ def parse_resume_heuristically(text: str) -> dict:
         "email": email,
         "phone": phone,
         "marital_status": marital_status,
+        "duty_bullets": flat_duty_bullets,
+        "roles_and_responsibilities": "\n".join(flat_duty_bullets),
         "primary_applicant": {
             "name": name,
             "age": age,
@@ -771,6 +832,8 @@ def parse_resume_heuristically(text: str) -> dict:
                 "employer_nature": current_company_nature,
                 "years_experience_total": exp_years,
                 "industry": current_company_nature or field,
+                "roles_and_responsibilities": "\n".join(flat_duty_bullets),
+                "duty_bullets": flat_duty_bullets,
             },
             "education": {
                 "highest_qualification": highest_qual,
@@ -816,12 +879,10 @@ async def parse_resume_with_ai(
     )
 
     try:
-        import httpx as _httpx
-        _http = _httpx.AsyncClient(verify=False, timeout=60)
         client = AsyncOpenAI(
             api_key=key,
             base_url="https://api.perplexity.ai",
-            http_client=_http,
+            http_client=_SHARED_HTTP_CLIENT,
         )
 
         response = None
@@ -830,7 +891,7 @@ async def parse_resume_with_ai(
                 response = await client.chat.completions.create(
                     model=model or PERPLEXITY_MODEL,
                     temperature=0,
-                    max_tokens=2500,
+                    max_tokens=4000,
                     messages=[
                         {
                             "role": "system",
@@ -856,77 +917,113 @@ async def parse_resume_with_ai(
 
         message = response.choices[0].message
         raw = message.content or ""
+        logger.info("Perplexity resume extraction response received (length=%d)", len(raw))
 
-        if raw.startswith("```"):
-            raw = raw.strip("`").replace("json", "", 1).strip()
+        clean_raw = raw.strip()
+        if clean_raw.startswith("```"):
+            clean_raw = clean_raw.strip("`").replace("json", "", 1).strip()
+        clean_raw = re.sub(r"^```(?:json)?\s*", "", clean_raw, flags=re.IGNORECASE)
+        clean_raw = re.sub(r"\s*```$", "", clean_raw).strip()
 
-        raw = re.sub(r"^```(?:json)?", "", raw.strip(), flags=re.IGNORECASE)
-        raw = re.sub(r"```$", "", raw.strip())
-
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        if not match:
-            return parse_resume_heuristically(resume_text)
-
-        json_text = match.group(0)
-        json_text = re.sub(r"[\x00-\x1F\x7F]", "", json_text)
-        json_text = re.sub(r",(\s*[}\]])", r"\1", json_text)
-
+        parsed = None
+        # Attempt direct parse
         try:
-            parsed = json.loads(json_text)
-            parsed["_ai_status"] = "ok"
-            parsed["_ai_model"] = PERPLEXITY_MODEL
+            parsed = json.loads(clean_raw)
+        except Exception:
+            pass
 
-            # Synchronize top-level and nested primary_applicant fields
-            p = parsed.setdefault("primary_applicant", {})
-            per = p.setdefault("personal", {})
-            pf = p.setdefault("professional", {})
-            ed = p.setdefault("education", {})
+        if not parsed:
+            match = re.search(r"\{.*\}", clean_raw, re.DOTALL)
+            if match:
+                json_text = match.group(0)
+                json_text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", json_text)
+                json_text = re.sub(r",(\s*[}\]])", r"\1", json_text)
+                try:
+                    parsed = json.loads(json_text)
+                except json.JSONDecodeError:
+                    for tail in ['\n  }\n}', '\n}', '"\n  }\n}', '"}\n  }\n}', '}\n  }\n}', '"]}', ']}']:
+                        try:
+                            parsed = json.loads(json_text + tail)
+                            break
+                        except Exception:
+                            pass
+                    if not parsed:
+                        last_obj = json_text.rfind("},")
+                        if last_obj != -1:
+                            try:
+                                parsed = json.loads(json_text[:last_obj + 1] + "\n  }\n}")
+                            except Exception:
+                                pass
 
-            parsed.setdefault("client_name", parsed.get("name") or per.get("full_name") or "")
-            parsed.setdefault("client_email", parsed.get("email") or "")
-            parsed.setdefault("client_phone", parsed.get("phone") or "")
-            parsed.setdefault("marital_status", p.get("marital_status") or "single")
-            p.setdefault("marital_status", parsed["marital_status"])
-
-            # Sync work history & ensure company_nature and duties
-            wh = p.get("work_history") or parsed.get("work_history") or []
-            for w in wh:
-                emp = w.get("employer", "")
-                duties_str = w.get("duties") or "; ".join(w.get("duty_bullets") or [])
-                if not w.get("company_nature"):
-                    w["company_nature"] = infer_company_nature(emp, f"{w.get('designation', '')} {duties_str}")
-                w["duties"] = duties_str
-            p["work_history"] = wh
-            parsed["work_history"] = wh
-
-            if not parsed.get("extracted_employment") and wh:
-                parsed["extracted_employment"] = [
-                    {
-                        "title": w.get("designation"),
-                        "employer": w.get("employer"),
-                        "company_nature": w.get("company_nature"),
-                        "years": w.get("years", 2.0),
-                        "current": w.get("is_current", False),
-                        "duties": w.get("duties"),
-                    }
-                    for w in wh
-                ]
-
-            if not parsed.get("extracted_qualifications") and ed.get("highest_qualification"):
-                parsed["extracted_qualifications"] = [
-                    {
-                        "degree": (ed.get("highest_qualification") or "").title(),
-                        "field": ed.get("field_of_study") or "General",
-                        "institution": ed.get("institution") or "Accredited University",
-                        "country": ed.get("country", "India"),
-                        "year_completed": ed.get("year_completed"),
-                        "completed": True,
-                    }
-                ]
-
-            return parsed
-        except json.JSONDecodeError:
+        if not parsed:
             return parse_resume_heuristically(resume_text)
+
+        parsed["_ai_status"] = "ok"
+        parsed["_ai_model"] = PERPLEXITY_MODEL
+
+        # Synchronize top-level and nested primary_applicant fields
+        p = parsed.setdefault("primary_applicant", {})
+        per = p.setdefault("personal", {})
+        pf = p.setdefault("professional", {})
+        ed = p.setdefault("education", {})
+
+        parsed.setdefault("client_name", parsed.get("name") or per.get("full_name") or "")
+        parsed.setdefault("client_email", parsed.get("email") or "")
+        parsed.setdefault("client_phone", parsed.get("phone") or "")
+        parsed.setdefault("marital_status", p.get("marital_status") or "single")
+        p.setdefault("marital_status", parsed["marital_status"])
+
+        # Sync work history & ensure company_nature and duties
+        wh = p.get("work_history") or parsed.get("work_history") or []
+        for w in wh:
+            emp = w.get("employer", "")
+            duties_str = w.get("duties") or "; ".join(w.get("duty_bullets") or [])
+            if not w.get("company_nature"):
+                w["company_nature"] = infer_company_nature(emp, f"{w.get('designation', '')} {duties_str}")
+            w["duties"] = duties_str
+        p["work_history"] = wh
+        parsed["work_history"] = wh
+
+        # Synchronize duty bullets and roles & responsibilities
+        all_duties = []
+        for w in wh:
+            if w.get("duty_bullets") and isinstance(w["duty_bullets"], list):
+                all_duties.extend([str(b).strip() for b in w["duty_bullets"] if str(b).strip()])
+            elif w.get("duties") and isinstance(w["duties"], str):
+                all_duties.extend([d.strip() for d in re.split(r'[;\n]', w["duties"]) if d.strip()])
+
+        if all_duties:
+            parsed.setdefault("duty_bullets", all_duties)
+            parsed.setdefault("roles_and_responsibilities", "\n".join(all_duties))
+            pf.setdefault("roles_and_responsibilities", "\n".join(all_duties))
+            pf.setdefault("duty_bullets", all_duties)
+
+        if not parsed.get("extracted_employment") and wh:
+            parsed["extracted_employment"] = [
+                {
+                    "title": w.get("designation"),
+                    "employer": w.get("employer"),
+                    "company_nature": w.get("company_nature"),
+                    "years": w.get("years", 2.0),
+                    "current": w.get("is_current", False),
+                    "duties": w.get("duties"),
+                }
+                for w in wh
+            ]
+
+        if not parsed.get("extracted_qualifications") and ed.get("highest_qualification"):
+            parsed["extracted_qualifications"] = [
+                {
+                    "degree": (ed.get("highest_qualification") or "").title(),
+                    "field": ed.get("field_of_study") or "General",
+                    "institution": ed.get("institution") or "Accredited University",
+                    "country": ed.get("country", "India"),
+                    "year_completed": ed.get("year_completed"),
+                    "completed": True,
+                }
+            ]
+
+        return parsed
 
     except Exception as e:
         logger.warning("LLM Resume parsing exception (%s) — falling back to heuristic parser", e)

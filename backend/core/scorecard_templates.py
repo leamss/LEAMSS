@@ -714,6 +714,181 @@ def _resolve_common_metric_points(
     return pts, ach, is_overridden
 
 
+async def _compute_live_marketing_actuals(user_id: str = "", user: Optional[Dict[str, Any]] = None) -> Dict[str, Optional[float]]:
+    """Compute live Marketing KPI actuals (individual-scoped for Executives, dept-scoped for Managers/HOD)."""
+    actuals: Dict[str, Optional[float]] = {
+        "sql_against_plan": None,
+        "cost_per_paid_client": None,
+        "attributed_nrr": None,
+        "organic_growth": None,
+    }
+    try:
+        from core.database import db
+        user = user or {}
+        rbac_role = str(user.get("rbac_role") or user.get("role") or "").lower()
+        is_leader = int(user.get("hierarchy_level") or 0) >= 3 or rbac_role.endswith(("_head", "_manager"))
+        user_email = str(user.get("email") or "").strip().lower()
+
+        leads_col = db["leads"]
+        pas_col = db["pre_assessments"]
+        cases_col = db["cases"]
+        expenses_col = db["company_expenses"]
+        drafts_col = db["content_drafts"]
+        campaigns_col = db["campaigns"]
+
+        all_leads = await leads_col.find(
+            {},
+            {"_id": 0, "status": 1, "stage": 1, "is_paid": 1, "payment_status": 1, "source": 1,
+             "assigned_to": 1, "assigned_to_email": 1, "created_by": 1},
+        ).to_list(5000)
+
+        if not all_leads:
+            return {
+                "sql_against_plan": 0.0,
+                "cost_per_paid_client": 0.0,
+                "attributed_nrr": 0.0,
+                "organic_growth": 0.0,
+            }
+
+        def _is_own_doc(doc: Dict[str, Any]) -> bool:
+            if is_leader or not user_id:
+                return True
+            if doc.get("assigned_to") == user_id or doc.get("created_by") == user_id:
+                return True
+            if user_email and str(doc.get("assigned_to_email") or "").strip().lower() == user_email:
+                return True
+            return False
+
+        sql_stages = {"qualified", "converted", "paid", "proposal_sent", "assessment_done"}
+        paid_statuses = {"paid", "success", "completed", "captured"}
+        organic_sources = ("website", "seo", "atlas", "organic", "referral", "public", "eligibility")
+
+        sql_count = 0
+        paid_lead_count = 0
+        organic_count = 0
+        for ld in all_leads:
+            pst = str(ld.get("payment_status") or "").strip().lower()
+            is_paid = bool(ld.get("is_paid")) or (pst in paid_statuses)
+            if is_paid:
+                paid_lead_count += 1
+            if not _is_own_doc(ld):
+                continue
+            st = str(ld.get("status") or ld.get("stage") or "").strip().lower()
+            src = str(ld.get("source") or "").strip().lower()
+            if is_paid or st in sql_stages:
+                sql_count += 1
+            if any(tok in src for tok in organic_sources):
+                organic_count += 1
+
+        draft_q: Dict[str, Any] = {"$or": [{"status": "published"}, {"published": True}]}
+        if not is_leader and user_id:
+            draft_q["created_by"] = user_id
+        published_content = await drafts_col.count_documents(draft_q)
+
+        camp_q: Dict[str, Any] = {"status": "sent"}
+        if not is_leader and user_id:
+            camp_q["created_by"] = user_id
+        sent_campaigns = await campaigns_col.count_documents(camp_q) if hasattr(campaigns_col, "count_documents") else 0
+
+        actuals["sql_against_plan"] = float(sql_count)
+        actuals["organic_growth"] = float(organic_count + published_content + sent_campaigns)
+
+        # Attributed NRR (in ₹ Lakhs) & paid pre-assessments
+        pas = await pas_col.find(
+            {},
+            {"_id": 0, "fee_payment_status": 1, "amount_received": 1, "fee_amount": 1, "lead_source": 1,
+             "assigned_to": 1, "created_by": 1},
+        ).to_list(2000)
+        cases = await cases_col.find(
+            {},
+            {"_id": 0, "amount_received": 1, "fee_amount": 1, "lead_source": 1,
+             "assigned_to": 1, "created_by": 1},
+        ).to_list(2000)
+
+        paid_pa_count = 0
+        nrr_inr = 0.0
+        for pa in pas:
+            if str(pa.get("fee_payment_status") or "").lower() == "paid":
+                paid_pa_count += 1
+            amt = float(pa.get("amount_received") or 0.0)
+            if amt > 0 and pa.get("lead_source") and _is_own_doc(pa):
+                nrr_inr += amt
+        for c in cases:
+            amt = float(c.get("amount_received") or 0.0)
+            if amt > 0 and c.get("lead_source") and _is_own_doc(c):
+                nrr_inr += amt
+
+        if nrr_inr > 0 or not is_leader:
+            actuals["attributed_nrr"] = round(nrr_inr / 100000.0, 2)
+
+        # Cost per paid client (₹)
+        mkt_expenses = await expenses_col.find(
+            {"$or": [
+                {"department": {"$regex": "market", "$options": "i"}},
+                {"category": {"$regex": "market|ad|campaign", "$options": "i"}},
+            ]},
+            {"_id": 0, "amount": 1},
+        ).to_list(1000)
+        total_spend = sum(float(e.get("amount") or 0.0) for e in mkt_expenses)
+        total_paid_clients = paid_lead_count + paid_pa_count
+        if total_spend > 0 and total_paid_clients > 0:
+            actuals["cost_per_paid_client"] = round(total_spend / total_paid_clients, 0)
+        else:
+            actuals["cost_per_paid_client"] = 0.0
+        if actuals["attributed_nrr"] is None:
+            actuals["attributed_nrr"] = 0.0
+    except Exception:
+        pass
+    return actuals
+
+
+async def _compute_live_common_actuals(user_id: str) -> Dict[str, Optional[float]]:
+    """Compute live Tickets/SLA, Peer Rating, Collaboration, and Training actuals from MongoDB (0 when no activity)."""
+    out: Dict[str, Optional[float]] = {
+        "ticket_sla_ratio": 0.0,
+        "ticket_error_free_ratio": 0.0,
+        "peer_rating_avg": 0.0,
+        "collaboration_pts": 0.0,
+        "training_pts": 0.0,
+    }
+    try:
+        from core.database import db
+        tickets = await db["tickets"].find(
+            {"$or": [{"assigned_to": user_id}, {"created_by": user_id}]},
+            {"_id": 0, "sla_breached": 1, "reopened": 1, "own_error": 1},
+        ).to_list(500)
+        if tickets:
+            total = len(tickets)
+            in_sla = sum(1 for t in tickets if not t.get("sla_breached"))
+            err_free = sum(1 for t in tickets if not (t.get("reopened") or t.get("own_error")))
+            out["ticket_sla_ratio"] = in_sla / total
+            out["ticket_error_free_ratio"] = err_free / total
+
+        ratings = await db["peer_ratings"].find(
+            {"$or": [{"target_user_id": user_id}, {"ratee_id": user_id}]},
+            {"_id": 0, "rating": 1, "score": 1},
+        ).to_list(200)
+        vals = [float(r.get("rating") or r.get("score") or 0) for r in ratings if (r.get("rating") or r.get("score"))]
+        if vals:
+            out["peer_rating_avg"] = sum(vals) / len(vals)
+
+        # Collaboration from tasks completed + chat messages sent
+        tasks_done = await db["tasks"].count_documents({"assigned_to": user_id, "status": {"$in": ["done", "completed"]}}) if "tasks" in db else 0
+        msgs_sent = await db["chat_messages"].count_documents({"sender_id": user_id}) if "chat_messages" in db else 0
+        collab_units = tasks_done + min(10, msgs_sent)
+        if collab_units > 0:
+            out["collaboration_pts"] = min(5.0, round((collab_units / 10.0) * 5.0, 2))
+
+        # Training / policy acknowledgements
+        trainings = await db["training_completions"].count_documents({"user_id": user_id}) if "training_completions" in db else 0
+        acks = await db["policy_acknowledgements"].count_documents({"user_id": user_id}) if "policy_acknowledgements" in db else 0
+        if (trainings + acks) > 0:
+            out["training_pts"] = min(5.0, round(((trainings + acks) / 2.0) * 5.0, 2))
+    except Exception:
+        pass
+    return out
+
+
 async def resolve_employee_scorecard(
     user_id: str,
     user: Dict[str, Any],
@@ -748,6 +923,8 @@ async def resolve_employee_scorecard(
     common_overrides = saved_override.get("common_kpis", {}) or {}
 
     # 3. Evaluate Role KPIs (50 Points)
+    live_marketing = await _compute_live_marketing_actuals(user_id=user_id, user=user) if dept_key == "marketing" else {}
+    live_common = await _compute_live_common_actuals(user_id)
     evaluated_role_kpis = []
     total_role_points = 0.0
 
@@ -756,12 +933,23 @@ async def resolve_employee_scorecard(
         k_override = role_overrides.get(k_key, {})
 
         target = float(k_override.get("target") if k_override.get("target") is not None else rk["default_target"])
-        actual = float(k_override.get("actual") if k_override.get("actual") is not None else rk["default_actual"])
-        pts = compute_kpi_score(rk["type"], rk["max_points"], target, actual)
-
-        achieve_pct = round((actual / target * 100.0), 1) if (rk["type"] == "higher" and target > 0) else (
-            round((target / actual * 100.0), 1) if (rk["type"] == "lower" and actual > 0) else 100.0
-        )
+        if k_override.get("actual") is not None:
+            actual = float(k_override["actual"])
+            is_live_auto = False
+        elif live_marketing.get(k_key) is not None:
+            actual = float(live_marketing[k_key])
+            is_live_auto = True
+        else:
+            actual = float(rk["default_actual"])
+            is_live_auto = False
+        if k_key == "cost_per_paid_client" and actual <= 0:
+            pts = 0.0
+            achieve_pct = 0.0
+        else:
+            pts = compute_kpi_score(rk["type"], rk["max_points"], target, actual)
+            achieve_pct = round((actual / target * 100.0), 1) if (rk["type"] == "higher" and target > 0) else (
+                round((target / actual * 100.0), 1) if (rk["type"] == "lower" and actual > 0) else 0.0
+            )
 
         item = {
             "key": k_key,
@@ -775,6 +963,7 @@ async def resolve_employee_scorecard(
             "points_awarded": pts,
             "description": rk["description"],
             "activity_source": rk["activity_source"],
+            "is_live_auto": is_live_auto,
         }
         evaluated_role_kpis.append(item)
         total_role_points += pts
@@ -796,12 +985,14 @@ async def resolve_employee_scorecard(
     common_blocks = []
     total_common_points = 0.0
 
-    # Common Block 1: Quality and Compliance (default 20 Points)
+    # Common Block 1: Quality and Compliance (default 20 Points — 0 until tickets/audits recorded)
     qc_scale = w_qc / 20.0
     sop_max = round(10.0 * qc_scale, 2)
-    sop_pts, sop_ach, sop_ovr = _resolve_common_metric_points("sop_compliance", 9.5 * qc_scale, sop_max, common_overrides)
+    sop_base = float(live_common.get("ticket_sla_ratio") or 0.0) * 10.0
+    sop_pts, sop_ach, sop_ovr = _resolve_common_metric_points("sop_compliance", sop_base * qc_scale, sop_max, common_overrides)
     err_max = round(10.0 * qc_scale, 2)
-    err_pts, err_ach, err_ovr = _resolve_common_metric_points("error_free_execution", 9.5 * qc_scale, err_max, common_overrides)
+    err_base = float(live_common.get("ticket_error_free_ratio") or 0.0) * 10.0
+    err_pts, err_ach, err_ovr = _resolve_common_metric_points("error_free_execution", err_base * qc_scale, err_max, common_overrides)
     qc_metrics = [
         {
             "key": "sop_compliance",
@@ -834,12 +1025,14 @@ async def resolve_employee_scorecard(
         "metrics": qc_metrics,
     })
 
-    # Common Block 2: One-LEAMSS Teamwork (default 15 Points)
+    # Common Block 2: One-LEAMSS Teamwork (default 15 Points — 0 until peer ratings/collaboration recorded)
     team_scale = w_team / 15.0
     cf_max = round(10.0 * team_scale, 2)
-    cf_pts, cf_ach, cf_ovr = _resolve_common_metric_points("cross_functional_support", 9.5 * team_scale, cf_max, common_overrides)
+    peer_base = min(10.0, (float(live_common.get("peer_rating_avg") or 0.0) / 5.0) * 10.0)
+    cf_pts, cf_ach, cf_ovr = _resolve_common_metric_points("cross_functional_support", peer_base * team_scale, cf_max, common_overrides)
     pr_max = round(5.0 * team_scale, 2)
-    pr_pts, pr_ach, pr_ovr = _resolve_common_metric_points("peer_responsiveness", 4.8 * team_scale, pr_max, common_overrides)
+    collab_base = float(live_common.get("collaboration_pts") or 0.0)
+    pr_pts, pr_ach, pr_ovr = _resolve_common_metric_points("peer_responsiveness", collab_base * team_scale, pr_max, common_overrides)
     teamwork_metrics = [
         {
             "key": "cross_functional_support",
@@ -885,7 +1078,8 @@ async def resolve_employee_scorecard(
     punct_pts, punct_ach, punct_ovr = _resolve_common_metric_points("punctuality_shift_discipline", punct_default, punct_max, common_overrides)
 
     learn_max = round(5.0 * disc_scale, 2)
-    learn_pts, learn_ach, learn_ovr = _resolve_common_metric_points("learning_skill_development", 4.5 * disc_scale, learn_max, common_overrides)
+    learn_base = float(live_common.get("training_pts") or 0.0)
+    learn_pts, learn_ach, learn_ovr = _resolve_common_metric_points("learning_skill_development", learn_base * disc_scale, learn_max, common_overrides)
 
     discipline_metrics = [
         {
@@ -934,9 +1128,14 @@ async def resolve_employee_scorecard(
     common_max = round(w_qc + w_team + w_disc, 1)
     total_common_points = round(min(common_max, total_common_points), 1)
 
-    # 5. Grand Total Score (0 - 100 Points)
+    # 5. Grand Total Score (0 - 100 Points) & Day-Factor Adjusted Effective Score
     total_score = round(total_role_points + total_common_points, 1)
     total_score = max(0.0, min(100.0, total_score))
+    day_factor_adjusted_score = round(total_score * max(0.0, min(1.0, float(day_factor_elapsed or 0.0))), 1)
+    is_dept_head = (
+        int(user.get("hierarchy_level") or 0) >= 3
+        or str(user.get("rbac_role") or "").endswith("_head")
+    )
 
     # 6. Performance Grade & Incentive Multiplier (driven by active policy slabs)
     slabs = policy_doc.get("performance_multiplier_slabs") or DEFAULT_PERFORMANCE_MULTIPLIERS
@@ -960,6 +1159,9 @@ async def resolve_employee_scorecard(
         "department_name": template["department_name"],
         "department_options": dept_options,
         "total_score": total_score,
+        "day_factor_elapsed": round(float(day_factor_elapsed or 0.0), 4),
+        "day_factor_adjusted_score": day_factor_adjusted_score,
+        "is_department_head": is_dept_head,
         "grade": grade,
         "grade_label": grade_label,
         "grade_color": grade_color,

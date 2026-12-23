@@ -7,6 +7,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
+import re
 from typing import Optional, List, Dict, Any
 from core.database import db
 from routers.auth import get_current_user
@@ -18,6 +19,7 @@ router = APIRouter(prefix="/ai-workflow", tags=["AI Workflow Builder"])
 
 products_col = db["products"]
 workflow_steps_col = db["workflow_steps"]
+product_master_col = db["product_master"]
 # Sweep A.2 — Background job collection for AI workflow generation
 ai_workflow_jobs_col = db["ai_workflow_jobs"]
 
@@ -33,16 +35,24 @@ JOB_OVERALL_TIMEOUT_SECONDS = 240  # 4 min hard ceiling for whole job
 class WorkflowGenerateRequest(BaseModel):
     country: str
     service_type: str
+    subclass_id: Optional[str] = None
     custom_instructions: Optional[str] = ""
 
 
 class WorkflowSaveRequest(BaseModel):
     product_name: str
     description: str
-    category: str
-    base_fee: float
-    commission_rate: float
-    steps: List[dict]
+    category: Optional[str] = "immigration"
+    base_fee: Optional[float] = 0.0
+    commission_rate: Optional[float] = 10.0
+    steps: List[dict] = []
+    country: Optional[str] = ""
+    visa_type: Optional[str] = ""
+    visa_subclass: Optional[str] = ""
+    estimated_government_fees: Optional[str] = ""
+    estimated_total_duration_days: Optional[int] = 120
+    success_tips: Optional[List[str]] = []
+    common_rejection_reasons: Optional[List[str]] = []
 
 
 COUNTRY_REFERENCES = {
@@ -388,17 +398,10 @@ class VisaCategoriesRequest(BaseModel):
 
 
 async def _call_gpt(prompt: str, system_msg: str = "") -> str:
-    """Call GPT-5.2 via emergentintegrations"""
-    from emergentintegrations.llm.chat import LlmChat, UserMessage
-    try:
-        chat = LlmChat(
-            api_key=EMERGENT_LLM_KEY,
-            session_id=f"workflow-builder-{uuid.uuid4().hex[:8]}",
-            system_message=system_msg
-        )
-        return await chat.send_message(UserMessage(text=prompt))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"AI service error: {str(e)}")
+    """Call AI via Perplexity"""
+    from services.ai_workflow_service import call_ai_with_fallback
+    text, _ = await call_ai_with_fallback(prompt, system_msg)
+    return text
 
 
 @router.get("/countries")
@@ -418,64 +421,103 @@ async def get_supported_countries(current_user: dict = Depends(get_current_user)
 
 @router.post("/visa-categories")
 async def get_visa_categories(data: VisaCategoriesRequest, current_user: dict = Depends(get_current_user)):
-    """Get all visa subclasses/categories for a country - uses hardcoded data first, AI as optional enrichment"""
+    """Get all visa subclasses/categories for a country - checks verified database first, then Perplexity AI, then hardcoded fallback"""
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Admin only")
 
     country_key = data.country.lower().replace(" ", "_")
-    
-    # Build categories from COUNTRY_REFERENCES (no AI needed)
-    categories = []
-    if country_key in COUNTRY_REFERENCES:
-        for svc_key, ref_info in COUNTRY_REFERENCES[country_key].items():
-            # Extract URL from reference info
-            url = ""
-            for part in ref_info.split(". "):
-                if "Reference:" in part:
-                    url_part = part.replace("Reference:", "").strip().rstrip(".")
-                    if url_part and not url_part.startswith("http"):
-                        url = f"https://{url_part}"
-                    elif url_part.startswith("http"):
-                        url = url_part
-                    break
-            
-            categories.append({
-                "id": f"{country_key}_{svc_key}",
-                "name": svc_key.replace("_", " ").title(),
-                "description": ref_info.split(". ")[0] if ". " in ref_info else ref_info,
-                "category": svc_key,
-                "service_type": svc_key,  # B.2 HOTFIX — canonical token for /generate
-                "official_url": url,
-                "estimated_fees": "",
-                "reference": ref_info,
-            })
+    country_name_clean = data.country.strip()
 
-    # Try AI enrichment (optional - won't fail if budget exceeded)
+    from services import ai_workflow_service as ai_svc
+    from services.country_regulatory_authorities import (
+        get_country_authority_info,
+        get_country_official_portal_url,
+        get_country_vfs_url,
+        get_country_visa_categories,
+    )
+
+    auth_info = get_country_authority_info(data.country)
+    auth_portal = get_country_official_portal_url(data.country) or ""
+    auth_vfs = get_country_vfs_url(data.country) or ai_svc.vfsglobal_url(country_key) or ""
+
+    # 1. First check verified country workflows in MongoDB
     try:
-        example = '[{"id":"subclass_189","name":"Subclass 189 - Skilled Independent","description":"Points-based visa for skilled workers","category":"skilled_migration","service_type":"pr","official_url":"https://homeaffairs.gov.au/...","estimated_fees":"AUD $4,910"}]'
+        from routers.country_workflows import _normalise_country, workflows_col
+        country_resolved = _normalise_country(country_name_clean)
+        q = {}
+        if country_resolved.get("code"):
+            q = {
+                "$or": [
+                    {"country_code": country_resolved["code"]},
+                    {"country_name": {"$regex": f"^{country_resolved['name_regex']}$", "$options": "i"}}
+                ],
+                "status": "verified"
+            }
+        else:
+            q = {
+                "country_name": {"$regex": f"^{re.escape(country_name_clean)}$", "$options": "i"},
+                "status": "verified"
+            }
+        verified_docs = await workflows_col.find(q).to_list(100)
+        if verified_docs:
+            categories = []
+            for w in verified_docs:
+                sc_id = str(w.get("subclass_id", "")).strip()
+                name = w.get("subclass_name") or (f"Subclass {sc_id}" if sc_id else "Visa")
+                svc_type = w.get("service_type") or "pr"
+                fees_code = w.get("fees_local_currency_code") or ""
+                fees_amt = w.get("fees_local_currency_amount")
+                fees_str = f"{fees_code} {fees_amt:,}" if (fees_code and isinstance(fees_amt, (int, float))) else (f"{fees_code} {fees_amt}" if fees_amt else "")
+                
+                categories.append({
+                    "id": f"subclass_{sc_id}" if sc_id else f"{country_key}_{svc_type}",
+                    "subclass_id": sc_id,
+                    "name": name,
+                    "description": (w.get("description") or "").split(". ")[0] if ". " in (w.get("description") or "") else (w.get("description") or "")[:150],
+                    "category": svc_type,
+                    "service_type": svc_type,
+                    "official_url": w.get("official_url") or auth_portal,
+                    "vfs_url": w.get("vfs_url") or auth_vfs,
+                    "estimated_fees": fees_str,
+                    "reference": w.get("eligibility_summary") or "",
+                    "source": "verified_database"
+                })
+            return {"country": data.country, "categories": categories}
+    except Exception as e:
+        logger.warning(f"Error querying verified workflows for {data.country}: {e}")
+
+    # 2. Check verified statutory streams from country_regulatory_authorities
+    try:
+        curated_streams = get_country_visa_categories(data.country)
+        if curated_streams:
+            return {"country": data.country, "categories": curated_streams}
+    except Exception as e:
+        logger.warning(f"Error querying country_regulatory_authorities for {data.country}: {e}")
+
+    # 3. Try AI enrichment via Perplexity (returns live, accurate subclasses + fees)
+    try:
+        example = '[{"id":"work","name":"Temporary Residence (Work)","description":"For foreign nationals with a formal job offer in Argentina","category":"work","service_type":"work","official_url":"https://...","vfs_url":"https://...","estimated_fees":"USD 200"}]'
         prompt = (
-            f'List ALL visa categories and subclasses for {data.country} with subclass numbers where applicable. '
+            f'List ALL official visa categories and subclasses for {data.country} with subclass numbers or official names. '
             f'Include official government page URLs and current application fees. For each item include a '
             f'"service_type" field with one of: "pr" (permanent residence/skilled migration), "work" (work permits), '
             f'"student" (study visas), "visitor" (tourist/business visit), "partner" (spouse/family). '
             f'Return ONLY a JSON array. Example: {example}'
         )
-        system_msg = "Immigration visa expert. List ALL visa subclasses with official URLs and fees. Each item MUST have a canonical service_type from {pr,work,student,visitor,partner}. Return ONLY valid JSON."
+        system_msg = "Immigration visa expert. List ALL visa subclasses with official URLs and fees. Each item MUST have a canonical service_type from {pr,work,student,visitor,partner}. Return ONLY valid JSON array."
         response = await _call_gpt(prompt, system_msg)
         cleaned = response.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned[3:]
-            cleaned = cleaned.rsplit("```", 1)[0]
+        m = re.search(r"(\[.*?\])", cleaned, re.DOTALL)
+        if m:
+            cleaned = m.group(1)
         start = cleaned.find("[")
         end = cleaned.rfind("]") + 1
         if start >= 0 and end > start:
             ai_cats = json.loads(cleaned[start:end])
             if isinstance(ai_cats, list) and len(ai_cats) > 0:
-                # B.2 HOTFIX — ensure each AI item has canonical service_type
-                # If AI omitted it, infer from name/category via keyword scan
                 _SERVICE_KEYWORD_INFER = (
-                    ("pr", ["skilled", "permanent", "express entry", "smc", "pnp", "innovator", "subclass 189", "subclass 190", "subclass 491", "global talent", "green list"]),
-                    ("work", ["work", "worker", "tss", "h-1b", "lmia", "aewv", "employment"]),
+                    ("pr", ["skilled", "permanent", "express entry", "smc", "pnp", "innovator", "subclass 189", "subclass 190", "subclass 491", "global talent", "green list", "residence"]),
+                    ("work", ["work", "worker", "tss", "h-1b", "lmia", "aewv", "employment", "nomad"]),
                     ("student", ["student", "study", "tier 4", "f-1", "d-2", "cas"]),
                     ("visitor", ["visit", "tourist", "trv", "b-1", "b-2", "working holiday"]),
                     ("partner", ["partner", "spouse", "family", "marriage", "appendix fm"]),
@@ -485,18 +527,61 @@ async def get_visa_categories(data: VisaCategoriesRequest, current_user: dict = 
                         continue
                     if item.get("service_type"):
                         item["service_type"] = str(item["service_type"]).lower().strip()
-                        continue
-                    # Infer from name/category
-                    text_blob = f"{item.get('name','')} {item.get('category','')} {item.get('description','')}".lower()
-                    for canonical, keywords in _SERVICE_KEYWORD_INFER:
-                        if any(kw in text_blob for kw in keywords):
-                            item["service_type"] = canonical
-                            break
-                categories = ai_cats  # AI gave better data, use it
-    except Exception:
-        pass  # AI failed (budget, timeout etc) - use hardcoded data
+                    else:
+                        text_blob = f"{item.get('name','')} {item.get('category','')} {item.get('description','')}".lower()
+                        for canonical, keywords in _SERVICE_KEYWORD_INFER:
+                            if any(kw in text_blob for kw in keywords):
+                                item["service_type"] = canonical
+                                break
+                    if not item.get("category"):
+                        item["category"] = item.get("service_type", "immigration")
+                    if not item.get("official_url"):
+                        item["official_url"] = auth_portal
+                    if not item.get("vfs_url"):
+                        item["vfs_url"] = auth_vfs
+                return {"country": data.country, "categories": ai_cats}
+    except Exception as e:
+        logger.warning(f"AI enrichment failed for {data.country}: {e}")
+
+    # 4. Fallback to hardcoded COUNTRY_REFERENCES with clean display names
+    SVC_DISPLAY_NAMES = {
+        "pr": "Permanent Residence / Skilled Migration",
+        "work": "Work Visa / Employment",
+        "student": "Student / Study Visa",
+        "visitor": "Visitor / Tourist Visa",
+        "partner": "Partner / Spouse / Family Visa",
+        "business": "Business / Investor Visa",
+        "jobseeker": "Job Seeker Visa",
+        "golden": "Golden Visa",
+        "immigrant": "Immigrant Visa / Green Card",
+        "family": "Family-Based Immigration",
+        "transit": "Transit Visa",
+        "nomad": "Digital Nomad Visa",
+    }
+    categories = []
+    if country_key in COUNTRY_REFERENCES:
+        for svc_key, ref_info in COUNTRY_REFERENCES[country_key].items():
+            url = ""
+            for part in ref_info.split(". "):
+                if "Reference:" in part:
+                    url_part = part.replace("Reference:", "").strip().rstrip(".")
+                    url = url_part if url_part.startswith("http") else f"https://{url_part}"
+                    break
+            
+            categories.append({
+                "id": f"{country_key}_{svc_key}",
+                "name": SVC_DISPLAY_NAMES.get(svc_key, svc_key.replace("_", " ").title()),
+                "description": ref_info.split(". ")[0] if ". " in ref_info else ref_info,
+                "category": svc_key,
+                "service_type": svc_key,
+                "official_url": url or auth_portal,
+                "vfs_url": auth_vfs,
+                "estimated_fees": "",
+                "reference": ref_info,
+            })
 
     return {"country": data.country, "categories": categories}
+
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -559,59 +644,61 @@ async def _execute_workflow_generation(
         )
 
         system_msg = (
-            "You are an expert immigration consultant AI with deep knowledge of global immigration processes. "
-            "You generate accurate, step-by-step immigration workflows based on OFFICIAL government requirements "
-            "and VFSglobal application centre procedures (for Indian applicants). "
-            "You must return ONLY valid JSON, no markdown, no extra text. "
-            "Every step MUST have at least 3 required documents. Include all documents that an applicant would need."
+            "You are a Senior Licensed Immigration Attorney and International Regulatory Expert. "
+            "You generate authoritative, legally accurate immigration workflows strictly reflecting current OFFICIAL government immigration laws and procedures. "
+            "Output STRICT JSON only — no markdown wrapping, no extra conversational preamble or text.\n\n"
+            "STRICT LANGUAGE MANDATE:\n"
+            "ALL OUTPUT (product_name, description, step names, descriptions, required_documents names and descriptions, success_tips, common_rejection_reasons, fees) MUST BE 100% IN THE ENGLISH LANGUAGE FOR EVERY COUNTRY WITHOUT EXCEPTION. "
+            "Even if the destination country is Argentina, Spain, France, Germany, Italy, Japan, etc., you MUST write EVERY document title and description in English (e.g. 'National Criminal Record Police Clearance Certificate (Apostilled with Certified Sworn Translation)', NEVER 'Certificado de Antecedentes Penales'; 'Valid National Biometric Passport', NEVER 'Pasaporte válido y vigente'; 'Official Electronic Residence Application Form (RADEX)', NEVER 'Solicitud de residencia correspondiente'; 'Evidentiary Documentation of Professional / Employment Activity', NEVER 'Documentación acreditativa de la actividad laboral'). NEVER output non-English text.\n\n"
+            "MANDATE FOR DOCUMENT PRECISION AND ACCURACY (OFFICIAL GOVERNMENT STANDARDS):\n"
+            "1. PRECISE OFFICIAL NOMENCLATURE: Use the exact statutory form code and official government document title in English (e.g. 'Form 80 - Personal Particulars for Assessment', 'IMM 5406 - Additional Family Information', 'Form DS-160 Online Nonimmigrant Visa Application Confirmation', 'National Police Clearance Certificate (Apostilled with Sworn Translation)', 'RADEX Online Residence Application Confirmation'). NEVER output generic terms like 'Identity Document', 'Proof of Funds', 'Application Form', 'Police Certificate', or 'Medical Report'.\n"
+            "2. EXHAUSTIVE DOCUMENT SPECIFICATIONS: Every required document's 'description' MUST clearly specify in English: (a) Issuing authority/ministry, (b) Legalization standard (Hague Apostille Convention or Consular Legalization), (c) Translation requirement (must specify sworn certified translation into the official language by an accredited translator where applicable), (d) Specific validity duration (e.g. issued within 90 days, 180 days, or valid 6+ months beyond stay with 2 blank pages), and (e) Specific evidential benchmarks (e.g. 6 consecutive months stamped bank statements with bank branch seal, biometric photo 4x4cm on white background).\n"
+            "3. ACCURATE STATUTORY FEES & PROCESSING TIMES: Provide realistic government processing times and current official fees in local statutory currency (e.g. AUD, USD, CAD, EUR, GBP, ARS) with estimated INR/USD equivalents."
         )
 
-        base_prompt = f"""Generate a COMPREHENSIVE immigration workflow for: {country} - {service_type}
+        base_prompt = f"""Generate a HIGHLY PRECISE, REGULATORY-ACCURATE immigration workflow for: {country} - {service_type}
 
 {enrichment_block}
 {f"Additional Instructions: {custom_instructions}" if custom_instructions else ""}
 
-CRITICAL RULES:
-1. At least 5 steps. Every step MUST have at least 3 required_documents.
-2. Include specific document names as used by the government (e.g., "Form 80 - Personal Particulars")
-3. Include ALL fees in local currency based on current official government fee schedules
-4. Reference only official government websites (.gov / official portals) AND VFSglobal for application submission step
-5. Be thorough — passport, photos, police clearances, medical exams, financial evidence, biometrics, etc.
-6. For AU/NZ PR ONLY: include "Skills Assessment" as first or second step (mandatory). For all OTHER workflows, DO NOT include a skills assessment step.
+CRITICAL REGULATORY COMPLIANCE RULES:
+1. STRICT ENGLISH MANDATE: ALL OUTPUT MUST BE 100% IN ENGLISH FOR EVERY COUNTRY WITHOUT EXCEPTION. Even for non-English speaking countries, all step names, descriptions, and document titles must be strictly in English.
+2. OFFICIAL STATUTORY FORM NAMES: Every required document MUST state its exact official form number and title in English as published on the destination country's government immigration website.
+3. APOSTILLE & SWORN TRANSLATION: For all documents originating outside the destination country, explicitly state whether Hague Apostille authentication (e.g. from MEA India) and certified sworn translation (Traductor Público / NAATI / Sworn Court Translator) are mandatory.
+4. EXHAUSTIVE SPECIFICATIONS: Each document's 'description' must specify in English the issuing agency, required format (original with physical seal vs certified copy), validity window, and financial or evidential thresholds.
+5. OFFICIAL GOVERNMENT SOURCES: Reference only real .gov / official ministerial portals and VFSglobal/authorized centers.
+6. WORKFLOW COMPLETENESS: Include 5-8 chronological stages (e.g., Eligibility & Legalization, Assessment/Testing, Official Application Submission, Biometrics & Panel Medicals, Grant & Activation). EVERY step must have 3-6 thoroughly specified required_documents.
 
 Return a JSON object with this EXACT structure:
 {{
-  "product_name": "Country - Visa Type with Subclass Number",
-  "description": "Brief description of this immigration pathway",
+  "product_name": "Official Country - Visa Pathway with Subclass / Category",
+  "description": "Authoritative overview of this statutory immigration pathway, legal basis, and eligibility criteria",
   "category": "immigration",
   "estimated_total_duration_days": 180,
-  "estimated_government_fees": "Complete fee breakdown in local currency (application fee + biometrics + medical + skills assessment + language test)",
-  "success_tips": ["tip1", "tip2", "tip3"],
-  "common_rejection_reasons": ["reason1", "reason2"],
+  "estimated_government_fees": "Detailed breakdown of all official government statutory fees in local currency",
+  "success_tips": ["Actionable compliance tip 1", "Actionable compliance tip 2", "Actionable compliance tip 3"],
+  "common_rejection_reasons": ["Specific statutory refusal ground 1", "Specific statutory refusal ground 2"],
   "steps": [
     {{
-      "step_name": "Step Name",
+      "step_name": "Official Step Name",
       "step_order": 1,
-      "description": "Detailed description of what happens in this step",
+      "description": "Detailed explanation of this step per official government guidelines",
       "duration_days": 30,
-      "official_source_url": "https://...gov... (specific page URL)",
-      "vfsglobal_url": "https://visa.vfsglobal.com/... (if applicable to this step)",
+      "official_source_url": "https://...official .gov link...",
+      "vfsglobal_url": "https://visa.vfsglobal.com/... (if applicable)",
       "required_documents": [
         {{
-          "name": "Official Document Name",
-          "description": "What this document is, where to get it, and any specific requirements",
+          "name": "Exact Statutory Document Name with Form Code",
+          "description": "Specific issuing authority, Hague apostille/legalization rules, certified sworn translation standard, and exact validity window",
           "mandatory": true,
-          "typical_validity_days": 365
+          "typical_validity_days": 180
         }}
       ],
-      "important_notes": "Critical information for this step",
-      "government_fees": "Specific fees for this step in local currency"
+      "important_notes": "Statutory advice, procedural caveats, or embassy guidelines for this step",
+      "government_fees": "Specific fee for this step in local currency"
     }}
   ]
-}}
-
-Include 5-8 steps covering: preparation, assessment/testing, application submission, documentation, biometrics/medical, processing, and grant.
-EVERY step must have 3-6 required_documents with detailed descriptions."""
+}}"""
 
         await _update({"progress": 30, "current_step": "generating"})
 
@@ -648,27 +735,141 @@ EVERY step must have 3-6 required_documents with detailed descriptions."""
 
         await _update({"progress": 80, "current_step": "formatting"})
 
-        # Template fallback if AI fully failed
-        if not workflow_data and template:
-            steps = []
-            for i, (step_name, docs) in enumerate(template.get("steps", {}).items(), 1):
-                steps.append({
-                    "step_name": step_name, "step_order": i, "description": "", "duration_days": 14,
-                    "required_documents": [
-                        {"name": d["doc_name"], "description": d.get("description", ""),
-                         "mandatory": d.get("is_mandatory", True)} for d in docs],
-                    "important_notes": "", "government_fees": "",
-                    "official_source_url": "", "vfsglobal_url": vfs_url or "",
-                })
-            workflow_data = {
-                "product_name": f"{country} - {service_type}",
-                "description": template.get("label", ""),
-                "category": "immigration",
-                "estimated_government_fees": template.get("fees_info", ""),
-                "steps": steps, "success_tips": [], "common_rejection_reasons": [],
-                "_degraded_mode": "template_fallback",
-            }
-            model_used = "template_fallback"
+        # Country-aware fallback if AI fully failed
+        if not workflow_data:
+            from services.country_regulatory_authorities import get_country_authority_info, get_country_official_forms
+            auth_info = get_country_authority_info(country)
+            if auth_info:
+                country_name = auth_info["country_name"]
+                authority_name = auth_info["authority_name"]
+                portal_url = auth_info["official_portal_url"]
+                vfs_url_target = vfs_url or auth_info.get("vfs_url", "")
+                official_forms = get_country_official_forms(country, service_type) or auth_info.get("official_forms", [])
+
+                matched_stream = next((s for s in auth_info.get("visa_streams", []) if s.get("service_type") == service_key or s.get("category") == service_key), None)
+                stream_name = matched_stream.get("name") if matched_stream else f"{country_name} - {service_type.replace('_', ' ').title()}"
+                stream_fees = matched_stream.get("estimated_fees") if matched_stream else "Official statutory fees per destination ministerial schedule"
+
+                steps = [
+                    {
+                        "step_name": f"Eligibility & Document Legalization ({country_name})",
+                        "step_order": 1,
+                        "description": f"Verify eligibility criteria per {authority_name} guidelines and legalize civil and educational documents via Hague Apostille Convention.",
+                        "duration_days": 30,
+                        "required_documents": [
+                            {"name": "Valid National Biometric Passport", "description": "Color scan of bio-data and signature pages valid for at least 6 months beyond intended stay with minimum 2 blank pages.", "mandatory": True, "typical_validity_days": 180},
+                            {"name": "Apostilled Educational Degree & Transcripts", "description": "Highest degree certificate and academic transcripts authenticated with Hague Apostille Convention certification and sworn translation.", "mandatory": True, "typical_validity_days": 365},
+                            {"name": "Apostilled National Police Clearance Certificate (PCC)", "description": "National criminal record clearance issued by Passport Seva Kendra / MEA within last 6 months with certified sworn translation.", "mandatory": True, "typical_validity_days": 180},
+                        ],
+                        "important_notes": "All foreign documents must have Hague Apostille authentication from MEA India prior to sworn translation.",
+                        "government_fees": "Apostille: ~INR 50 per document",
+                        "official_source_url": portal_url,
+                        "vfsglobal_url": vfs_url_target,
+                    },
+                    {
+                        "step_name": "Statutory Application Filing & Ministerial Forms",
+                        "step_order": 2,
+                        "description": f"Complete official electronic application forms published by {authority_name}.",
+                        "duration_days": 30,
+                        "required_documents": [
+                            {"name": f["name"], "description": f["description"], "mandatory": f.get("mandatory", True), "typical_validity_days": 180}
+                            for f in official_forms[:3]
+                        ] if official_forms else [
+                            {"name": f"Official {country_name} Visa Application Form", "description": f"Completed and signed statutory visa application form for {country_name}.", "mandatory": True, "typical_validity_days": 90},
+                            {"name": "Comprehensive CV / Resume", "description": "Detailed curriculum vitae formatted according to European / destination standards.", "mandatory": True, "typical_validity_days": 180},
+                        ],
+                        "important_notes": "Ensure all form fields strictly match passport details.",
+                        "government_fees": stream_fees,
+                        "official_source_url": portal_url,
+                        "vfsglobal_url": vfs_url_target,
+                    },
+                    {
+                        "step_name": "Financial Capacity & Accommodation Evidence",
+                        "step_order": 3,
+                        "description": f"Demonstrate financial self-sufficiency and verified accommodation arrangements per {authority_name} requirements.",
+                        "duration_days": 15,
+                        "required_documents": [
+                            {"name": "Bank Account Statements (Past 6 Consecutive Months)", "description": "Original stamped and signed bank statements showing sufficient subsistence funds meeting destination statutory threshold.", "mandatory": True, "typical_validity_days": 30},
+                            {"name": "Proof of Accommodation / Lodging Guarantee", "description": "Confirmed rental agreement, hotel reservation, or official host invitation declaration.", "mandatory": True, "typical_validity_days": 90},
+                            {"name": "Comprehensive International Travel & Health Insurance", "description": "Medical insurance policy providing minimum EUR 30,000 / USD 50,000 coverage valid for entire initial stay.", "mandatory": True, "typical_validity_days": 180},
+                        ],
+                        "important_notes": "Unexplained lump sum deposits may trigger statutory scrutiny.",
+                        "government_fees": "",
+                        "official_source_url": portal_url,
+                        "vfsglobal_url": vfs_url_target,
+                    },
+                    {
+                        "step_name": "Biometrics Appointment & Submission at VFS Global",
+                        "step_order": 4,
+                        "description": f"Schedule and attend appointment at authorized VFS Global Application Centre for biometric enrolment and document submission.",
+                        "duration_days": 14,
+                        "required_documents": [
+                            {"name": "VFS Global Appointment Confirmation Letter", "description": "Official appointment booking confirmation with barcode for document submission.", "mandatory": True, "typical_validity_days": 30},
+                            {"name": "Biometric Photographs (ICAO Standard)", "description": "Recent passport-sized color photographs on light background meeting destination biometric standards.", "mandatory": True, "typical_validity_days": 90},
+                            {"name": "Complete Hard-Copy Application Dossier", "description": "Original passport, statutory forms, and complete set of photocopies.", "mandatory": True, "typical_validity_days": 30},
+                        ],
+                        "important_notes": "All applicants must appear in person for fingerprint and facial biometric collection.",
+                        "government_fees": "VFS Service Fee: ~INR 1,800 - 2,500",
+                        "official_source_url": portal_url,
+                        "vfsglobal_url": vfs_url_target,
+                    },
+                    {
+                        "step_name": "Consular Processing, Visa Grant & Activation",
+                        "step_order": 5,
+                        "description": f"Passport collection with entry visa sticker and post-arrival registration with local municipal / migration authorities in {country_name}.",
+                        "duration_days": 30,
+                        "required_documents": [
+                            {"name": "Original Valid Passport with Entry Visa Vignette", "description": "Passport containing valid entry visa sticker / approval grant notification.", "mandatory": True, "typical_validity_days": 180},
+                            {"name": "Local Residence Registration Document", "description": f"Post-arrival registration certificate at local municipal authority / police headquarters in {country_name}.", "mandatory": True, "typical_validity_days": 365},
+                        ],
+                        "important_notes": f"Register with local immigration authorities within designated window (typically 8 to 14 days) after arrival in {country_name}.",
+                        "government_fees": "",
+                        "official_source_url": portal_url,
+                        "vfsglobal_url": vfs_url_target,
+                    },
+                ]
+
+                workflow_data = {
+                    "product_name": f"{country_name} - {stream_name}",
+                    "description": f"Authoritative statutory immigration and visa pathway for {country_name} regulated by {authority_name}. Procedures, official forms, and appointment protocols adhere to official ministerial directives and VFS Global requirements.",
+                    "category": "immigration",
+                    "estimated_government_fees": stream_fees,
+                    "estimated_total_duration_days": 120,
+                    "success_tips": [
+                        "Ensure all educational and police records are authenticated with Hague Apostille Convention stamps.",
+                        "Verify that certified translations into the destination language are executed by sworn translators.",
+                        "Submit complete financial statements with bank branch manager stamp and signature.",
+                    ],
+                    "common_rejection_reasons": [
+                        "Incomplete document dossier or uncertified sworn translations",
+                        "Failure to meet statutory minimum financial threshold",
+                        "Discrepancies in employment history or statutory form entries",
+                    ],
+                    "steps": steps,
+                    "_degraded_mode": "country_authorities_fallback",
+                }
+                model_used = "country_authorities_fallback"
+            elif template:
+                steps = []
+                for i, (step_name, docs) in enumerate(template.get("steps", {}).items(), 1):
+                    steps.append({
+                        "step_name": step_name, "step_order": i, "description": "", "duration_days": 14,
+                        "required_documents": [
+                            {"name": d["doc_name"], "description": d.get("description", ""),
+                             "mandatory": d.get("is_mandatory", True)} for d in docs],
+                        "important_notes": "", "government_fees": "",
+                        "official_source_url": "", "vfsglobal_url": vfs_url or "",
+                    })
+                workflow_data = {
+                    "product_name": f"{country} - {service_type}",
+                    "description": template.get("label", ""),
+                    "category": "immigration",
+                    "estimated_government_fees": template.get("fees_info", ""),
+                    "steps": steps, "success_tips": [], "common_rejection_reasons": [],
+                    "_degraded_mode": "template_fallback",
+                }
+                model_used = "template_fallback"
+
         elif not workflow_data:
             # Hard failure — mark job as failed
             await _update({
@@ -680,14 +881,35 @@ EVERY step must have 3-6 required_documents with detailed descriptions."""
             })
             await log_activity(user_id, user_name, "workflow_generate_failed", "ai_workflow",
                                details=f"{country}-{service_type} · job={job_id} · {';'.join(last_quality_issues)[:200]}")
-            return
+        # Enrich and sanitize workflow to ensure 100% English and official statutory standards
+        from services.statutory_document_standards import sanitize_workflow_to_english
+        if workflow_data:
+            workflow_data = sanitize_workflow_to_english(
+                workflow_data,
+                country,
+                service_type,
+            )
 
-        # Attach metadata
+        # Attach metadata and populate official URLs
+        from services.country_regulatory_authorities import get_country_authority_info
+        auth_data = get_country_authority_info(country)
+        official_portal_url = auth_data["official_portal_url"] if auth_data else ""
+        authority_name = auth_data["authority_name"] if auth_data else ""
+        vfs_portal_url = vfs_url or (auth_data.get("vfs_url") if auth_data else "")
+
+        for s in workflow_data.get("steps", []):
+            if not s.get("official_source_url") or "..." in s.get("official_source_url", ""):
+                s["official_source_url"] = official_portal_url
+            if not s.get("vfsglobal_url") or "..." in s.get("vfsglobal_url", ""):
+                s["vfsglobal_url"] = vfs_portal_url
+
         workflow_data["_meta"] = {
             "model_used": model_used,
             "country_key": country_key,
             "service_key": service_key,
-            "vfsglobal_url": vfs_url,
+            "vfsglobal_url": vfs_portal_url,
+            "official_source_url": official_portal_url,
+            "authority_name": authority_name,
             "skill_assessment_url": sa_url,
             "is_skill_assessment_required": (country_key in ("australia", "new_zealand") and service_key == "pr"),
             "quality_issues": last_quality_issues,
@@ -757,7 +979,7 @@ async def generate_workflow(
     # Sweep B.1 — Check for VERIFIED seeded workflow first; skips AI entirely if found
     try:
         from routers.country_workflows import find_verified_workflow
-        verified = await find_verified_workflow(country, service_type)
+        verified = await find_verified_workflow(country, service_type, getattr(request, "subclass_id", None))
         if verified:
             # Build a flat document_checklist (with doc_id) and a lookup map for nested step docs
             flat_doc_checklist = verified.get("document_checklist", []) or []
@@ -820,26 +1042,33 @@ async def generate_workflow(
                     "common_rejection_reasons": verified.get("common_rejection_reasons", []),
                     # Sweep B.2 — Surface flat document_checklist with doc_id for downstream consumers
                     "document_checklist": flat_doc_checklist,
-                    "steps": [
-                        {
-                            "step_name": s.get("title", ""),
-                            "step_order": s.get("step_number", i + 1),
-                            "description": s.get("description", ""),
-                            "duration_days": s.get("estimated_days", 0),
-                            "required_documents": [
-                                _resolve_step_doc(
-                                    d,
-                                    fallback_id=f"{verified.get('country_code','??')}-{verified.get('subclass_id','??')}-STEP{s.get('step_number', i+1):02d}-DOC-{di+1:02d}",
-                                )
-                                for di, d in enumerate(s.get("documents_needed", []) or [])
+                    "steps": (lambda: (
+                        __import__("services.statutory_document_standards", fromlist=["enrich_workflow_steps"]).enrich_workflow_steps(
+                            verified.get("country_name", country),
+                            [
+                                {
+                                    "step_name": s.get("title", ""),
+                                    "step_order": s.get("step_number", i + 1),
+                                    "description": s.get("description", ""),
+                                    "duration_days": s.get("estimated_days", 0),
+                                    "required_documents": [
+                                        _resolve_step_doc(
+                                            d,
+                                            fallback_id=f"{verified.get('country_code','??')}-{verified.get('subclass_id','??')}-STEP{s.get('step_number', i+1):02d}-DOC-{di+1:02d}",
+                                        )
+                                        for di, d in enumerate(s.get("documents_needed", []) or [])
+                                    ],
+                                    "important_notes": "; ".join(s.get("tips", []) or []),
+                                    "government_fees": "",
+                                    "official_source_url": verified.get("official_url", ""),
+                                    "vfsglobal_url": verified.get("vfs_url", ""),
+                                }
+                                for i, s in enumerate(verified.get("step_by_step", []) or [])
                             ],
-                            "important_notes": "; ".join(s.get("tips", []) or []),
-                            "government_fees": "",
-                            "official_source_url": verified.get("official_url", ""),
-                            "vfsglobal_url": verified.get("vfs_url", ""),
-                        }
-                        for i, s in enumerate(verified.get("step_by_step", []) or [])
-                    ],
+                            service_type,
+                            verified.get("subclass_id")
+                        )
+                    ))(),
                     "_meta": {
                         "model_used": "verified_seed",
                         "source": "country_visa_workflows",
@@ -1042,59 +1271,61 @@ async def generate_workflow_sync_legacy(
     )
 
     system_msg = (
-        "You are an expert immigration consultant AI with deep knowledge of global immigration processes. "
-        "You generate accurate, step-by-step immigration workflows based on OFFICIAL government requirements "
-        "and VFSglobal application centre procedures (for Indian applicants). "
-        "You must return ONLY valid JSON, no markdown, no extra text. "
-        "Every step MUST have at least 3 required documents. Include all documents that an applicant would need."
+        "You are a Senior Licensed Immigration Attorney and International Regulatory Expert. "
+        "You generate authoritative, legally accurate immigration workflows strictly reflecting current OFFICIAL government immigration laws and procedures. "
+        "Output STRICT JSON only — no markdown wrapping, no extra conversational preamble or text.\n\n"
+        "STRICT LANGUAGE MANDATE:\n"
+        "ALL OUTPUT (product_name, description, step names, descriptions, required_documents names and descriptions, success_tips, common_rejection_reasons, fees) MUST BE 100% IN THE ENGLISH LANGUAGE FOR EVERY COUNTRY WITHOUT EXCEPTION. "
+        "Even if the destination country is Argentina, Spain, France, Germany, Italy, Japan, etc., you MUST write EVERY document title and description in English (e.g. 'National Criminal Record Police Clearance Certificate (Apostilled with Certified Sworn Translation)', NEVER 'Certificado de Antecedentes Penales'; 'Valid National Biometric Passport', NEVER 'Pasaporte válido y vigente'; 'Official Electronic Residence Application Form (RADEX)', NEVER 'Solicitud de residencia correspondiente'; 'Evidentiary Documentation of Professional / Employment Activity', NEVER 'Documentación acreditativa de la actividad laboral'). NEVER output non-English text.\n\n"
+        "MANDATE FOR DOCUMENT PRECISION AND ACCURACY (OFFICIAL GOVERNMENT STANDARDS):\n"
+        "1. PRECISE OFFICIAL NOMENCLATURE: Use the exact statutory form code and official government document title in English (e.g. 'Form 80 - Personal Particulars for Assessment', 'IMM 5406 - Additional Family Information', 'Form DS-160 Online Nonimmigrant Visa Application Confirmation', 'National Police Clearance Certificate (Apostilled with Sworn Translation)', 'RADEX Online Residence Application Confirmation'). NEVER output generic terms like 'Identity Document', 'Proof of Funds', 'Application Form', 'Police Certificate', or 'Medical Report'.\n"
+        "2. EXHAUSTIVE DOCUMENT SPECIFICATIONS: Every required document's 'description' MUST clearly specify in English: (a) Issuing authority/ministry, (b) Legalization standard (Hague Apostille Convention or Consular Legalization), (c) Translation requirement (must specify sworn certified translation into the official language by an accredited translator where applicable), (d) Specific validity duration (e.g. issued within 90 days, 180 days, or valid 6+ months beyond stay with 2 blank pages), and (e) Specific evidential benchmarks (e.g. 6 consecutive months stamped bank statements with bank branch seal, biometric photo 4x4cm on white background).\n"
+        "3. ACCURATE STATUTORY FEES & PROCESSING TIMES: Provide realistic government processing times and current official fees in local statutory currency (e.g. AUD, USD, CAD, EUR, GBP, ARS) with estimated INR/USD equivalents."
     )
 
-    base_prompt = f"""Generate a COMPREHENSIVE immigration workflow for: {request.country} - {request.service_type}
+    base_prompt = f"""Generate a HIGHLY PRECISE, REGULATORY-ACCURATE immigration workflow for: {request.country} - {request.service_type}
 
 {enrichment_block}
 {f"Additional Instructions: {request.custom_instructions}" if request.custom_instructions else ""}
 
-CRITICAL RULES:
-1. At least 5 steps. Every step MUST have at least 3 required_documents.
-2. Include specific document names as used by the government (e.g., "Form 80 - Personal Particulars")
-3. Include ALL fees in local currency based on current official government fee schedules
-4. Reference only official government websites (.gov / official portals) AND VFSglobal for application submission step
-5. Be thorough — passport, photos, police clearances, medical exams, financial evidence, biometrics, etc.
-6. For AU/NZ PR ONLY: include "Skills Assessment" as first or second step (mandatory). For all OTHER workflows, DO NOT include a skills assessment step.
+CRITICAL REGULATORY COMPLIANCE RULES:
+1. STRICT ENGLISH MANDATE: ALL OUTPUT MUST BE 100% IN ENGLISH FOR EVERY COUNTRY WITHOUT EXCEPTION. Even for non-English speaking countries, all step names, descriptions, and document titles must be strictly in English.
+2. OFFICIAL STATUTORY FORM NAMES: Every required document MUST state its exact official form number and title in English as published on the destination country's government immigration website.
+3. APOSTILLE & SWORN TRANSLATION: For all documents originating outside the destination country, explicitly state whether Hague Apostille authentication (e.g. from MEA India) and certified sworn translation (Traductor Público / NAATI / Sworn Court Translator) are mandatory.
+4. EXHAUSTIVE SPECIFICATIONS: Each document's 'description' must specify in English the issuing agency, required format (original with physical seal vs certified copy), validity window, and financial or evidential thresholds.
+5. OFFICIAL GOVERNMENT SOURCES: Reference only real .gov / official ministerial portals and VFSglobal/authorized centers.
+6. WORKFLOW COMPLETENESS: Include 5-8 chronological stages (e.g., Eligibility & Legalization, Assessment/Testing, Official Application Submission, Biometrics & Panel Medicals, Grant & Activation). EVERY step must have 3-6 thoroughly specified required_documents.
 
 Return a JSON object with this EXACT structure:
 {{
-  "product_name": "Country - Visa Type with Subclass Number",
-  "description": "Brief description of this immigration pathway",
+  "product_name": "Official Country - Visa Pathway with Subclass / Category",
+  "description": "Authoritative overview of this statutory immigration pathway, legal basis, and eligibility criteria",
   "category": "immigration",
   "estimated_total_duration_days": 180,
-  "estimated_government_fees": "Complete fee breakdown in local currency (application fee + biometrics + medical + skills assessment + language test)",
-  "success_tips": ["tip1", "tip2", "tip3"],
-  "common_rejection_reasons": ["reason1", "reason2"],
+  "estimated_government_fees": "Detailed breakdown of all official government statutory fees in local currency",
+  "success_tips": ["Actionable compliance tip 1", "Actionable compliance tip 2", "Actionable compliance tip 3"],
+  "common_rejection_reasons": ["Specific statutory refusal ground 1", "Specific statutory refusal ground 2"],
   "steps": [
     {{
-      "step_name": "Step Name",
+      "step_name": "Official Step Name",
       "step_order": 1,
-      "description": "Detailed description of what happens in this step",
+      "description": "Detailed explanation of this step per official government guidelines",
       "duration_days": 30,
-      "official_source_url": "https://...gov... (specific page URL)",
-      "vfsglobal_url": "https://visa.vfsglobal.com/... (if applicable to this step)",
+      "official_source_url": "https://...official .gov link...",
+      "vfsglobal_url": "https://visa.vfsglobal.com/... (if applicable)",
       "required_documents": [
         {{
-          "name": "Official Document Name",
-          "description": "What this document is, where to get it, and any specific requirements",
+          "name": "Exact Statutory Document Name with Form Code",
+          "description": "Specific issuing authority, Hague apostille/legalization rules, certified sworn translation standard, and exact validity window",
           "mandatory": true,
-          "typical_validity_days": 365
+          "typical_validity_days": 180
         }}
       ],
-      "important_notes": "Critical information for this step",
-      "government_fees": "Specific fees for this step in local currency"
+      "important_notes": "Statutory advice, procedural caveats, or embassy guidelines for this step",
+      "government_fees": "Specific fee for this step in local currency"
     }}
   ]
-}}
-
-Include 5-8 steps covering: preparation, assessment/testing, application submission, documentation, biometrics/medical, processing, and grant.
-EVERY step must have 3-6 required_documents with detailed descriptions."""
+}}"""
 
     workflow_data: dict = None
     model_used = "unknown"
@@ -1153,6 +1384,16 @@ EVERY step must have 3-6 required_documents with detailed descriptions."""
             detail="AI workflow generation temporarily unavailable. No verified template exists for this country/visa combo. Please try a different category or retry in a minute.",
         )
 
+    # Enrich and sanitize workflow to ensure 100% English and official statutory standards
+    from services.statutory_document_standards import sanitize_workflow_to_english
+    if workflow_data:
+        workflow_data = sanitize_workflow_to_english(
+            workflow_data,
+            request.country,
+            request.service_type,
+            getattr(request, "subclass_id", None)
+        )
+
     # Phase 20.1 — attach metadata for audit
     workflow_data["_meta"] = {
         "model_used": model_used,
@@ -1176,55 +1417,253 @@ async def save_workflow_as_product(
     request: WorkflowSaveRequest,
     current_user: dict = Depends(get_current_user)
 ):
-    """Save an AI-generated workflow as a new product"""
-    if current_user["role"] != "admin":
+    """Save an AI-generated workflow as a product and sync seamlessly to Product Master."""
+    if current_user.get("role") not in ("admin", "admin_owner", "super_admin"):
         raise HTTPException(status_code=403, detail="Admin only")
     
-    product = {
-        "id": str(uuid.uuid4()),
-        "name": request.product_name,
-        "description": request.description,
-        "category": request.category or "immigration",
-        "base_fee": request.base_fee,
-        "commission_rate": request.commission_rate,
-        "commission_type": "percentage",
-        "status": "active",
-        "ai_generated": True,
-        "created_at": datetime.now(timezone.utc)
+    clean_name = request.product_name.strip()
+    clean_subclass = (request.visa_subclass or "").strip()
+
+    # Import country regulatory helpers
+    from services.country_regulatory_authorities import (
+        resolve_country_meta,
+        get_country_authority_info,
+        get_country_official_portal_url,
+    )
+
+    clean_country, country_code, flag = resolve_country_meta(request.country or "", clean_name)
+    auth_info = get_country_authority_info(clean_country)
+    authority_name = (auth_info.get("authority_name") if isinstance(auth_info, dict) else "") or ""
+    official_portal_url = get_country_official_portal_url(clean_country) or ""
+
+    if not clean_subclass:
+        match = re.search(r'\b(?:subclass\s*)?(\d{3,4})\b', clean_name, re.IGNORECASE)
+        if match:
+            clean_subclass = match.group(1)
+
+    # Normalize category for seamless Product Master alignment
+    clean_cat_raw = (request.category or "").strip().lower()
+    if clean_cat_raw in ("skilled_migration", "pr", "immigration", "residence", "permanent_residence", "skilled"):
+        clean_category = "skilled_migration"
+    elif clean_cat_raw in ("work", "work_visa", "employment"):
+        clean_category = "work"
+    elif clean_cat_raw in ("student", "study", "education"):
+        clean_category = "student"
+    elif clean_cat_raw in ("visitor", "tourist", "visit"):
+        clean_category = "visitor"
+    elif clean_cat_raw in ("family", "partner", "spouse"):
+        clean_category = "family"
+    elif clean_cat_raw in ("business", "investor", "investment"):
+        clean_category = "business"
+    else:
+        clean_category = "skilled_migration"
+
+    # Deduplicate against existing products
+    query: Dict[str, Any] = {"name": clean_name}
+    if clean_country and clean_country != "Other" and clean_subclass:
+        query = {
+            "$or": [
+                {"name": clean_name},
+                {"country": clean_country, "visa_subclass": clean_subclass}
+            ]
+        }
+    existing_product = await product_master_col.find_one(query, {"_id": 0})
+    if not existing_product:
+        existing_product = await products_col.find_one(query, {"_id": 0})
+
+    prod_id = existing_product["id"] if existing_product else str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+
+    # 1. Compile document checklist template from steps
+    checklist_template = []
+    for step_idx, step_data in enumerate(request.steps or []):
+        s_name = step_data.get("step_name") or f"Stage {step_idx + 1}"
+        for doc in step_data.get("required_documents") or []:
+            if isinstance(doc, dict):
+                d_name = doc.get("name") or "Document"
+                d_desc = doc.get("description") or ""
+                d_mand = bool(doc.get("mandatory", True))
+                d_lock = bool(doc.get("is_locked_until_paid", False))
+                d_cat = doc.get("category") or (
+                    "Identity & Legal" if any(k in d_name.lower() for k in ("passport", "birth", "police", "id", "photo", "pcc", "national"))
+                    else "Professional & Academic" if any(k in d_name.lower() for k in ("degree", "transcript", "resume", "experience", "cv", "assessment", "acs", "vetassess", "ea"))
+                    else "Financial & Sponsorship" if any(k in d_name.lower() for k in ("bank", "fund", "statement", "tax", "sponsor", "income"))
+                    else "Health & Biometrics" if any(k in d_name.lower() for k in ("medical", "health", "biometric", "x-ray", "panel"))
+                    else "General Statutory Dossier"
+                )
+            else:
+                d_name = str(doc)
+                d_desc = ""
+                d_mand = True
+                d_lock = False
+                d_cat = "General Statutory Dossier"
+
+            checklist_template.append({
+                "id": str(uuid.uuid4()),
+                "document_name": d_name,
+                "category": d_cat,
+                "applicant_scope": "primary_applicant",
+                "is_mandatory": d_mand,
+                "is_locked_until_paid": d_lock,
+                "stage_name": s_name,
+                "step_order": step_idx + 1,
+                "description": d_desc,
+                "issuing_authority": "",
+                "validity_window": "",
+            })
+
+    # 2. Compile processing timeline stages
+    processing_timeline = {
+        "standard_duration": f"{request.estimated_total_duration_days or 120} days",
+        "stages": [
+            {
+                "stage_order": step_idx + 1,
+                "stage_name": s.get("step_name") or f"Stage {step_idx + 1}",
+                "duration_days": s.get("duration_days") or 14,
+                "description": s.get("description") or "",
+                "government_fees": s.get("government_fees") or "",
+                "important_notes": s.get("important_notes") or "",
+                "authority": s.get("official_source_url") or "",
+            }
+            for step_idx, s in enumerate(request.steps or [])
+        ]
     }
-    await products_col.insert_one(product)
-    
-    # saved_steps = []
-    # for step_data in request.steps:
-    #     step = {
-    #         "id": str(uuid.uuid4()),
-    #         "product_id": product["id"],
-    #         "step_name": step_data.get("step_name", ""),
-    #         "step_order": step_data.get("step_order", 0),
-    #         "description": step_data.get("description", ""),
-    #         "duration_days": step_data.get("duration_days", 7),
-    #         "required_documents": step_data.get("required_documents", []),
-    #         "important_notes": step_data.get("important_notes", ""),
-    #         "government_fees": step_data.get("government_fees", "")
-    #     }
-    #     await workflow_steps_col.insert_one(step)
-    #     saved_steps.append({"id": step["id"], "step_name": step["step_name"]})
+
+    # 3. Compile government costs
+    government_costs = {
+        "currency": "INR",
+        "line_items": [
+            {
+                "title": "Estimated Statutory Authority Fees",
+                "amount_inr": 0,
+                "original_amount": request.estimated_government_fees or "",
+                "original_currency": "Local Statutory Currency"
+            }
+        ] if request.estimated_government_fees else [],
+        "effective_date": now.strftime("%Y-%m-%d"),
+        "source_link": "",
+        "notes": request.estimated_government_fees or ""
+    }
+
+    # 4. Compile sales playbook
+    sales_playbook = {
+        "elevator_pitch": f"Secure your official {clean_name} through LEAMSS. Our registered attorneys and case managers deliver comprehensive, statutory compliance across every stage of your visa process.",
+        "target_client": f"Candidates seeking statutory immigration pathway for {clean_country or clean_name}",
+        "pitch_points": request.success_tips or [
+            "Official statutory visa pathway fully managed by LEAMSS registered experts",
+            "End-to-end documentation auditing and legal verification",
+            "Milestone-based service delivery and transparent progress tracking"
+        ],
+        "key_benefits": [
+            f"Authorized immigration pathway for {clean_country or 'destination country'}",
+            "Direct processing adhering strictly to statutory government guidelines",
+            "Pre-assessment qualification check and continuous case updates"
+        ],
+        "discovery_questions": [
+            "What is your target timeline for relocation?",
+            "Have you completed an English language proficiency test (IELTS / PTE) or skills assessment?",
+            "Do you have family members or dependents accompanying you?"
+        ],
+        "upselling": [
+            "Spouse Skills Assessment & language points addition",
+            "Premium Concierge Case Management tier with priority lawyer reviews",
+            "Professional resume rebuild and ANZSCO alignment"
+        ],
+        "red_flags": request.common_rejection_reasons or [
+            "Uncertified document translations or missing apostille stamps",
+            "Discrepancies in declared work history or statutory employment records",
+            "Insufficient verifiable proof of maintenance funds"
+        ],
+        "faqs": [
+            {"question": "How long does the entire visa process take?", "answer": f"The statutory timeline is approximately {request.estimated_total_duration_days or 120} days depending on government processing queues."},
+            {"question": "Can I include my family members?", "answer": "Yes, secondary applicants (spouse and dependent children) can be included in the primary application dossier."}
+        ]
+    }
+
+    # 5. Extract official URLs from steps
+    official_urls = []
+    for s in request.steps or []:
+        url = s.get("official_source_url")
+        if url and url not in official_urls:
+            official_urls.append(url)
+
+    # 6. Build Master Document
+    product_doc = {
+        "id": prod_id,
+        "name": clean_name,
+        "summary": request.description or f"Immigration pathway for {clean_name}",
+        "description": request.description or f"Immigration pathway for {clean_name}",
+        "country": clean_country or (existing_product.get("country") if existing_product else "Other"),
+        "country_code": country_code,
+        "flag": flag,
+        "authority_name": authority_name or (existing_product.get("authority_name") if existing_product else ""),
+        "official_portal_url": official_portal_url or (existing_product.get("official_portal_url") if existing_product else ""),
+        "visa_type": request.visa_type or (existing_product.get("visa_type") if existing_product else "Immigration / Residency"),
+        "visa_subclass": clean_subclass or (existing_product.get("visa_subclass") if existing_product else ""),
+        "category": clean_category,
+        "status": "active",
+        "base_fee": float(request.base_fee or (existing_product.get("base_fee") if existing_product else 150000)),
+        "service_price": float(request.base_fee or (existing_product.get("service_price") if existing_product else 150000)),
+        "commission_rate": float(request.commission_rate or 10),
+        "commission_type": "percentage",
+        "ai_generated": True,
+        "version": int(existing_product.get("version", 1)) + 1 if existing_product else 1,
+        "document_checklist_template": checklist_template or (existing_product.get("document_checklist_template") if existing_product else []),
+        "processing_timeline": processing_timeline,
+        "government_costs": government_costs,
+        "sales_playbook": sales_playbook,
+        "official_urls": official_urls or (existing_product.get("official_urls") if existing_product else []),
+        "official_domains": existing_product.get("official_domains") if existing_product else [],
+        "migrate_page_url": existing_product.get("migrate_page_url") if existing_product else "",
+        "eligibility_criteria": existing_product.get("eligibility_criteria") if (existing_product and existing_product.get("eligibility_criteria")) else {
+            "mandatory": ["Valid Passport with 6+ Months Validity", "Age Qualification Standard", "Clear Police & Character Clearance"],
+            "optional": ["State / Territory Nomination", "Partner Qualifications"],
+            "points_based": {
+                "is_points_tested": bool(clean_subclass in ("189", "190", "491")),
+                "minimum_points": 65 if clean_subclass in ("189", "190", "491") else 0,
+                "scoring_factors": []
+            }
+        },
+        "visa_conditions": existing_product.get("visa_conditions") if existing_product else [],
+        "packages": existing_product.get("packages") if existing_product else [
+            {"id": str(uuid.uuid4()), "package_type": "standard", "name": "Standard Package", "price": float(request.base_fee or 150000), "description": "Core visa application guidance & assessment filing", "is_active": True},
+            {"id": str(uuid.uuid4()), "package_type": "smart", "name": "Smart Package", "price": float(request.base_fee or 150000) * 1.25, "description": "Includes documentation prep, priority reviews & exam support", "is_active": True},
+            {"id": str(uuid.uuid4()), "package_type": "premium", "name": "Premium Package", "price": float(request.base_fee or 150000) * 1.5, "description": "Full concierge, dedicated senior case manager & resume rebuild", "is_active": True},
+        ],
+        "cost_allocations": existing_product.get("cost_allocations") if existing_product else [
+            {"vendor_category": "internal_partner", "label": "Internal Salesperson Commission", "payment_type": "percentage", "rate": float(request.commission_rate or 10), "amount": 0, "is_optional": False},
+            {"vendor_category": "external_partner", "label": "External Partner Fee", "payment_type": "percentage", "rate": 8.0, "amount": 0, "is_optional": False},
+            {"vendor_category": "case_manager", "label": "Case Manager Fee", "payment_type": "flat", "rate": 0, "amount": 5000, "is_optional": False},
+        ],
+        "updated_at": now,
+        "created_at": existing_product.get("created_at") if existing_product else now,
+    }
+
+    # Upsert into products collection
+    await products_col.update_one({"id": prod_id}, {"$set": product_doc}, upsert=True)
+
+    # Upsert into product_master collection (Single Source of Truth)
+    await product_master_col.update_one({"id": prod_id}, {"$set": product_doc}, upsert=True)
+
+    # Clean existing workflow steps for this product to prevent duplicates
+    await workflow_steps_col.delete_many({"product_id": prod_id})
+
+    # Insert steps into workflow_steps_col
     saved_steps = []
-
-    for step_data in request.steps:
+    for step_data in request.steps or []:
         required_documents = step_data.get("required_documents", [])
-
         document_fields = []
-
         for doc_index, doc in enumerate(required_documents):
             if isinstance(doc, dict):
                 doc_name = doc.get("name", f"Document {doc_index + 1}")
                 doc_description = doc.get("description", "")
                 is_required = doc.get("mandatory", True)
+                is_locked_until_paid = doc.get("is_locked_until_paid", False)
             else:
                 doc_name = str(doc)
                 doc_description = ""
                 is_required = True
+                is_locked_until_paid = False
 
             field_key = (
                 doc_name.lower()
@@ -1242,11 +1681,11 @@ async def save_workflow_as_product(
                 "required": is_required,
                 "filled_by": "client",
                 "placeholder": "",
-                "help_text": doc_description or f"Upload {doc_name}"
+                "help_text": doc_description or f"Upload {doc_name}",
+                "is_locked_until_paid": is_locked_until_paid,
             })
 
         sections = []
-
         if document_fields:
             sections.append({
                 "id": f"section_documents_{uuid.uuid4()}",
@@ -1256,7 +1695,7 @@ async def save_workflow_as_product(
 
         step = {
             "id": str(uuid.uuid4()),
-            "product_id": product["id"],
+            "product_id": prod_id,
             "step_name": step_data.get("step_name", ""),
             "name": step_data.get("step_name", ""),
             "step_order": step_data.get("step_order", 0),
@@ -1267,25 +1706,34 @@ async def save_workflow_as_product(
             "sections": sections,
             "important_notes": step_data.get("important_notes", ""),
             "government_fees": step_data.get("government_fees", ""),
+            "official_source_url": step_data.get("official_source_url", ""),
+            "vfsglobal_url": step_data.get("vfsglobal_url", ""),
             "is_active": True,
-            "created_at": datetime.now(timezone.utc)
+            "created_at": now
         }
-
         await workflow_steps_col.insert_one(step)
+        saved_steps.append({"id": step["id"], "step_name": step["step_name"]})
 
-        saved_steps.append({
-            "id": step["id"],
-            "step_name": step["step_name"]
-        })
-    
-    await log_activity(current_user["id"], current_user["name"], "saved_ai_workflow", "product",
-                       product["id"], f"Saved AI workflow as product: {request.product_name} with {len(saved_steps)} steps")
-    
+    await log_activity(
+        current_user["id"],
+        current_user.get("name", "Admin"),
+        "saved_ai_workflow",
+        "product_master",
+        prod_id,
+        f"Saved AI workflow to Product Master: {clean_name} ({len(saved_steps)} steps)"
+    )
+
     return {
-        "product_id": product["id"],
-        "product_name": request.product_name,
+        "product_id": prod_id,
+        "product_name": clean_name,
+        "country": product_doc["country"],
+        "country_code": product_doc.get("country_code", ""),
+        "flag": product_doc.get("flag", "🌐"),
+        "category": product_doc.get("category", "skilled_migration"),
+        "visa_subclass": product_doc["visa_subclass"],
         "steps_created": len(saved_steps),
-        "message": "Workflow saved as product successfully"
+        "checklists_created": len(checklist_template),
+        "message": "Workflow saved and synchronized to Product Master successfully"
     }
 
 

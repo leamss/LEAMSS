@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional, List
 from core.database import canned_responses_col
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access
 
 router = APIRouter(prefix="/canned-responses", tags=["Canned Responses"])
 
@@ -21,7 +21,7 @@ class CannedResponseCreate(BaseModel):
 @router.post("")
 async def create_response(request: CannedResponseCreate, current_user: dict = Depends(get_current_user)):
     """Create a canned response"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     resp = {
         "id": str(uuid.uuid4()), "title": request.title,

@@ -5,6 +5,7 @@ optional offer banner) in a GridFS bucket. The report email template reads these
 """
 from __future__ import annotations
 
+import os
 import io
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -21,7 +22,10 @@ from core.database import db
 router = APIRouter(prefix="/email-settings", tags=["email-settings"])
 
 SETTINGS = db["email_settings"]
-_assets = AsyncIOMotorGridFSBucket(db, bucket_name="email_assets")
+
+
+def _get_assets_bucket() -> AsyncIOMotorGridFSBucket:
+    return AsyncIOMotorGridFSBucket(db, bucket_name="email_assets")
 
 ADMIN_ROLES = {"admin", "admin_owner"}
 
@@ -115,6 +119,42 @@ DEFAULTS: Dict[str, Any] = {
     "attach_resume": True,
     "qr_file_id": None,
     "offer_banner_file_id": None,
+    # WhatsApp / Twilio Settings & Editable Message Templates
+    "whatsapp_provider": "twilio",
+    "twilio_account_sid": os.environ.get("TWILIO_ACCOUNT_SID", ""),
+    "twilio_auth_token": os.environ.get("TWILIO_AUTH_TOKEN", ""),
+    "twilio_phone_number": os.environ.get("TWILIO_PHONE_NUMBER", "+919619992427"),
+    "whatsapp_phone_number_id": os.environ.get("WHATSAPP_PHONE_NUMBER_ID", ""),
+    "whatsapp_access_token": os.environ.get("WHATSAPP_ACCESS_TOKEN", ""),
+    "whatsapp_waba_id": os.environ.get("WHATSAPP_WABA_ID", ""),
+    "whatsapp_sender_display": "+91 96199 92427 (LEAMSS Official)",
+    "whatsapp_template_report": (
+        "Hello {name},\n\n"
+        "🎉 Congratulations! Your migration profile assessment from LEAMSS has been completed.\n\n"
+        "📋 *Client:* {name}\n"
+        "🆔 *Assessment ID:* {id}\n"
+        "🏆 *Best Country:* {country} (Score: {score} pts)\n\n"
+        "📎 *Access Your Branded 23-Page Assessment Report (Read-only):*\n{report_url}\n\n"
+        "Our migration strategy team is available to assist with your next steps.\n"
+        "LEAMSS — Toll-Free: 1800-210-2427 · hello@leamss.com"
+    ),
+    "whatsapp_template_sla": (
+        "Dear {name},\n\n"
+        "Thank you for completing your migration profile assessment with LEAMSS.\n\n"
+        "📋 *Assessment ID:* {id}\n"
+        "🏆 *Outcome:* Positive ({country} · {score} pts)\n\n"
+        "🔗 *View Full Report:* {report_url}\n"
+        "💳 *Secure Payment Link:* {payment_link}\n\n"
+        "Please reply once payment is initiated to activate your dedicated Case Manager.\n"
+        "LEAMSS — Toll-Free: 1800-210-2427 · hello@leamss.com"
+    ),
+    "whatsapp_template_consultation": (
+        "Hi {name}! 🌟\n\n"
+        "Our migration experts have completed your evaluation for {country} with a score of {score} points.\n\n"
+        "📎 *Review your report here:* {report_url}\n\n"
+        "Would you like to schedule a quick 15-minute call with our senior migration advisor to discuss your visa pathway? Reply to this message directly.\n"
+        "LEAMSS — www.leamss.com"
+    ),
 }
 
 # Fields the client may PUT (assets are handled by upload endpoints).
@@ -125,6 +165,9 @@ _EDITABLE = {
     "payment_enabled", "payment_intro", "payment_link", "upi_id", "bank_domestic",
     "banks_international", "calendly_link", "indicative_note", "closing", "contact_phone",
     "contact_email", "website", "attach_report", "attach_sla", "sla_filename", "attach_resume",
+    "whatsapp_provider", "twilio_account_sid", "twilio_auth_token", "twilio_phone_number",
+    "whatsapp_phone_number_id", "whatsapp_access_token", "whatsapp_waba_id", "whatsapp_sender_display",
+    "whatsapp_template_report", "whatsapp_template_sla", "whatsapp_template_consultation",
 }
 
 
@@ -147,8 +190,9 @@ async def get_settings() -> Dict[str, Any]:
 
 async def read_asset_bytes(file_id: str) -> Optional[bytes]:
     try:
+        bucket = _get_assets_bucket()
         buf = io.BytesIO()
-        await _assets.download_to_stream(ObjectId(file_id), buf)
+        await bucket.download_to_stream(ObjectId(file_id), buf)
         return buf.getvalue()
     except Exception:
         return None
@@ -200,18 +244,30 @@ async def upload_asset(asset: str, file: UploadFile = File(...), current_user: d
     # remove old asset if present
     old = (await SETTINGS.find_one({"id": "global"}, {field: 1})) or {}
     old_id = old.get(field)
-    file_id = await _assets.upload_from_stream(
-        file.filename or asset,
+    if asset == "sla":
+        from core.official_assets import ensure_valid_sla_pdf
+        data = ensure_valid_sla_pdf(data, client_name="Valued Applicant", country="Australia")
+        out_fname = file.filename or "LEAMSS-Service-Level-Agreement.pdf"
+        if not out_fname.lower().endswith(".pdf"):
+            out_fname = f"{out_fname.rsplit('.', 1)[0]}.pdf"
+        file_content_type = "application/pdf"
+    else:
+        out_fname = file.filename or asset
+        file_content_type = file.content_type
+
+    bucket = _get_assets_bucket()
+    file_id = await bucket.upload_from_stream(
+        out_fname,
         io.BytesIO(data),
-        metadata={"asset": asset, "content_type": file.content_type},
+        metadata={"asset": asset, "content_type": file_content_type},
     )
     update = {field: str(file_id)}
     if asset == "sla":
-        update["sla_filename"] = file.filename or "LEAMSS-Service-Level-Agreement.pdf"
+        update["sla_filename"] = out_fname
     await SETTINGS.update_one({"id": "global"}, {"$set": update})
     if old_id:
         try:
-            await _assets.delete(ObjectId(old_id))
+            await bucket.delete(ObjectId(old_id))
         except Exception:
             pass
     return {"ok": True, "asset": asset, "file_id": str(file_id), "filename": file.filename}
@@ -227,7 +283,7 @@ async def delete_asset(asset: str, current_user: dict = Depends(get_current_user
     cur = (await SETTINGS.find_one({"id": "global"}, {field: 1})) or {}
     if cur.get(field):
         try:
-            await _assets.delete(ObjectId(cur[field]))
+            await _get_assets_bucket().delete(ObjectId(cur[field]))
         except Exception:
             pass
     await SETTINGS.update_one({"id": "global"}, {"$set": {field: None}})
@@ -237,23 +293,37 @@ async def delete_asset(asset: str, current_user: dict = Depends(get_current_user
 @router.get("/asset/{asset}")
 async def get_asset(asset: str):
     """PUBLIC — serves the QR / offer banner image (used by <img> in emails) and SLA."""
-    if asset not in _ASSET_FIELDS:
+    clean_asset = asset.lower().split(".")[0]
+    if clean_asset not in _ASSET_FIELDS:
         raise HTTPException(status_code=404, detail="Not found")
-    field = _ASSET_FIELDS[asset]
+    field = _ASSET_FIELDS[clean_asset]
     s = await SETTINGS.find_one({"id": "global"}, {field: 1})
     fid = (s or {}).get(field)
-    if not fid:
-        raise HTTPException(status_code=404, detail="Asset not set")
-    data = await read_asset_bytes(fid)
+    data = None
+    if fid:
+        data = await read_asset_bytes(fid)
+    if clean_asset == "sla":
+        from core.official_assets import ensure_valid_sla_pdf
+        pdf_data = ensure_valid_sla_pdf(data)
+        return Response(
+            content=pdf_data,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'inline; filename="LEAMSS-Service-Level-Agreement-2026.pdf"'}
+        )
+    if not data and clean_asset == "qr":
+        from core.official_assets import generate_official_qr_image
+        data = generate_official_qr_image()
     if not data:
         raise HTTPException(status_code=404, detail="Asset missing")
-    if asset == "sla":
-        return Response(content=data, media_type="application/pdf")
     # infer image type from header
     ctype = "image/png"
     if data[:3] == b"\xff\xd8\xff":
         ctype = "image/jpeg"
-    return Response(content=data, media_type=ctype, headers={"Cache-Control": "public, max-age=300"})
+    return Response(
+        content=data,
+        media_type=ctype,
+        headers={"Cache-Control": "public, max-age=300", "Content-Disposition": f'inline; filename="LEAMSS-{clean_asset.upper()}.png"'}
+    )
 
 
 class TestEmailRequest(BaseModel):
@@ -296,3 +366,123 @@ async def send_test(req: TestEmailRequest, current_user: dict = Depends(get_curr
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
     return {"ok": True, "sent_to": to, "from": sender}
+
+
+class TestWhatsAppRequest(BaseModel):
+    to: str
+    message: Optional[str] = None
+
+
+@router.post("/test-whatsapp")
+async def send_test_whatsapp(req: TestWhatsAppRequest, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    from core.whatsapp_service import send_whatsapp_text, normalize_phone_number, get_whatsapp_config
+    cfg = await get_whatsapp_config()
+    clean_phone = normalize_phone_number(req.to)
+    if not clean_phone or len(clean_phone) < 8:
+        raise HTTPException(status_code=400, detail="Enter a valid recipient phone number with country code (e.g. +91 9876543210)")
+
+    provider = cfg.get("provider", "twilio")
+    test_msg = req.message or (
+        "🌟 *LEAMSS WhatsApp Integration Test*\n\n"
+        f"This is a test notification confirming that Twilio WhatsApp API is properly connected to your LEAMSS portal.\n\n"
+        "LEAMSS — We Value Emotions ❤️\nToll-Free: 1800-210-2427 · www.leamss.com"
+    )
+
+    try:
+        res = await send_whatsapp_text(to_phone=clean_phone, text=test_msg)
+        return {
+            "ok": True,
+            "sent_to": clean_phone,
+            "provider": provider,
+            "is_simulated": res.get("status") == "simulated",
+            "is_configured": cfg["is_configured"],
+            "result": res,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Mail Senders (Consultant & Sender Accounts with App Passwords)
+# ────────────────────────────────────────────────────────────────────────────
+
+class MailSenderModel(BaseModel):
+    name: str
+    email: str
+    active: bool = True
+    app_password: Optional[str] = None
+
+
+@router.get("/mail-senders")
+async def get_email_senders(current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    from core.gmail_dwd import default_sender, delegated_domain
+    senders = await db["mail_senders"].find({}, {"_id": 0}).sort("name", 1).to_list(1000)
+    for s in senders:
+        if s.get("app_password"):
+            s["has_app_password"] = True
+    return {
+        "default_sender": default_sender(),
+        "domain": delegated_domain(),
+        "senders": senders,
+    }
+
+
+@router.post("/mail-senders")
+async def create_email_sender(req: MailSenderModel, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    import uuid
+    from core.gmail_dwd import delegated_domain
+    email = (req.email or "").strip().lower()
+    name = (req.name or "").strip()
+    if "@" not in email or not name:
+        raise HTTPException(status_code=400, detail="A valid name and email are required.")
+    if await db["mail_senders"].find_one({"email": email}):
+        raise HTTPException(status_code=400, detail=f"{email} is already in the mailbox list.")
+    dom = delegated_domain()
+    domain_ok = (not dom) or email.endswith("@" + dom)
+    app_pw = (req.app_password or "").replace(" ", "").strip()
+    doc = {
+        "id": str(uuid.uuid4()), "name": name, "email": email, "active": bool(req.active),
+        "domain_ok": domain_ok, "created_at": datetime.now(timezone.utc), "created_by": current_user.get("email"),
+    }
+    if app_pw:
+        doc["app_password"] = app_pw
+    await db["mail_senders"].insert_one(dict(doc))
+    doc.pop("_id", None)
+    if "app_password" in doc:
+        doc["has_app_password"] = True
+        del doc["app_password"]
+    return {"ok": True, "sender": doc, "domain_warning": (not domain_ok)}
+
+
+@router.patch("/mail-senders/{sender_id}")
+async def patch_email_sender(sender_id: str, req: dict, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    updates = {}
+    if "name" in req and req["name"]:
+        updates["name"] = str(req["name"]).strip()
+    if "active" in req:
+        updates["active"] = bool(req["active"])
+    if "app_password" in req and req["app_password"] is not None:
+        updates["app_password"] = str(req["app_password"]).replace(" ", "").strip()
+    if not updates:
+        raise HTTPException(status_code=400, detail="Nothing to update.")
+    res = await db["mail_senders"].update_one({"id": sender_id}, {"$set": updates})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Mailbox not found.")
+    return {"ok": True}
+
+
+@router.delete("/mail-senders/{sender_id}")
+async def remove_email_sender(sender_id: str, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    await db["mail_senders"].delete_one({"id": sender_id})
+    return {"ok": True}
+

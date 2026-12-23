@@ -1,21 +1,26 @@
 """Documents Router"""
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form, Response
-from fastapi.responses import FileResponse
-from core.database import db, documents_col, cases_col, notifications_col, audit_logs_col, users_col
-from core.auth import get_current_user
-from core.services import create_notification, notify_role, log_activity
-from core.email_service import send_document_review_email
+import logging
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
+from fastapi.responses import FileResponse, Response
+from core.database import db, documents_col, cases_col, notifications_col, audit_logs_col, users_col, case_steps_col, sales_col, pre_assessments_col
+from core.auth import get_current_user, has_case_manager_portal_access, is_compliance_or_legal_user
 from core.case_access_service import CaseAccessService
 from core.document_security import (
+    build_content_disposition,
     classify_sensitivity,
-    watermark_pdf_bytes,
-    watermark_image_bytes,
+    lookup_case_document_record,
+    read_document_from_gridfs,
+    save_document_to_gridfs,
 )
+from core.services import create_notification, notify_role, log_activity
+from core.email_service import send_document_review_email
 from services.audit_service import log_action
 from pydantic import BaseModel
 from typing import Optional, List
 import uuid, os
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
@@ -59,8 +64,10 @@ async def _log(user_id, action, entity_type, entity_id=None, details=None):
 
 @router.get("/case/{case_id}")
 async def get_case_documents(case_id: str, current_user: dict = Depends(get_current_user)):
+    if case_id == "none":
+        return []
     await CaseAccessService.verify_case_access(case_id, current_user, "document.metadata.view")
-    docs = await documents_col.find({"case_id": case_id}, {"_id": 0}).to_list(500)
+    docs = await documents_col.find({"case_id": case_id}, {"_id": 0}).sort("uploaded_at", -1).to_list(500)
     if docs:
         user_ids = set()
         for d in docs:
@@ -76,170 +83,449 @@ async def get_case_documents(case_id: str, current_user: dict = Depends(get_curr
             for f in ["uploaded_at", "reviewed_at"]:
                 if isinstance(d.get(f), datetime):
                     d[f] = d[f].isoformat()
+
+    # Also include linked pre-assessment reports for this case
+    try:
+        case = await cases_col.find_one({"id": case_id}, {"_id": 0})
+        pa_id = case.get("pre_assessment_id") if case else None
+        if not pa_id and case and case.get("sale_id"):
+            s = await sales_col.find_one({"id": case["sale_id"]}, {"_id": 0, "pre_assessment_id": 1})
+            if s: pa_id = s.get("pre_assessment_id")
+        if not pa_id and case and case.get("client_id"):
+            u = await users_col.find_one({"id": case["client_id"]}, {"_id": 0, "email": 1})
+            if u and u.get("email"):
+                pa_u = await pre_assessments_col.find_one({"client_email": u["email"].lower()}, {"_id": 0, "id": 1})
+                if pa_u: pa_id = pa_u.get("id")
+
+        if pa_id:
+            pa_reports = await db["pre_assessment_documents"].find(
+                {"pre_assessment_id": pa_id, "$or": [{"document_type": "pre_assessment_report"}, {"document_type": "assessment_report"}, {"uploaded_by_role": "admin"}]},
+                {"_id": 0}
+            ).to_list(10)
+            for r in pa_reports:
+                docs.insert(0, {
+                    "id": r["id"],
+                    "case_id": case_id,
+                    "step_name": "Pre-Assessment",
+                    "document_type": "pre_assessment_report",
+                    "filename": r.get("file_name", "Pre-Assessment Report.pdf"),
+                    "file_path": r.get("file_path"),
+                    "file_size": r.get("file_size", 0),
+                    "status": "approved",
+                    "uploaded_by": r.get("uploaded_by"),
+                    "uploader_name": r.get("uploaded_by_name", "Partner"),
+                    "uploaded_at": r.get("created_at").isoformat() if isinstance(r.get("created_at"), datetime) else str(r.get("created_at") or ""),
+                    "is_pre_assessment_report": True,
+                    "pre_assessment_id": pa_id
+                })
+    except Exception as e:
+        logger.warning(f"Error fetching pre-assessment reports for case {case_id}: {e}")
+
     return docs
 
 
 @router.post("/upload")
 async def upload_document(
-    file: UploadFile = File(...),
+    files: List[UploadFile] = File(default=[]),
+    file: Optional[UploadFile] = File(default=None),
     case_id: str = Form(...),
     step_name: str = Form(""),
     document_type: str = Form("general"),
     expiry_date: str = Form(""),
+    additional_request_id: Optional[str] = Form(None),
+    additional_doc_id: Optional[str] = Form(None),
     current_user: dict = Depends(get_current_user)
 ):
     case = await CaseAccessService.verify_case_access(case_id, current_user, "document.upload")
-    
-    file_id = str(uuid.uuid4())
-    file_ext = os.path.splitext(file.filename)[1]
-    file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
-    
-    content = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(content)
-    
-    sensitivity = classify_sensitivity(document_type).value
-    doc = {
-        "id": file_id, "case_id": case_id, "client_id": case.get("client_id"),
-        "step_name": step_name,
-        "document_type": document_type, "filename": file.filename,
-        "file_path": file_path, "file_size": len(content),
-        "content_type": file.content_type,
-        "sensitivity_tier": sensitivity,
-        "status": "pending", "uploaded_by": current_user["id"],
-        "uploaded_at": datetime.now(timezone.utc)
-    }
-    # Add expiry date if provided
-    if expiry_date:
-        try:
-            doc["expiry_date"] = datetime.fromisoformat(expiry_date.replace("Z", "+00:00"))
-            doc["expiry_set_by"] = current_user["id"]
-            doc["expiry_set_at"] = datetime.now(timezone.utc)
-        except ValueError:
-            pass
-    # Auto-suggest expiry for known doc types
-    elif document_type in DOCUMENT_VALIDITY:
-        from datetime import timedelta
-        doc["expiry_date"] = datetime.now(timezone.utc) + timedelta(days=DOCUMENT_VALIDITY[document_type])
-        doc["expiry_notes"] = "Auto-set based on standard validity"
-        doc["expiry_set_by"] = "system"
-        doc["expiry_set_at"] = datetime.now(timezone.utc)
 
-    await documents_col.insert_one(doc)
-    
-    await _log(current_user["id"], "upload_document", "document", file_id, {"filename": file.filename, "case_id": case_id})
-    
-    # Notify case manager
-    if case.get("case_manager_id"):
+    # Collect all files uploaded
+    all_files: List[UploadFile] = []
+    if files:
+        all_files.extend(files)
+    if file and file not in all_files:
+        all_files.append(file)
+
+    if not all_files:
+        raise HTTPException(status_code=400, detail="No file(s) provided for upload")
+
+    # ENFORCEMENT: If client is uploading to a specific step, check if it is locked
+    if current_user["role"] == "client" and step_name:
+        case_steps = await case_steps_col.find({"case_id": case_id}).sort("step_order", 1).to_list(100)
+        target_step = next((s for s in case_steps if s.get("step_name") == step_name), None)
+        if target_step:
+            target_order = target_step.get("step_order", 1)
+            if target_order > 1:
+                current_order = case.get("current_step_order") or 1
+                prev_steps = [s for s in case_steps if s.get("step_order", 0) < target_order]
+                prev_uncompleted = next((s for s in prev_steps if s.get("status") != "completed"), None)
+                is_active = target_step.get("status") in ("in_progress", "completed") or target_order <= current_order
+                if prev_uncompleted is not None and not is_active:
+                    prev_order = prev_uncompleted.get("step_order", target_order - 1)
+                    prev_name = prev_uncompleted.get("step_name", "")
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Step '{step_name}' is locked. Please wait until your Case Manager completes Step {prev_order} ({prev_name})."
+                    )
+
+    saved_docs = []
+    target_req_id = additional_request_id or additional_doc_id
+
+    for single_file in all_files:
+        file_id = str(uuid.uuid4())
+        file_ext = os.path.splitext(single_file.filename or "")[1]
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
+        
+        content = await single_file.read()
+        with open(file_path, "wb") as f:
+            f.write(content)
+        gridfs_fid = await save_document_to_gridfs(
+            db,
+            filename=single_file.filename or f"{file_id}{file_ext}",
+            file_bytes=content,
+            content_type=single_file.content_type,
+            metadata={"case_id": case_id, "doc_id": file_id, "document_type": document_type},
+        )
+        
+        sensitivity = classify_sensitivity(document_type).value
+        doc = {
+            "id": file_id,
+            "case_id": case_id,
+            "client_id": case.get("client_id"),
+            "step_name": step_name,
+            "document_type": document_type,
+            "filename": single_file.filename,
+            "file_path": file_path,
+            "gridfs_file_id": gridfs_fid,
+            "file_size": len(content),
+            "content_type": single_file.content_type,
+            "sensitivity_tier": sensitivity,
+            "status": "pending",
+            "uploaded_by": current_user["id"],
+            "uploader_name": current_user.get("name", ""),
+            "uploaded_at": datetime.now(timezone.utc)
+        }
+        if target_req_id:
+            doc["additional_request_id"] = target_req_id
+
+        # Add expiry date if provided
+        if expiry_date:
+            try:
+                doc["expiry_date"] = datetime.fromisoformat(expiry_date.replace("Z", "+00:00"))
+                doc["expiry_set_by"] = current_user["id"]
+                doc["expiry_set_at"] = datetime.now(timezone.utc)
+            except ValueError:
+                pass
+        # Auto-suggest expiry for known doc types
+        elif document_type in DOCUMENT_VALIDITY:
+            from datetime import timedelta
+            doc["expiry_date"] = datetime.now(timezone.utc) + timedelta(days=DOCUMENT_VALIDITY[document_type])
+            doc["expiry_notes"] = "Auto-set based on standard validity"
+            doc["expiry_set_by"] = "system"
+            doc["expiry_set_at"] = datetime.now(timezone.utc)
+
+        await documents_col.insert_one(doc)
+        await _log(current_user["id"], "upload_document", "document", file_id, {"filename": single_file.filename, "case_id": case_id, "document_type": document_type})
+        
+        # Clean up mongo _id for response
+        doc.pop("_id", None)
+        saved_docs.append(doc)
+
+    # Notify case manager or client
+    filenames_str = ", ".join([f.filename for f in all_files])
+    if current_user["role"] == "client" and case.get("case_manager_id"):
         await notifications_col.insert_one({
-            "id": str(uuid.uuid4()), "user_id": case["case_manager_id"],
-            "title": "Document Uploaded",
-            "message": f"New document '{file.filename}' uploaded for case {case.get('case_id', '')}",
-            "type": "document_upload", "related_id": case_id,
-            "read": False, "created_at": datetime.now(timezone.utc)
+            "id": str(uuid.uuid4()),
+            "user_id": case["case_manager_id"],
+            "title": "Document(s) Uploaded",
+            "message": f"{len(all_files)} document(s) uploaded for step '{step_name or document_type}': {filenames_str} (Case: {case.get('case_id', '')})",
+            "type": "document_upload",
+            "related_id": case_id,
+            "read": False,
+            "created_at": datetime.now(timezone.utc)
+        })
+    elif current_user["role"] in ["case_manager", "admin"] and case.get("client_id"):
+        await notifications_col.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": case["client_id"],
+            "title": "Document(s) Uploaded by Case Manager",
+            "message": f"Case Manager uploaded {len(all_files)} document(s) for step '{step_name or document_type}': {filenames_str}",
+            "type": "document_upload",
+            "related_id": case_id,
+            "read": False,
+            "created_at": datetime.now(timezone.utc)
         })
     
-    return {"id": doc["id"], "message": "Document uploaded successfully"}
+    first_id = saved_docs[0]["id"] if saved_docs else None
+    return {
+        "id": first_id,
+        "ids": [d["id"] for d in saved_docs],
+        "count": len(saved_docs),
+        "documents": saved_docs,
+        "message": f"{len(saved_docs)} document(s) uploaded successfully"
+    }
+
+
+@router.delete("/{doc_id}")
+async def delete_document(doc_id: str, current_user: dict = Depends(get_current_user)):
+    """Delete an uploaded document"""
+    doc = await documents_col.find_one({"id": doc_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    case = await cases_col.find_one({"id": doc.get("case_id")}, {"_id": 0})
+    is_admin = current_user.get("role") == "admin" or is_compliance_or_legal_user(current_user)
+    is_cm = current_user.get("role") == "case_manager" and (case and case.get("case_manager_id") == current_user.get("id"))
+    is_uploader = doc.get("uploaded_by") == current_user.get("id")
+    
+    if not (is_admin or is_cm or is_uploader):
+        raise HTTPException(status_code=403, detail="Not authorized to delete this document")
+    
+    await documents_col.delete_one({"id": doc_id})
+    if doc.get("file_path") and os.path.exists(doc["file_path"]):
+        try:
+            os.remove(doc["file_path"])
+        except Exception:
+            pass
+    
+    await _log(current_user["id"], "delete_document", "document", doc_id, {"filename": doc.get("filename"), "case_id": doc.get("case_id")})
+    return {"message": "Document deleted successfully"}
+
+
+
+from core.database import documents_col, cases_col, notifications_col, audit_logs_col, users_col, case_steps_col, workflow_steps_col, sales_col, pre_assessments_col
+
+
+async def _is_doc_payment_locked_for_user(doc: dict, current_user: dict) -> tuple[bool, float, Optional[str]]:
+    """Checks if a document is locked due to pending payment for client user"""
+    if current_user.get("role") != "client":
+        return False, 0.0, None
+    
+    case_id = doc.get("case_id")
+    if not case_id:
+        return False, 0.0, None
+    
+    case = await cases_col.find_one({"id": case_id}, {"_id": 0})
+    if not case:
+        return False, 0.0, None
+    
+    # Check if doc requirement is marked is_locked_until_paid
+    is_locked_rule = False
+    doc_type = (doc.get("document_type") or "").lower().strip()
+    product_id = case.get("product_id")
+    if product_id:
+        wf_steps = await workflow_steps_col.find({"product_id": product_id}, {"_id": 0}).to_list(100)
+        for ws in wf_steps:
+            # Check sections[].fields[]
+            for sec in ws.get("sections", []):
+                for f in sec.get("fields", []):
+                    f_label = (f.get("label") or f.get("name") or f.get("key") or "").lower().strip()
+                    if f_label == doc_type or doc_type in f_label or f_label in doc_type:
+                        if f.get("is_locked_until_paid") or f.get("payment_locked"):
+                            is_locked_rule = True
+                            break
+            # Check required_documents[]
+            for req in ws.get("required_documents", []):
+                req_name = (req.get("name") or req.get("doc_name") or "").lower().strip()
+                if req_name == doc_type or doc_type in req_name or req_name in doc_type:
+                    if req.get("is_locked_until_paid") or req.get("payment_locked"):
+                        is_locked_rule = True
+                        break
+            if is_locked_rule:
+                break
+    
+    if not is_locked_rule and (doc.get("is_locked_until_paid") or doc.get("payment_locked")):
+        is_locked_rule = True
+        
+    if not is_locked_rule:
+        return False, 0.0, None
+    
+    # Now check if case has pending payment
+    pa = None
+    if case.get("pre_assessment_id"):
+        pa = await pre_assessments_col.find_one({"id": case["pre_assessment_id"]}, {"_id": 0})
+    sale = None
+    if case.get("sale_id"):
+        sale = await sales_col.find_one({"id": case["sale_id"]}, {"_id": 0})
+    elif case.get("client_id"):
+        sale = await sales_col.find_one({"client_id": case["client_id"]}, {"_id": 0})
+
+    is_fully_paid = True
+    pending_amount = 0.0
+    sale_id = (sale and sale.get("id")) or case.get("sale_id") or (pa and pa.get("sale_id"))
+
+    if sale:
+        sale_status = sale.get("payment_status")
+        pending_amt = float(sale.get("pending_amount", 0))
+        unpaid_parts = [p for p in sale.get("payment_parts", []) if p.get("status") != "paid"]
+        if sale_status != "paid" or pending_amt > 0 or len(unpaid_parts) > 0:
+            is_fully_paid = False
+            unpaid_sum = sum(float(p.get("amount", 0)) for p in unpaid_parts) if unpaid_parts else pending_amt
+            pending_amount = max(pending_amt, unpaid_sum)
+        else:
+            is_fully_paid = True
+            pending_amount = 0.0
+    elif pa:
+        unpaid_parts = [p for p in pa.get("proposal_payment_parts", []) if p.get("status") != "paid"]
+        pending_amt = float(pa.get("proposal_amount_pending", 0))
+        if pa.get("stage") not in ("proposal_paid", "paid") and (pending_amt > 0 or len(unpaid_parts) > 0):
+            is_fully_paid = False
+            unpaid_sum = sum(float(p.get("amount", 0)) for p in unpaid_parts) if unpaid_parts else pending_amt
+            pending_amount = max(pending_amt, unpaid_sum)
+        else:
+            is_fully_paid = True
+            pending_amount = 0.0
+
+    if not is_fully_paid and pending_amount > 0:
+        return True, pending_amount, sale_id
+    
+    return False, 0.0, sale_id
+
+
+def _find_file_on_disk(file_path: Optional[str], filename: Optional[str] = "", file_id: Optional[str] = "") -> Optional[str]:
+    if file_path and os.path.exists(file_path):
+        return file_path
+
+    candidates = []
+    if file_path:
+        fname = os.path.basename(file_path)
+        candidates.extend([
+            os.path.join(UPLOAD_DIR, fname),
+            os.path.join("./uploads", fname),
+            os.path.join("/app/uploads", fname),
+            os.path.join("/app/uploads/pre_assessments", fname),
+            os.path.join("./uploads/pre_assessments", fname),
+        ])
+    if filename:
+        candidates.extend([
+            os.path.join(UPLOAD_DIR, filename),
+            os.path.join("./uploads", filename),
+            os.path.join("/app/uploads", filename),
+        ])
+    if file_id:
+        for ext in ["", ".pdf", ".jpg", ".png", ".jpeg", ".docx"]:
+            candidates.extend([
+                os.path.join(UPLOAD_DIR, f"{file_id}{ext}"),
+                os.path.join("./uploads", f"{file_id}{ext}"),
+                os.path.join("/app/uploads", f"{file_id}{ext}"),
+            ])
+
+    for cand in candidates:
+        if cand and os.path.exists(cand):
+            return cand
+
+    for base in [UPLOAD_DIR, "./uploads", "/app/uploads", "./uploads/pre_assessments", "/app/uploads/pre_assessments"]:
+        if os.path.exists(base):
+            for root, _, files in os.walk(base):
+                for f in files:
+                    if file_id and file_id in f:
+                        return os.path.join(root, f)
+                    if filename and f.lower() == filename.lower():
+                        return os.path.join(root, f)
+                    if file_path and f.lower() == os.path.basename(file_path).lower():
+                        return os.path.join(root, f)
+    return None
+
+
+async def _serve_case_document_file(
+    file_id: str,
+    current_user: dict,
+    *,
+    required_perm: str,
+    audit_action: str,
+    disposition: str,
+):
+    """Look up document, verify access & payment gate, and serve bytes from disk or GridFS."""
+    doc = await lookup_case_document_record(db, file_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    if doc.get("case_id"):
+        await CaseAccessService.verify_document_access(doc, current_user, required_perm)
+
+    is_locked, pending_amt, _ = await _is_doc_payment_locked_for_user(doc, current_user)
+    if is_locked:
+        verb = "download" if disposition == "attachment" else "view"
+        raise HTTPException(
+            status_code=402,
+            detail=f"This document is locked until full payment is completed (₹{pending_amt:,.0f} pending). Please complete payment to {verb}.",
+        )
+
+    filename_hint = doc.get("filename") or doc.get("file_name")
+    disk_path = _find_file_on_disk(doc.get("file_path"), filename_hint, file_id)
+    gridfs_bytes: Optional[bytes] = None
+    if not disk_path or not os.path.exists(disk_path):
+        gridfs_bytes = await read_document_from_gridfs(db, doc, extra_ids=[file_id])
+        if not gridfs_bytes:
+            raise HTTPException(
+                status_code=404,
+                detail="Document file missing on server storage. Please re-upload this document.",
+            )
+
+    await log_action(
+        db,
+        action=audit_action,
+        user_id=current_user.get("id"),
+        user_name=current_user.get("email"),
+        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": filename_hint},
+        severity="info",
+    )
+
+    filename = str(filename_hint or (os.path.basename(disk_path) if disk_path else "") or "document")
+    media_type = str(
+        doc.get("content_type")
+        or doc.get("mime_type")
+        or ("application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream")
+    )
+
+    if gridfs_bytes is not None:
+        return Response(
+            content=gridfs_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": build_content_disposition(filename, disposition)},
+        )
+
+    return FileResponse(
+        disk_path,
+        media_type=media_type,
+        headers={"Content-Disposition": build_content_disposition(filename, disposition)},
+    )
 
 
 @router.get("/download/{file_id}")
 async def download_document(file_id: str, current_user: dict = Depends(get_current_user)):
-    doc = await documents_col.find_one({"id": file_id}, {"_id": 0})
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
-    
-    await CaseAccessService.verify_document_access(doc, current_user, "document.download")
-    
-    if not os.path.exists(doc["file_path"]):
-        raise HTTPException(status_code=404, detail="File not found on server")
-    
-    await log_action(
-        db,
-        action="document.downloaded",
-        user_id=current_user.get("id"),
-        user_name=current_user.get("email"),
-        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": doc.get("filename")},
-        severity="info",
-    )
-
-    return FileResponse(
-        doc["file_path"],
-        filename=doc["filename"],
-        media_type=doc.get("content_type", "application/octet-stream")
+    return await _serve_case_document_file(
+        file_id,
+        current_user,
+        required_perm="document.download",
+        audit_action="document.downloaded",
+        disposition="attachment",
     )
 
 
 @router.get("/view/{file_id}")
 async def view_document(
     file_id: str,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
 ):
-    doc = await documents_col.find_one(
-        {"id": file_id},
-        {"_id": 0}
+    return await _serve_case_document_file(
+        file_id,
+        current_user,
+        required_perm="document.preview",
+        audit_action="document.viewed",
+        disposition="inline",
     )
 
-    if not doc:
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found"
-        )
-
-    await CaseAccessService.verify_document_access(doc, current_user, "document.preview")
-
-    if not os.path.exists(doc["file_path"]):
-        raise HTTPException(
-            status_code=404,
-            detail="File not found on server"
-        )
-
-    await log_action(
-        db,
-        action="document.viewed",
-        user_id=current_user.get("id"),
-        user_name=current_user.get("email"),
-        summary={"doc_id": file_id, "case_id": doc.get("case_id"), "filename": doc.get("filename")},
-        severity="info",
-    )
-
-    mime = doc.get("content_type", "application/octet-stream")
-    sensitivity = doc.get("sensitivity_tier") or classify_sensitivity(doc.get("document_type")).value
-    if sensitivity in ("sensitive_identity", "highly_restricted"):
-        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        viewer_label = f"LEAMSS CONFIDENTIAL - {current_user.get('email', 'Staff')} - {now_str}"
-        with open(doc["file_path"], "rb") as f:
-            raw_bytes = f.read()
-        if "pdf" in mime.lower():
-            wm_bytes = watermark_pdf_bytes(raw_bytes, viewer_label)
-            return Response(
-                content=wm_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename="{doc["filename"]}"'},
-            )
-        elif any(img_t in mime.lower() for img_t in ("image", "png", "jpeg", "jpg")):
-            wm_bytes = watermark_image_bytes(raw_bytes, viewer_label, mime)
-            return Response(
-                content=wm_bytes,
-                media_type=mime,
-                headers={"Content-Disposition": f'inline; filename="{doc["filename"]}"'},
-            )
-
-    return FileResponse(
-        doc["file_path"],
-        media_type=mime,
-        headers={
-            "Content-Disposition": (
-                f'inline; filename="{doc["filename"]}"'
-            )
-        }
-    )
 @router.post("/review")
 async def review_document(request: DocumentReview, current_user: dict = Depends(get_current_user)):
     doc = await documents_col.find_one({"id": request.document_id}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    
-    await CaseAccessService.verify_document_access(doc, current_user, "document.verify")
+
+    if doc.get("case_id"):
+        await CaseAccessService.verify_document_access(doc, current_user, "document.verify")
+    elif not has_case_manager_portal_access(current_user):
+        raise HTTPException(status_code=403, detail="Admin or Case Manager only")
     
     # Require comment for rejection and revision_required
     if request.status in ["rejected", "revision_required"] and (not request.comment or len(request.comment.strip()) < 5):
@@ -289,16 +575,25 @@ async def upload_additional_document(
     current_user: dict = Depends(get_current_user)
 ):
     file_id = str(uuid.uuid4())
-    file_ext = os.path.splitext(file.filename)[1]
+    file_ext = os.path.splitext(file.filename or "")[1]
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
     file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
     
     content = await file.read()
     with open(file_path, "wb") as f:
         f.write(content)
+    gridfs_fid = await save_document_to_gridfs(
+        db,
+        filename=file.filename or f"{file_id}{file_ext}",
+        file_bytes=content,
+        content_type=file.content_type,
+        metadata={"case_id": case_id, "doc_id": file_id, "document_type": document_type},
+    )
     
     doc = {
         "id": file_id, "case_id": case_id, "document_type": document_type,
         "filename": file.filename, "file_path": file_path,
+        "gridfs_file_id": gridfs_fid,
         "file_size": len(content), "content_type": file.content_type,
         "status": "pending", "uploaded_by": current_user["id"],
         "additional_request_id": request_id,
@@ -346,10 +641,11 @@ async def bulk_upload_documents(
     except Exception:
         expiry_list = []
 
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
     for i, file in enumerate(files):
         try:
             file_id = str(uuid.uuid4())
-            file_ext = os.path.splitext(file.filename)[1]
+            file_ext = os.path.splitext(file.filename or "")[1]
             file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
 
             content = await file.read()
@@ -360,10 +656,34 @@ async def bulk_upload_documents(
             step_name = step_list[i] if i < len(step_list) else ""
             expiry_str = expiry_list[i] if i < len(expiry_list) else ""
 
+            # Check if step is locked for client
+            if current_user["role"] == "client" and step_name:
+                case_steps = await case_steps_col.find({"case_id": case_id}).sort("step_order", 1).to_list(100)
+                target_step = next((s for s in case_steps if s.get("step_name") == step_name), None)
+                if target_step:
+                    target_order = target_step.get("step_order", 1)
+                    if target_order > 1:
+                        current_order = (await cases_col.find_one({"id": case_id}, {"_id": 0, "current_step_order": 1}) or {}).get("current_step_order", 1)
+                        prev_steps = [s for s in case_steps if s.get("step_order", 0) < target_order]
+                        prev_uncompleted = next((s for s in prev_steps if s.get("status") != "completed"), None)
+                        is_active = target_step.get("status") in ("in_progress", "completed") or target_order <= current_order
+                        if prev_uncompleted is not None and not is_active:
+                            errors.append({"file": file.filename, "error": f"Step '{step_name}' is locked until previous steps are completed"})
+                            continue
+
+            gridfs_fid = await save_document_to_gridfs(
+                db,
+                filename=file.filename or f"{file_id}{file_ext}",
+                file_bytes=content,
+                content_type=file.content_type,
+                metadata={"case_id": case_id, "doc_id": file_id, "document_type": doc_type},
+            )
+
             doc = {
                 "id": file_id, "case_id": case_id, "document_type": doc_type,
                 "step_name": step_name,
                 "filename": file.filename, "file_path": file_path,
+                "gridfs_file_id": gridfs_fid,
                 "file_size": len(content), "content_type": file.content_type,
                 "status": "pending", "uploaded_by": current_user["id"],
                 "uploader_name": current_user.get("name", ""),
@@ -408,7 +728,7 @@ async def bulk_upload_documents(
 @router.post("/{doc_id}/set-expiry")
 async def set_document_expiry(doc_id: str, request: SetExpiryRequest, current_user: dict = Depends(get_current_user)):
     """Set or update expiry date for a document"""
-    if current_user["role"] not in ["admin", "case_manager", "client"]:
+    if current_user["role"] != "client" and not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
 
     doc = await documents_col.find_one({"id": doc_id}, {"_id": 0})
@@ -450,7 +770,7 @@ async def set_document_expiry(doc_id: str, request: SetExpiryRequest, current_us
 @router.get("/expiring/all")
 async def get_all_expiring_documents(current_user: dict = Depends(get_current_user)):
     """Get all documents with expiry tracking — for Case Managers and Admins"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
 
     now = datetime.now(timezone.utc)
@@ -670,7 +990,7 @@ async def check_expiry_reminders(current_user: dict = Depends(get_current_user))
 @router.get("/expiry-summary")
 async def get_expiry_summary(current_user: dict = Depends(get_current_user)):
     """Get expiry summary counts for Admin/Case Manager dashboard widgets"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or Case Manager only")
 
     now = datetime.now(timezone.utc)
@@ -717,7 +1037,7 @@ class BulkReviewRequest(BaseModel):
 @router.post("/bulk-review")
 async def bulk_review_documents(request: BulkReviewRequest, current_user: dict = Depends(get_current_user)):
     """Approve or reject multiple documents at once"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     if request.status not in ["approved", "rejected", "revision_required"]:
         raise HTTPException(status_code=400, detail="Invalid status")
@@ -752,7 +1072,7 @@ class AnnotationRequest(BaseModel):
 @router.post("/{doc_id}/annotate")
 async def annotate_document(doc_id: str, request: AnnotationRequest, current_user: dict = Depends(get_current_user)):
     """Add annotation to a document"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     doc = await documents_col.find_one({"id": doc_id}, {"_id": 0})
     if not doc:

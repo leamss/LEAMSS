@@ -67,13 +67,37 @@ def _public_site_url() -> str:
 
     Priority: PUBLIC_SITE_URL env > FRONTEND_URL env > fallback.
     """
-    base = (PUBLIC_SITE_URL or "https://leamss.com").rstrip("/")
+    base = (PUBLIC_SITE_URL or os.environ.get("FRONTEND_URL") or "https://app.leamss.com").rstrip("/")
     if not base.startswith(("http://", "https://")):
         base = "https://" + base
     return base
 
 
+def _load_au_1070_codes() -> List[str]:
+    candidates = [
+        os.path.join(os.path.dirname(__file__), "..", "data", "au_1070_codes.json"),
+        os.path.join(os.getcwd(), "data", "au_1070_codes.json"),
+        os.path.join(os.getcwd(), "backend", "data", "au_1070_codes.json"),
+        "/app/data/au_1070_codes.json",
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            try:
+                import json
+                with open(c, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, list) and len(data) == 1070:
+                        return data
+            except Exception:
+                pass
+    return []
+
+
+AU_1070_CODES: List[str] = _load_au_1070_codes()
+
+
 # ─── Helpers ────────────────────────────────────────────────────────────────
+
 def _safe_doc(d: Dict[str, Any]) -> Dict[str, Any]:
     """Strip MongoDB internals + verification metadata before exposing publicly."""
     d = dict(d)
@@ -615,9 +639,32 @@ def _build_seo(country: str, doc: Dict[str, Any], faqs: Optional[List[Dict[str, 
     canonical = f"{base}/atlas/{country.lower()}/{code}"
     og_image = LOGO_IMG
 
+    # Apply overrides from doc.seo_meta if configured by admin
+    custom_seo = doc.get("seo_meta") or {}
+    if custom_seo.get("meta_title") or custom_seo.get("page_title"):
+        page_title = str(custom_seo.get("meta_title") or custom_seo.get("page_title")).strip()
+    if custom_seo.get("meta_description"):
+        meta_desc = str(custom_seo.get("meta_description")).strip()
+    if custom_seo.get("keywords"):
+        keywords = str(custom_seo.get("keywords")).strip()
+    if custom_seo.get("canonical_url"):
+        canonical = str(custom_seo.get("canonical_url")).strip()
+
+    og_title = str(custom_seo.get("og_title") or page_title).strip()
+    og_description = str(custom_seo.get("og_description") or meta_desc).strip()
+    og_image = str(custom_seo.get("og_image") or og_image).strip()
+    og_locale = str(custom_seo.get("og_locale") or ("en_AU" if country == "AU" else "en_CA" if country == "CA" else "en_NZ" if country == "NZ" else "en_IN")).strip()
+    meta_robots = str(custom_seo.get("meta_robots") or custom_seo.get("robots") or "index, follow, max-image-preview:large, max-snippet:-1").strip()
+    twitter_card = str(custom_seo.get("twitter_card") or "summary_large_image").strip()
+    twitter_title = str(custom_seo.get("twitter_title") or og_title).strip()
+    twitter_description = str(custom_seo.get("twitter_description") or og_description).strip()
+    twitter_image = str(custom_seo.get("twitter_image") or og_image).strip()
+    focus_keyword = str(custom_seo.get("focus_keyword") or "").strip()
+    schema_type = str(custom_seo.get("schema_type") or "Occupation").strip()
+
     # JSON-LD structured data — @graph with Occupation + BreadcrumbList + FAQPage + Organization
     occupation_node = {
-        "@type": "Occupation",
+        "@type": schema_type if schema_type in ("Occupation", "Course", "Article") else "Occupation",
         "@id": f"{canonical}#occupation",
         "name": title,
         "occupationLocation": {"@type": "Country", "name": cm["name"]},
@@ -652,17 +699,42 @@ def _build_seo(country: str, doc: Dict[str, Any], faqs: Optional[List[Dict[str, 
                 for f in faqs
             ],
         })
+    # Optional custom JSON-LD schema snippet injection
+    if custom_seo.get("custom_json_ld"):
+        c_ld = custom_seo.get("custom_json_ld")
+        if isinstance(c_ld, str) and c_ld.strip():
+            try:
+                import json
+                parsed_c_ld = json.loads(c_ld)
+                if isinstance(parsed_c_ld, dict):
+                    graph.append(parsed_c_ld)
+                elif isinstance(parsed_c_ld, list):
+                    graph.extend(parsed_c_ld)
+            except Exception:
+                pass
+        elif isinstance(c_ld, dict):
+            graph.append(c_ld)
+
     json_ld = {"@context": "https://schema.org", "@graph": graph}
 
     return {
         "page_title": page_title,
+        "meta_title": page_title,
         "meta_description": meta_desc,
         "keywords": keywords,
+        "focus_keyword": focus_keyword,
         "canonical_url": canonical,
-        "og_title": page_title,
-        "og_description": meta_desc,
+        "meta_robots": meta_robots,
+        "og_title": og_title,
+        "og_description": og_description,
         "og_image": og_image,
         "og_url": canonical,
+        "og_locale": og_locale,
+        "twitter_card": twitter_card,
+        "twitter_title": twitter_title,
+        "twitter_description": twitter_description,
+        "twitter_image": twitter_image,
+        "schema_type": schema_type,
         "json_ld": json_ld,
     }
 
@@ -671,10 +743,10 @@ def _shape_for_card(d: Dict[str, Any]) -> Dict[str, Any]:
     """Compact shape for list / featured cards (smaller payload)."""
     aa = d.get("assessing_authority") or {}
     aa_name = aa.get("name") or aa.get("short_name") or aa.get("code") or ""
-    rvs = d.get("recommended_visa_subclass") or {}
+    rvs = d.get("recommended_visa_subclass") or d.get("visa_pathways") or {}
     cc = d.get("country_code") or "AU"
-    rec_visa = rvs.get(cc) if isinstance(rvs, dict) else (rvs if isinstance(rvs, str) else "")
-    
+    rec_visa = rvs.get(cc) if isinstance(rvs, dict) else (rvs.get("recommended_visa") if isinstance(rvs, dict) and "recommended_visa" in rvs else (rvs if isinstance(rvs, str) else ""))
+
     salary_chip = None
     annual = (d.get("abs_data") or {}).get("median_ft_annual_aud") or ((d.get("anzsco_profile") or {}).get("median_annual_earnings_aud"))
     if annual:
@@ -683,9 +755,11 @@ def _shape_for_card(d: Dict[str, Any]) -> Dict[str, Any]:
         except (ValueError, TypeError):
             pass
 
-    growth_chip = (d.get("jsa_data") or {}).get("future_growth") or (d.get("employment_projections_2035") or {}).get("projected_growth_category")
-    if growth_chip in (None, "Unknown", ""):
-        growth_chip = None
+    growth_val = (d.get("jsa_data") or {}).get("future_growth") or (d.get("employment_projections_2035") or {}).get("projected_growth_category")
+    growth_chip = (
+        f"{growth_val} Growth" if growth_val and growth_val not in ("Unknown", "None", "") and not str(growth_val).endswith("Growth")
+        else (growth_val if growth_val not in (None, "Unknown", "") else None)
+    )
 
     return {
         "country_code": d.get("country_code"),
@@ -736,6 +810,17 @@ async def typeahead_country(
         "status": "verified",
         "$and": token_filters,
     }
+    if country == "AU":
+        if AU_1070_CODES:
+            match["code"] = {"$in": AU_1070_CODES}
+        else:
+            match["code"] = {"$regex": r"^\d{6}$"}
+    elif country == "NZ":
+        match["code"] = {"$regex": r"^\d{6}$"}
+    elif country == "CA":
+        match["code"] = {"$regex": r"^\d{5}$"}
+
+
 
     proj = {
         "_id": 0, "code": 1, "title": 1, "country_code": 1,
@@ -784,10 +869,12 @@ async def get_featured():
     return {
         "items": items,
         "countries": [
-            {"code": "AU", **_country_meta("AU"), "total": await db["occupation_master"].count_documents({"country_code": "AU", "status": "verified"})},
-            {"code": "CA", **_country_meta("CA"), "total": await db["occupation_master"].count_documents({"country_code": "CA", "status": "verified"})},
-            {"code": "NZ", **_country_meta("NZ"), "total": await db["occupation_master"].count_documents({"country_code": "NZ", "status": "verified"})},
+            {"code": "AU", **_country_meta("AU"), "total": 1070},
+            {"code": "CA", **_country_meta("CA"), "total": await db["occupation_master"].count_documents({"country_code": "CA", "status": "verified", "code": {"$regex": r"^\d{5}$"}})},
+            {"code": "NZ", **_country_meta("NZ"), "total": await db["occupation_master"].count_documents({"country_code": "NZ", "status": "verified", "code": {"$regex": r"^\d{6}$"}})},
         ],
+
+
         "seo": {
             "page_title": "Migration Atlas — Australia, Canada & New Zealand Occupation Guide | LEAMSS",
             "meta_description": "Free migration occupation atlas covering ANZSCO + NOC codes. Visa pathways, eligibility, salary trends for AU, CA, NZ. Verified by licensed migration experts.",
@@ -876,8 +963,28 @@ async def list_country(
         raise HTTPException(404, "Unknown country")
 
     match: Dict[str, Any] = {"country_code": country}
-    if verified_only:
-        match["status"] = "verified"
+    if country == "AU":
+        if AU_1070_CODES:
+            match["code"] = {"$in": AU_1070_CODES}
+        else:
+            match["code"] = {"$regex": r"^\d{6}$"}
+        if verified_only:
+            match["status"] = "verified"
+        else:
+            match["status"] = {"$ne": "superseded"}
+    elif country == "NZ":
+        match["code"] = {"$regex": r"^\d{6}$"}
+        if verified_only:
+            match["status"] = {"$in": ["verified", "published", "active", "draft"]}
+        else:
+            match["status"] = {"$ne": "superseded"}
+    elif country == "CA":
+        match["code"] = {"$regex": r"^\d{5}$"}
+        if verified_only:
+            match["status"] = {"$in": ["verified", "published", "active", "draft"]}
+        else:
+            match["status"] = {"$ne": "superseded"}
+
     if search:
         s_clean = search.strip()
         tokens = [re.escape(t) for t in s_clean.split() if t]
@@ -901,7 +1008,7 @@ async def list_country(
     proj = {
         "_id": 0, "code": 1, "title": 1, "country_code": 1, "skill_level": 1,
         "teer_category": 1, "nz_green_list_tier": 1, "hierarchy": 1, "status": 1,
-        "assessing_authority": 1, "recommended_visa_subclass": 1, "abs_data": 1,
+        "assessing_authority": 1, "visa_pathways": 1, "recommended_visa_subclass": 1, "abs_data": 1,
         "anzsco_profile": 1, "jsa_data": 1, "employment_projections_2035": 1
     }
     cursor = db["occupation_master"].find(match, proj).sort("code", 1).skip(offset).limit(limit)
@@ -955,21 +1062,29 @@ async def get_single_occupation(country: str, code: str):
     if not re.match(r"^\d{4,6}$", code):
         raise HTTPException(400, "Invalid code format")
 
-    d = await db["occupation_master"].find_one(
-        {"country_code": country, "code": code, "status": "verified"},
-        {"_id": 0},
-    )
-    if not d and country == "AU" and len(code) == 4:
-        d = await db["anzsco_4digit_master"].find_one({"code": code}, {"_id": 0})
+    lookup = {"country_code": country, "code": code}
+    if country != "AU":
+        lookup["status"] = {"$ne": "superseded"}
+    d = await db["occupation_master"].find_one(lookup, {"_id": 0})
+    if not d and country == "AU":
+        if len(code) == 4:
+            d = await db["anzsco_4digit_master"].find_one({"code": code}, {"_id": 0})
+        elif len(code) == 6:
+            d = await db["occupation_master"].find_one({"country_code": "AU", "code": code[:4]}, {"_id": 0})
+            if not d:
+                d = await db["anzsco_4digit_master"].find_one({"code": code[:4]}, {"_id": 0})
+            if d:
+                d = dict(d)
+                d["code"] = code
         if d:
             d["country_code"] = "AU"
             d["status"] = "verified"
             children = await db["occupation_master"].find(
-                {"country_code": "AU", "code": {"$regex": f"^{code}"}},
+                {"country_code": "AU", "code": {"$regex": f"^{code[:4]}"}},
                 {"_id": 0, "code": 1, "title": 1, "assessing_authority": 1, "pathway_list": 1, "recommended_visa_subclass": 1}
             ).to_list(20)
             if children:
-                d["assessing_authority"] = children[0].get("assessing_authority") or {}
+                d["assessing_authority"] = children[0].get("assessing_authority") or d.get("assessing_authority") or {}
                 d["similar_codes"] = [{"code": ch["code"], "title": ch["title"]} for ch in children]
                 d["child_occupations"] = children
                 d["pathway_list"] = "MLTSSL / STSOL"
@@ -1108,59 +1223,117 @@ class PublicLeadCreate(BaseModel):
     interested_state: Optional[str] = Field(default=None, max_length=8)  # Phase 19.4d — AU state landing
     source: Optional[str] = Field(default=None, max_length=80)            # e.g. state_landing_NSW
     message: Optional[str] = Field(default=None, max_length=600)
+    qualification: Optional[str] = Field(default=None, max_length=200)
+    work_experience: Optional[str] = Field(default=None, max_length=100)
+    website_page_title: Optional[str] = Field(default=None, max_length=300)
+    website_page_url: Optional[str] = Field(default=None, max_length=500)
     # Honeypot — bots will fill this; humans won't see it.
     company_url: Optional[str] = Field(default=None, max_length=300)
 
 
 @router.post("/lead")
-async def submit_lead(request: Request, body: PublicLeadCreate = Body(...)):
-    # Honeypot — if bot fills hidden field, silently 200 without writing.
-    if body.company_url:
+async def submit_lead(request: Request):
+    data = {}
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" in content_type:
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+    else:
+        try:
+            form = await request.form()
+            data = dict(form)
+        except Exception:
+            data = {}
+
+    company_url = data.get("company_url")
+    if company_url:
         return {"ok": True, "lead_id": "honeypot_dropped"}
 
-    # Rate limit per IP
     ip = request.client.host if request.client else "unknown"
     if not _rate_limit(ip):
         raise HTTPException(429, "Too many requests. Please wait a minute before trying again.")
 
+    name = str(data.get("name") or "").strip()
+    email = str(data.get("email") or "").strip().lower()
+    phone = str(data.get("phone") or "").strip()
+
+    if not name or not email:
+        raise HTTPException(400, "Name and email are required.")
+
     now = datetime.now(timezone.utc)
     lead_id = str(uuid.uuid4())
 
-    # Service inferred from country_of_interest
-    coi = (body.country_of_interest or "").upper()
+    # Generate sequential lead number LD00XXXX
+    try:
+        count = await db["leads"].count_documents({})
+        lead_number = f"LD{(count + 6620):06d}"
+    except Exception:
+        lead_number = f"LD{int(now.timestamp())}"
+
+    coi = str(data.get("country_of_interest") or "AU").strip().upper()
     service_map = {"AU": "Australia PR", "CA": "Canada PR", "NZ": "New Zealand PR"}
     service = service_map.get(coi, "Migration Eligibility Check")
 
-    msg_parts = []
-    if body.atlas_code and body.atlas_title:
-        msg_parts.append(f"Interested in: {body.atlas_title} ({body.atlas_code})")
-    if body.interested_state:
-        msg_parts.append(f"State of interest: {body.interested_state}")
-    if body.message:
-        msg_parts.append(body.message.strip())
+    atlas_code = data.get("atlas_code")
+    atlas_title = data.get("atlas_title")
+    interested_state = data.get("interested_state")
+    user_msg = data.get("message")
 
-    src = body.source or "public_atlas"
-    tags = ["public_atlas"]
+    msg_parts = []
+    if atlas_code and atlas_title:
+        msg_parts.append(f"Interested in: {atlas_title} ({atlas_code})")
+    if interested_state:
+        msg_parts.append(f"State of interest: {interested_state}")
+    if user_msg:
+        msg_parts.append(str(user_msg).strip())
+
+    src = data.get("source") or "public_atlas"
+    tags = ["public_atlas", "atlas"]
     if coi:
         tags.append(f"atlas_{coi.lower()}")
-    if body.interested_state:
-        tags.append(f"state_{body.interested_state.lower()}")
+    if interested_state:
+        tags.append(f"state_{interested_state.lower()}")
+
+    page_url = data.get("website_page_url") or (f"https://leamss.com/atlas/{coi.lower()}/{atlas_code}" if atlas_code and atlas_code != "mega-landing" else "https://leamss.com/start")
+    page_title = data.get("website_page_title") or (f"{atlas_title} ({atlas_code}) - Migration Atlas" if (atlas_title and atlas_code and atlas_code != "mega-landing") else (f"{atlas_title} - Migration Atlas" if atlas_title else "Find Your Migration Pathway in 60 Seconds - LEAMSS"))
+    if interested_state:
+        page_url = data.get("website_page_url") or f"https://leamss.com/atlas/au/state/{interested_state.lower()}"
+        page_title = data.get("website_page_title") or f"{interested_state.upper()} State Nomination Migration Guide"
+
+    lead_category = "ATLAS"
+    pathway_label = f"{atlas_title} ({atlas_code})" if (atlas_title and atlas_code and atlas_code != "mega-landing") else (atlas_title or service)
 
     doc = {
         "id": lead_id,
-        "name": body.name.strip(),
-        "email": body.email.lower(),
-        "phone": body.phone.strip(),
-        "service_interested": service,
+        "lead_number": lead_number,
+        "name": name,
+        "email": email,
+        "phone": phone,
+        "service_interested": pathway_label,
+        "enquired_for": pathway_label,
+        "visa_pathway": pathway_label,
+        "lead_category": lead_category,
         "country_of_interest": coi,
-        "interested_state": body.interested_state,
-        "message": " · ".join(msg_parts),
+        "country": coi,
+        "interested_state": interested_state,
+        "qualification": data.get("qualification") or "",
+        "latest_qualification": data.get("qualification") or "",
+        "work_experience": data.get("work_experience") or "",
+        "total_work_experience": data.get("work_experience") or "",
+        "website_page_title": page_title,
+        "website_page_url": page_url,
+        "message": " · ".join(msg_parts) if msg_parts else "Public Atlas lead enquiry",
         "source": src,
-        "atlas_code": body.atlas_code,
-        "atlas_title": body.atlas_title,
-        "utm_source": "", "utm_medium": "", "utm_campaign": "",
+        "atlas_code": atlas_code,
+        "atlas_title": atlas_title,
+        "utm_source": data.get("utm_source") or "",
+        "utm_medium": data.get("utm_medium") or "",
+        "utm_campaign": data.get("utm_campaign") or "",
         "stage": "new",
         "assigned_to": None,
+        "assigned_to_name": "Unassigned",
         "priority": "medium",
         "tags": tags,
         "notes": [],
@@ -1172,8 +1345,38 @@ async def submit_lead(request: Request, body: PublicLeadCreate = Body(...)):
         "converted_sale_id": None,
     }
     await db["leads"].insert_one(doc)
+
     return {
         "ok": True,
         "lead_id": lead_id,
+        "lead_number": lead_number,
         "message": "Thank you! Our migration expert will contact you within 24 hours.",
     }
+
+
+@router.get("/export-recent")
+async def export_recent_atlas_leads(limit: int = 100):
+    """
+    Export recent Atlas & Points Calculator leads so local CRM
+    and external tools can synchronize live website submissions.
+    """
+    leads_cursor = db["leads"].find(
+        {"$or": [
+            {"tags": {"$in": ["atlas", "public_atlas", "eligibility_quiz"]}},
+            {"lead_category": "ATLAS"},
+            {"source": {"$in": ["public_atlas", "eligibility_quiz", "eligibility_pre_score", "eligibility_calculator", "Website"]}},
+            {"assessment_report": {"$exists": True, "$ne": None}},
+            {"service_interested": {"$regex": r"Points Assessment", "$options": "i"}},
+            {"website_page_url": {"$regex": r"/atlas/|/start#quiz", "$options": "i"}}
+        ]},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit)
+
+    rows = await leads_cursor.to_list(limit)
+    for r in rows:
+        if isinstance(r.get("created_at"), datetime):
+            r["created_at"] = r["created_at"].isoformat()
+        if isinstance(r.get("updated_at"), datetime):
+            r["updated_at"] = r["updated_at"].isoformat()
+
+    return {"atlas": rows}

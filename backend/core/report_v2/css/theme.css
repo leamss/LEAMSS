@@ -441,3 +441,213 @@ table.kv tr.total td {
 
 .center { text-align: center; }
 .right  { text-align: right; }
+
+/* ─── Package Comparison Table (Phase 8 · WeasyPrint) ────────────────────── */
+.pkg-compare {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  margin-top: 6pt;
+  margin-bottom: 4pt;
+  font-size: 7.5pt;
+}
+.pkg-compare th,
+.pkg-compare td {
+  padding: 3.5pt 8pt;
+  border-bottom: 0.5pt solid #E2E8F0;
+}
+.feat-col-head {
+  width: 34%;
+  background: transparent;
+  border-bottom: none !important;
+}
+.feat-col {
+  width: 34%;
+  text-align: left !important;
+  font-weight: 700;
+  color: #334155;
+  background: transparent;
+  padding-left: 0 !important;
+  vertical-align: middle;
+}
+.pkg-head-col {
+  width: 33%;
+  border-bottom: none !important;
+}
+.pkg-head-std {
+  background: #CCFBF1;
+  border-top-left-radius: 8pt;
+  border-top-right-radius: 8pt;
+  padding: 8pt 6pt 6pt 6pt;
+  text-align: center;
+  vertical-align: bottom;
+}
+.pkg-head-hi {
+  background: #0F766E;
+  border-top-left-radius: 8pt;
+  border-top-right-radius: 8pt;
+  padding: 6pt 6pt 6pt 6pt;
+  text-align: center;
+  vertical-align: bottom;
+}
+.pkg-ribbon {
+  display: inline-block;
+  background: #E5A93C;
+  color: #1F2937;
+  font-family: 'Manrope', sans-serif;
+  font-size: 6.5pt;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 1.5pt 6pt;
+  border-radius: 4pt;
+  margin-bottom: 3pt;
+}
+.pkg-title {
+  font-family: 'Playfair Display', serif;
+  font-size: 10pt;
+  font-weight: 700;
+  color: #0F766E;
+  line-height: 1.15;
+}
+.pkg-title-hi {
+  color: #FFFFFF !important;
+}
+.pkg-sub {
+  font-family: 'Manrope', sans-serif;
+  font-size: 6.5pt;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #0F766E;
+  margin-top: 2pt;
+}
+.pkg-sub-hi {
+  color: rgba(255, 255, 255, 0.9) !important;
+}
+.pkg-val-col {
+  text-align: center;
+  vertical-align: middle;
+  color: #1F2937;
+}
+.pkg-compare .big-amt {
+  font-family: 'Playfair Display', serif;
+  font-size: 12.5pt;
+  font-weight: 800;
+  color: #0F766E;
+}
+.chk-green {
+  color: #10B981;
+  font-weight: 800;
+  font-size: 11pt;
+}
+.chk-red {
+  color: #EF4444;
+  font-weight: 800;
+  font-size: 11pt;
+}
+.pill-mint {
+  display: inline-block;
+  background: #CCFBF1;
+  color: #0F766E;
+  font-family: 'Manrope', sans-serif;
+  font-size: 6.8pt;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2pt 9pt;
+  border-radius: 999pt;
+}
+.incl-list {
+  list-style-type: disc;
+  padding-left: 12pt;
+  margin: 0;
+  text-align: left;
+}
+.incl-list li {
+  font-size: 6.8pt;
+  line-height: 1.35;
+  color: #334155;
+  margin-bottom: 2pt;
+}
+
+.grand-section-title {
+  font-family: 'Manrope', sans-serif;
+  color: #0F766E;
+  font-size: 8.5pt;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-top: 10pt;
+  margin-bottom: 5pt;
+}
+.grand-grid {
+  display: flex;
+  gap: 10pt;
+}
+.grand-card {
+  flex: 1;
+  background: #FFFFFF;
+  border-radius: 8pt;
+  padding: 8pt 12pt;
+  box-sizing: border-box;
+}
+.grand-card.card-std {
+  border: 1pt solid #CBD5E1;
+}
+.grand-card.card-hi {
+  border: 1.5pt solid #0F766E;
+}
+.grand-card-title {
+  font-family: 'Manrope', sans-serif;
+  font-size: 9pt;
+  font-weight: 800;
+  color: #0F766E;
+  margin-bottom: 5pt;
+}
+.grand-kv-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 4pt;
+}
+.grand-kv-table td {
+  padding: 1.5pt 0;
+  font-size: 7.2pt;
+  border: none;
+  color: #334155;
+}
+.grand-kv-table td.amt {
+  text-align: right;
+  font-weight: 700;
+  color: #1F2937;
+}
+.grand-divider {
+  border-top: 1pt solid #0F766E;
+  margin: 4pt 0;
+}
+.grand-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-top: 2pt;
+}
+.grand-total-label {
+  font-family: 'Manrope', sans-serif;
+  font-size: 7.5pt;
+  font-weight: 800;
+  color: #334155;
+  letter-spacing: 0.05em;
+}
+.grand-total-val {
+  font-family: 'Playfair Display', serif;
+  font-size: 9.5pt;
+  font-weight: 800;
+  color: #0F766E;
+}
+.grand-footer-disclaimer {
+  font-size: 6.8pt;
+  color: #64748B;
+  line-height: 1.35;
+  margin-top: 6pt;
+}

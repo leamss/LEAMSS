@@ -14,7 +14,7 @@ from core.database import (
     refunds_col, audit_logs_col, documents_col, tickets_col,
     pre_assessments_col, notifications_col
 )
-from core.auth import get_current_user
+from core.auth import get_current_user, is_admin_case_viewer, is_assignable_case_manager
 
 router = APIRouter(prefix="/admin-super", tags=["Admin Superpowers"])
 
@@ -188,20 +188,25 @@ async def quick_approval_action(data: QuickApproveRequest, current_user: dict = 
                 "pending_amount": round(sale["fee_amount"] - received, 2)
             }})
 
-            # Create or get client
-            client = await users_col.find_one({"email": sale["client_email"]}, {"_id": 0})
-            client_password = "Client@123"
-            client_is_new = False
-            if not client:
-                client_is_new = True
-                client = {
-                    "id": str(uuid.uuid4()), "email": sale["client_email"],
-                    "password": get_password_hash(client_password),
-                    "name": sale["client_name"], "role": "client",
-                    "mobile": sale.get("client_mobile", ""), "status": "active",
-                    "commission_rate": 0.0, "created_at": datetime.now(timezone.utc)
-                }
-                await users_col.insert_one(client)
+            # Create or sync client and email portal credentials
+            from services.client_credentials_service import provision_and_email_client_credentials
+            creds = await provision_and_email_client_credentials(
+                client_name=sale["client_name"],
+                client_email=sale["client_email"],
+                client_phone=sale.get("client_mobile", ""),
+                service_type=sale.get("service_type"),
+                country=sale.get("country"),
+                triggered_by_user=current_user,
+                send_welcome_email=True,
+            )
+            client_id = creds.get("user_id")
+            client = (
+                await users_col.find_one({"id": client_id}, {"_id": 0})
+                if client_id
+                else await users_col.find_one({"email": sale["client_email"]}, {"_id": 0})
+            )
+            client_password = creds.get("raw_password")
+            client_is_new = bool(creds.get("is_new_user"))
 
             # Create case
             steps = await workflow_steps_col.find({"product_id": sale["product_id"]}, {"_id": 0}).sort("step_order", 1).to_list(100)
@@ -266,7 +271,7 @@ async def quick_approval_action(data: QuickApproveRequest, current_user: dict = 
             if not case_manager_id:
                 result["assignment_pending"] = True
             if client_is_new:
-                result["client_account"] = {"email": sale["client_email"], "name": sale["client_name"], "activation_status": "account_created"}
+                result["client_credentials"] = {"email": sale["client_email"], "password": client_password, "name": sale["client_name"]}
             return result
 
         else:
@@ -338,11 +343,19 @@ async def quick_approval_action(data: QuickApproveRequest, current_user: dict = 
 @router.get("/approval-center/client-pipeline")
 async def get_client_pipeline(current_user: dict = Depends(get_current_user)):
     """Get client-wise progressive pipeline: PA → Sale → Case → CM Assignment"""
-    if current_user["role"] != "admin":
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
 
-    # Get all case managers for assignment dropdown
-    cms = await users_col.find({"role": "case_manager", "status": "active"}, {"_id": 0, "id": 1, "name": 1, "email": 1}).to_list(50)
+    # Get all assignable case managers (including Compliance/Legal staff with portal access)
+    candidate_users = await users_col.find(
+        {"role": {"$nin": ["client", "partner"]}, "user_type": {"$nin": ["client", "external"]}},
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "rbac_role": 1, "user_type": 1, "department": 1, "designation": 1, "ui_modules": 1, "status": 1},
+    ).to_list(200)
+    cms = [
+        {"id": u["id"], "name": u.get("name", ""), "email": u.get("email", "")}
+        for u in candidate_users
+        if is_assignable_case_manager(u) and u.get("id")
+    ]
 
     # Build client pipeline by email
     pipeline = {}

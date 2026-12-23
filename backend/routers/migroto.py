@@ -124,7 +124,14 @@ async def sync_occupation(
     if not _can_write(user):
         raise HTTPException(status_code=403, detail="Admin role required")
 
-    return await migroto_service.enrich_occupation_master(code=code)
+    res = await migroto_service.enrich_occupation_master(code=code, force_refresh=True)
+    if res.get("status") == "success":
+        try:
+            from routers.seo_ssg import regenerate_one
+            await regenerate_one("AU", code)
+        except Exception as e:
+            pass
+    return res
 
 
 @router.post("/batch-sync")

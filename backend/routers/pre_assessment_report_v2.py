@@ -16,7 +16,7 @@ import hashlib
 import logging
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -51,8 +51,6 @@ class ClientProfile(BaseModel):
     age: Optional[int] = None
     english_score: Optional[str] = None  # "IELTS 7.5", "PTE 65" etc.
     education: Optional[str] = None
-    qualification: Optional[str] = None
-    field_of_study: Optional[str] = None
     work_exp_years: Optional[int] = None
     notes: Optional[str] = None
 
@@ -174,7 +172,7 @@ async def _build_context(req: ReportRequest, user: Dict[str, Any]) -> Dict[str, 
 
     # Top industries (from abs_data)
     top_industries = [
-        {"name": (i.get("name") or i.get("industry")) if isinstance(i, dict) else str(i), "pct": (i.get("pct") or i.get("share_pct")) if isinstance(i, dict) else None}
+        {"name": i.get("name") or i.get("industry"), "pct": i.get("pct") or i.get("share_pct")}
         for i in (abs_data.get("top_industries") or [])[:5]
     ]
 
@@ -232,14 +230,10 @@ async def _build_context(req: ReportRequest, user: Dict[str, Any]) -> Dict[str, 
             "methodology_summary": aa.get("methodology_summary") or "",
         }
 
-    # Skills Assessment Analysis (Phase 21)
-    from core.skills_assessment_engine import evaluate_skills_assessment
-    skills_assessment = evaluate_skills_assessment(occ, default_client=req.client.dict())
-
     return {
         "client": req.client.dict(),
         "country": {"code": cc, "name": {"AU": "Australia", "CA": "Canada", "NZ": "New Zealand"}.get(cc, cc)},
-        "occupations": [
+                "occupations": [
             {
                 "code": o.get("code"),
                 "title": o.get("title") or "",
@@ -263,7 +257,6 @@ async def _build_context(req: ReportRequest, user: Dict[str, Any]) -> Dict[str, 
             },
         },
         "assessing_body": assessing_body,
-        "skills_assessment": skills_assessment,
         "salary": salary,
         "growth": growth,
         "workforce": workforce,
@@ -302,11 +295,12 @@ async def generate_pre_assessment(
     # Build context
     ctx = await _build_context(req, current_user)
     ref = _ref_for(ch, req.country_code, req.occupation_code)
+    now_ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     ctx.update({
         "ref": ref,
         "agent_name": current_user.get("name") or current_user.get("email") or "LEAMSS agent",
-        "generated_at": datetime.now(timezone.utc).strftime("%d %b %Y · %H:%M UTC"),
-        "generated_at_date": datetime.now(timezone.utc).strftime("%d %b %Y"),
+        "generated_at": now_ist.strftime("%d %b %Y · %I:%M %p"),
+        "generated_at_date": now_ist.strftime("%d %b %Y"),
     })
 
     # Render template
@@ -324,23 +318,15 @@ async def generate_pre_assessment(
         return Response(content=html, media_type="text/html",
                         headers={"X-Report-Ref": ref})
 
-    # Render PDF — try Browser Engine first for pixel-perfect HTML/CSS rendering
-    pdf_bytes = None
+    # Render PDF
     try:
-        from core.report_v2.renderer import _render_via_browser
-        pdf_bytes = _render_via_browser(html)
-    except Exception as browser_err:
-        logger.warning("Browser PDF export failed in pre-assessment report (%s), trying WeasyPrint", browser_err)
-
-    if not pdf_bytes:
-        try:
-            from weasyprint import HTML
-            buf = BytesIO()
-            HTML(string=html, base_url=str(tmpl_dir)).write_pdf(target=buf)
-            buf.seek(0)
-            pdf_bytes = buf.read()
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"PDF engine unavailable: {e}") from e
+        from weasyprint import HTML
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"PDF engine unavailable: {e}") from e
+    buf = BytesIO()
+    HTML(string=html, base_url=str(tmpl_dir)).write_pdf(target=buf)
+    buf.seek(0)
+    pdf_bytes = buf.read()
 
     # Cache + log
     _CACHE[key] = (now_ts + _TTL, pdf_bytes, ref)

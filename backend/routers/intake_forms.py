@@ -105,6 +105,22 @@ async def list_intake_forms(current_user: dict = Depends(get_current_user)):
 
 # ============ CM + CLIENT: Fill Intake Data ============
 
+def _is_case_owner(case: dict, current_user: dict) -> bool:
+    uid = str(current_user.get("id") or "").strip()
+    uemail = str(current_user.get("email") or "").strip().lower()
+    owner_ids = {
+        str(x).strip()
+        for x in (case.get("client_id"), case.get("client_user_id"), case.get("spouse_id"))
+        if x
+    }
+    owner_emails = {
+        str(x).strip().lower()
+        for x in (case.get("client_email"), case.get("spouse_email"), case.get("email"))
+        if x and str(x).strip()
+    }
+    return (bool(uid) and uid in owner_ids) or (bool(uemail) and uemail in owner_emails)
+
+
 @router.get("/case/{case_id}")
 async def get_case_intake(case_id: str, current_user: dict = Depends(get_current_user)):
     """Get intake form + filled data for a case"""
@@ -112,7 +128,8 @@ async def get_case_intake(case_id: str, current_user: dict = Depends(get_current
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    if current_user["role"] == "client" and current_user["id"] != case.get("client_id"):
+    is_owner = _is_case_owner(case, current_user)
+    if current_user["role"] == "client" and not is_owner:
         raise HTTPException(status_code=403, detail="Access denied")
 
     product_id = case.get("product_id", "")
@@ -142,7 +159,7 @@ async def get_case_intake(case_id: str, current_user: dict = Depends(get_current
                 field["editable"] = True
             elif role == "case_manager":
                 field["editable"] = field["filled_by"] in ("cm", "both")
-            elif role == "client":
+            elif role == "client" or is_owner:
                 field["editable"] = field["filled_by"] in ("client", "both")
             else:
                 field["editable"] = False
@@ -168,7 +185,8 @@ async def save_case_intake(payload: IntakeDataSave, current_user: dict = Depends
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    if current_user["role"] == "client" and current_user["id"] != case.get("client_id"):
+    is_owner = _is_case_owner(case, current_user)
+    if current_user["role"] == "client" and not is_owner:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Get form to validate permissions
@@ -192,7 +210,7 @@ async def save_case_intake(payload: IntakeDataSave, current_user: dict = Depends
         perm = field_perms.get(key, "both")
         allowed = (role == "admin" or
                    (role == "case_manager" and perm in ("cm", "both")) or
-                   (role == "client" and perm in ("client", "both")))
+                   ((role == "client" or is_owner) and perm in ("client", "both")))
         if allowed:
             existing_data[key] = value
             existing_meta[key] = {

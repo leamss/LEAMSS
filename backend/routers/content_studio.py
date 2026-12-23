@@ -31,7 +31,10 @@ llm_cache_col = db["llm_cache"]
 def _is_marketing_or_admin(user: dict) -> bool:
     role = (user.get("role") or "").lower()
     rbac = (user.get("rbac_role") or "").lower()
-    if role == "admin" or "*" in (user.get("permissions") or []):
+    perms = set(user.get("permissions") or [])
+    if role in ("admin", "admin_owner") or "*" in perms:
+        return True
+    if perms & {"content.view.all", "content.create.any", "marketing.view.all", "campaign.view.all"}:
         return True
     return any(k in rbac for k in ["marketing", "admin", "owner", "head", "content"])
 
@@ -139,12 +142,15 @@ class ContentGenRequest(BaseModel):
 
 class DraftSave(BaseModel):
     title: str
-    type: str
-    brief: str
-    variants: List[dict]
+    type: str = "social_post"
+    brief: str = ""
+    variants: List[dict] = Field(default_factory=list)
     selected_variant: Optional[int] = None
     final_content: Optional[str] = None
     campaign_id: Optional[str] = None
+    platform: Optional[str] = "instagram"
+    scheduled_date: Optional[str] = None
+    status: str = "draft"
 
 
 @router.post("/content-studio/generate")
@@ -211,7 +217,10 @@ async def save_draft(payload: DraftSave, current_user: dict = Depends(get_curren
         "selected_variant": payload.selected_variant,
         "final_content": payload.final_content,
         "campaign_id": payload.campaign_id,
-        "published": False,
+        "platform": payload.platform or "instagram",
+        "scheduled_date": payload.scheduled_date,
+        "status": payload.status or ("scheduled" if payload.scheduled_date else "draft"),
+        "published": payload.status == "published",
         "published_url": None,
         "created_by": current_user["id"],
         "created_by_name": current_user.get("name"),
@@ -250,11 +259,16 @@ async def list_drafts(
 
 
 class DraftEdit(BaseModel):
+    title: Optional[str] = None
+    type: Optional[str] = None
     final_content: Optional[str] = None
     selected_variant: Optional[int] = None
     published: Optional[bool] = None
     published_url: Optional[str] = None
     campaign_id: Optional[str] = None
+    platform: Optional[str] = None
+    scheduled_date: Optional[str] = None
+    status: Optional[str] = None
 
 
 @router.patch("/content-studio/drafts/{draft_id}")
@@ -277,6 +291,16 @@ async def edit_draft(draft_id: str, payload: DraftEdit, current_user: dict = Dep
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Draft not found")
     return {"message": "Updated", "fields": list(updates.keys())}
+
+
+@router.delete("/content-studio/drafts/{draft_id}")
+async def delete_draft(draft_id: str, current_user: dict = Depends(get_current_user)):
+    if not _is_marketing_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Marketing/admin only")
+    res = await drafts_col.delete_one({"id": draft_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return {"message": "Draft deleted"}
 
 
 @router.post("/content-studio/drafts/{draft_id}/regenerate")

@@ -28,6 +28,7 @@ async def send_email(
     text_body: Optional[str] = None,
     from_name: str = "LEAMSS",
     from_address: Optional[str] = None,
+    reply_to: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Send an email. Graceful fallback to preview when no API key.
 
@@ -66,6 +67,8 @@ async def send_email(
         }
         if text_body:
             payload["text"] = text_body
+        if reply_to:
+            payload["reply_to"] = reply_to
         result = resend.Emails.send(payload)
         message_id = result.get("id") if isinstance(result, dict) else getattr(result, "id", None)
         return {"status": "sent", "message_id": message_id,

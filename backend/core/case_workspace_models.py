@@ -14,7 +14,7 @@ import enum
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, Field
 
 
@@ -37,6 +37,7 @@ class ApplicationType(str, enum.Enum):
 
 
 class ApplicationStatus(str, enum.Enum):
+    PENDING = "pending"
     DRAFT = "draft"
     PREPARING = "preparing"
     SUBMITTED = "submitted"
@@ -45,6 +46,7 @@ class ApplicationStatus(str, enum.Enum):
     INVITED = "invited"
     NOMINATED = "nominated"
     APPROVED = "approved"
+    DONE = "done"
     REFUSED = "refused"
     WITHDRAWN = "withdrawn"
     EXPIRED = "expired"
@@ -72,16 +74,31 @@ class AccessGrantRole(str, enum.Enum):
 # 2. Pydantic Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+class SubclassEntry(BaseModel):
+    subclass_or_stream: str = Field(..., min_length=1, max_length=80)
+    points_claimed: Optional[int] = Field(None, ge=0)
+
+
 class CaseApplicationCreate(BaseModel):
     case_id: Optional[str] = None
     client_id: Optional[str] = None
-    application_type: ApplicationType
+    application_type: Union[ApplicationType, str]
+    custom_application_type: Optional[str] = Field(None, description="Custom label when application_type is 'other'")
+    application_subtype: Optional[Literal["legacy_eoi", "eoi"]] = None
     country: str = "AU"
     authority_or_state: str = Field(..., description="e.g. ACS, VETASSESS, NSW, VIC, DHA, IRCC")
     subclass_or_stream: Optional[str] = Field(None, description="e.g. 189, 190, 491, 186, Express Entry")
+    subclass_entries: Optional[List[SubclassEntry]] = Field(None, description="Multiple subclass + points pairs on one application")
     applicant_type: Literal["primary", "dependant", "spouse"] = "primary"
     applicant_name: Optional[str] = None
     reference_identifier: Optional[str] = Field(None, description="Sensitive identifier (e.g. TRN, EOI ID)")
+    legacy_eoi_id: Optional[str] = Field(None, description="Legacy SkillSelect EOI ID (e.g. E0123456789 or XXX-XXXXXX)")
+    new_eoi_id: Optional[str] = Field(None, description="New ImmiAccount EOI ID allocated post-import")
+    import_status: Optional[Literal["pending", "imported", "skipped", "not_needed"]] = "pending"
+    imported_at: Optional[str] = None
+    imported_by: Optional[str] = None
+    nominated_occupation: Optional[str] = Field(None, description="ANZSCO Code & Title (e.g. 261313 Software Engineer)")
+    parent_eoi_id: Optional[str] = Field(None, description="Internal ID of parent EOI application for linked ROI/nominations")
     status: ApplicationStatus = ApplicationStatus.DRAFT
     status_source: Literal["manual_entry", "official_correspondence", "portal_extract"] = "manual_entry"
     submission_date: Optional[str] = None
@@ -93,11 +110,22 @@ class CaseApplicationCreate(BaseModel):
 
 
 class CaseApplicationUpdate(BaseModel):
+    application_type: Optional[Union[ApplicationType, str]] = None
+    custom_application_type: Optional[str] = None
+    application_subtype: Optional[Literal["legacy_eoi", "eoi"]] = None
     authority_or_state: Optional[str] = None
     subclass_or_stream: Optional[str] = None
+    subclass_entries: Optional[List[SubclassEntry]] = None
     applicant_type: Optional[Literal["primary", "dependant", "spouse"]] = None
     applicant_name: Optional[str] = None
     reference_identifier: Optional[str] = None
+    legacy_eoi_id: Optional[str] = None
+    new_eoi_id: Optional[str] = None
+    import_status: Optional[Literal["pending", "imported", "skipped", "not_needed"]] = None
+    imported_at: Optional[str] = None
+    imported_by: Optional[str] = None
+    nominated_occupation: Optional[str] = None
+    parent_eoi_id: Optional[str] = None
     status: Optional[ApplicationStatus] = None
     status_source: Optional[Literal["manual_entry", "official_correspondence", "portal_extract"]] = None
     submission_date: Optional[str] = None
@@ -105,6 +133,35 @@ class CaseApplicationUpdate(BaseModel):
     responsible_staff_id: Optional[str] = None
     next_action: Optional[str] = None
     deadline: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class SubclassOptionCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=80)
+    label: Optional[str] = None
+    points: Optional[int] = Field(None, ge=0)
+
+
+class ApplicationTypeOptionCreate(BaseModel):
+    label: str = Field(..., min_length=1, max_length=100)
+    value: Optional[str] = None
+
+
+class ApplicationPreferenceCreate(BaseModel):
+    subclass: str = Field(..., description="e.g. 189, 190, 491")
+    location: str = Field(..., description="e.g. NSW, VIC, QLD, WA, SA, TAS, ACT, NT, Any")
+    active_from: Optional[str] = None
+    active_to: Optional[str] = None
+    status: Optional[str] = "active"
+    notes: Optional[str] = None
+
+
+class ApplicationPreferenceUpdate(BaseModel):
+    subclass: Optional[str] = None
+    location: Optional[str] = None
+    active_from: Optional[str] = None
+    active_to: Optional[str] = None
+    status: Optional[str] = None
     notes: Optional[str] = None
 
 
@@ -168,6 +225,17 @@ class CredentialAccessRequest(BaseModel):
     reason: str = Field(..., min_length=3, description="Audited justification for retrieving temporary credential access")
 
 
+class VaultAutofillSessionRequest(BaseModel):
+    model_config = {"extra": "ignore"}
+    reason: str = Field(..., min_length=5, description="Audited justification for initiating Chrome Extension autofill")
+
+
+class VaultAutofillExchangeRequest(BaseModel):
+    model_config = {"extra": "ignore"}
+    autofill_token: str = Field(..., min_length=16, description="Single-use 60s autofill token")
+    active_origin: str = Field(..., min_length=8, description="Exact window.location.origin of the active Gov Portal tab")
+
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 3. Helpers: Identifier Masking & Normalization
@@ -207,3 +275,37 @@ def mask_email(email: Optional[str]) -> str:
     else:
         masked_local = local[0] + ("*" * (len(local) - 2)) + local[-1]
     return f"{masked_local}@{domain}"
+
+
+def mask_date(val: Optional[str]) -> str:
+    """Mask a date value leaving only the year or partial segment visible.
+    
+    Examples:
+        '1992-05-18' -> '**/**/1992'
+        '18/05/1992' -> '**/**/1992'
+    """
+    if not val:
+        return "—"
+    s = str(val).strip()
+    if "-" in s:
+        parts = s.split("-")
+        if len(parts) == 3 and len(parts[0]) == 4:
+            return f"**/**/{parts[0]}"
+    if "/" in s:
+        parts = s.split("/")
+        if len(parts) == 3 and len(parts[2]) == 4:
+            return f"**/**/{parts[2]}"
+    if len(s) >= 4:
+        return "****" + s[-4:]
+    return "****"
+
+
+def mask_passport(val: Optional[str]) -> str:
+    """Mask a passport number leaving only the last 3 or 4 characters."""
+    if not val:
+        return "—"
+    s = str(val).strip()
+    if len(s) <= 4:
+        return "*" * len(s)
+    return ("*" * (len(s) - 3)) + s[-3:]
+

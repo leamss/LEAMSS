@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional
 from core.database import surveys_col, cases_col, users_col
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access
 from core.services import log_activity
 
 router = APIRouter(prefix="/surveys", tags=["Surveys"])
@@ -62,7 +62,7 @@ async def get_survey(case_id: str, current_user: dict = Depends(get_current_user
 @router.get("/stats")
 async def get_survey_stats(current_user: dict = Depends(get_current_user)):
     """Get overall survey statistics (admin/CM)"""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     cm_filter = {"case_manager_id": current_user["id"]} if current_user["role"] == "case_manager" else {}
     surveys = await surveys_col.find(cm_filter, {"_id": 0}).to_list(1000)

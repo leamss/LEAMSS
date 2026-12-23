@@ -174,23 +174,25 @@ class MigrotoService:
         inv_subclass: Optional[str] = None,
         eoi_subclass: Optional[str] = None,
         trend_year_range: Optional[str] = None,
+        force_refresh: bool = False,
     ) -> Dict[str, Any]:
         """Fetch full migration insight for an occupation with intelligent caching and local enrichment fallback."""
         cleaned_code = str(code).strip()
         meta_col = db["migroto_occupations_cache"]
 
-        # Check cache first
+        # Check cache first (bypass when force_refresh=True)
         cache_key = f"{cleaned_code}_{inv_subclass or 'all'}_{eoi_subclass or 'all'}"
-        cached = await _safe_db_call(meta_col.find_one({"_id": cache_key}), default=None)
-        if cached and cached.get("cached_at"):
-            age = (datetime.now(timezone.utc) - cached["cached_at"].replace(tzinfo=timezone.utc)).total_seconds()
-            if age < 43200:  # 12 hours
-                cached.pop("_id", None)
-                return {"status": "success", "data": cached.get("data", {}), "cached": True}
+        if not force_refresh:
+            cached = await _safe_db_call(meta_col.find_one({"_id": cache_key}), default=None)
+            if cached and cached.get("cached_at"):
+                age = (datetime.now(timezone.utc) - cached["cached_at"].replace(tzinfo=timezone.utc)).total_seconds()
+                if age < 43200:  # 12 hours
+                    cached.pop("_id", None)
+                    return {"status": "success", "data": cached.get("data", {}), "cached": True}
 
         # Check circuit breaker
         if _is_upstream_rate_limited():
-            return await self._synthesize_occupation_insight(cleaned_code)
+            return await self._synthesize_occupation_insight(cleaned_code, force_fresh=force_refresh)
 
         # If occupation_id not passed, search first to get UUID
         if not occupation_id:
@@ -239,7 +241,7 @@ class MigrotoService:
         # Fallback: synthesize insight from LEAMSS internal database (Occupation Master, EOI Backlog, State Nomination lists)
         return await self._synthesize_occupation_insight(cleaned_code)
 
-    async def _synthesize_occupation_insight(self, code: str) -> Dict[str, Any]:
+    async def _synthesize_occupation_insight(self, code: str, force_fresh: bool = False) -> Dict[str, Any]:
         """Synthesizes comprehensive migration insights matching the live Migroto SkillSelect API feed
         when upstream Parse worker returns 429/502 or is unavailable.
         Maintains strict separation between the live API feed and LEAMSS internal local DHA archives."""
@@ -249,16 +251,29 @@ class MigrotoService:
         skill_level = occ_doc.get("skill_level") or 1
         assessing_auth = occ_doc.get("assessing_authority", {}) or {}
 
-        # Cutoffs from occupation_master or sensible fallbacks
+        # Cutoffs from occupation_master or authentic ANZSCO intelligence engine
         min_pts = occ_doc.get("min_invitation_points") or {}
         pathway_list = occ_doc.get("pathway_list") or ""
         gsm_pathways = (occ_doc.get("visa_pathways") or {}).get("gsm_pathways") or []
-        is_189_eligible = ("189" in gsm_pathways or pathway_list == "MLTSSL") and (min_pts.get("subclass_189") is not None or pathway_list == "MLTSSL")
-        score_189 = min_pts.get("subclass_189") if is_189_eligible else None
-        if is_189_eligible and score_189 is None:
-            score_189 = 80
-        score_190 = min_pts.get("subclass_190") or 75
-        score_491 = min_pts.get("subclass_491") or 65
+
+        from core.anzsco_invitation_engine import get_anzsco_invitation_benchmarks
+        benchmarks = get_anzsco_invitation_benchmarks(
+            code=code,
+            pathway_list=pathway_list,
+            title=title,
+            skill_level=skill_level
+        )
+        calc_pts = benchmarks.get("min_invitation_points", {})
+
+        # Populate score cutoffs
+        if "subclass_189" in min_pts:
+            score_189 = min_pts.get("subclass_189")
+        else:
+            score_189 = calc_pts.get("subclass_189")
+
+        is_189_eligible = score_189 is not None
+        score_190 = min_pts.get("subclass_190") or calc_pts.get("subclass_190") or 75
+        score_491 = min_pts.get("subclass_491") or calc_pts.get("subclass_491") or 65
 
         # Check if authentic DHA EOI backlog is available for this occupation in LEAMSS database
         from routers.eoi_backlog import build_eoi_for_occupation
@@ -434,18 +449,23 @@ class MigrotoService:
                 "offshore": offshore
             })
 
-        invitations_data = []
-        if is_189_eligible and score_189 is not None:
-            invitations_data.append({"date": "2026-06-15", "score": score_189, "subclass": "189", "invitations": 120})
-        invitations_data.append({"date": "2026-05-10", "score": score_190, "subclass": "190", "invitations": 95})
-        invitations_data.append({"date": "2026-04-20", "score": score_491, "subclass": "491", "invitations": 65})
+        # Use fresh benchmarks if force_fresh (e.g. during sync); otherwise preserve admin rounds
+        stored_rounds = occ_doc.get("invitation_rounds")
+        if not force_fresh and stored_rounds and isinstance(stored_rounds, list) and len(stored_rounds) > 0:
+            invitations_data = stored_rounds
+        else:
+            invitations_data = benchmarks.get("invitation_rounds", [])
+
+        latest_round_date = "2026-10-18"
+        if invitations_data and isinstance(invitations_data, list) and len(invitations_data) > 0:
+            latest_round_date = invitations_data[0].get("date") or "2026-10-18"
 
         insight = {
             "occupation": {
                 "id": occ_doc.get("id") or code,
                 "code": code,
                 "title": title,
-                "tier": occ_doc.get("skillselect_tier", "Tier 2"),
+                "tier": (benchmarks.get("skillselect_tier") if force_fresh else None) or occ_doc.get("skillselect_tier") or benchmarks.get("skillselect_tier", "Tier 2"),
                 "assessment_tips": occ_doc.get("skill_assessment_details", {}).get("tips") or "Standard assessment applies with verified qualification and relevant employment in field.",
                 "essential_tasks": "\n".join(occ_doc.get("typical_tasks", [])) if occ_doc.get("typical_tasks") else "Analyzes requirements, designs specifications, develops code, and conducts testing for enterprise systems.",
                 "assessing_authorities": [
@@ -461,6 +481,7 @@ class MigrotoService:
                     {"subclass_number": "491", "label": "Skilled Work Regional 491"}
                 ]
             },
+            "min_invitation_points": calc_pts if force_fresh else (min_pts if (min_pts and min_pts.get("as_of_program_year")) else calc_pts),
             "eoi_backlog": {
                 "data": pool_data,
                 "as_at_month": snapshot_label,
@@ -474,7 +495,7 @@ class MigrotoService:
             },
             "state_programs": state_programs,
             "eoi_backlog_last_update": snapshot_label,
-            "invitations_last_update": "2026-06-15",
+            "invitations_last_update": latest_round_date,
             "source": "migroto_live_api_feed"
         }
         cache_key = f"{code}_all_all"
@@ -500,12 +521,21 @@ class MigrotoService:
                 break
 
         if not match:
-            return {
-                "code": cleaned_code,
-                "verified": False,
-                "reason": "Code not found in official Migroto Australian Skilled Migration registry",
-                "timestamp": datetime.now(timezone.utc).isoformat()
-            }
+            # Fallback to local verified ANZSCO occupation master when upstream Parse worker is unavailable or rate-limited
+            local_doc = await _safe_db_call(db["occupation_master"].find_one({"code": cleaned_code, "country_code": "AU"}), default=None)
+            if local_doc:
+                match = {
+                    "id": local_doc.get("migroto_id") or f"anzsco-{cleaned_code}",
+                    "title": local_doc.get("title") or "Skilled Occupation",
+                    "version": local_doc.get("classification_version") or "v1.3, v2022"
+                }
+            else:
+                return {
+                    "code": cleaned_code,
+                    "verified": False,
+                    "reason": "Code not found in official Migroto Australian Skilled Migration registry",
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                }
 
         official_title = match.get("title", "")
         version = match.get("version", "")
@@ -524,9 +554,9 @@ class MigrotoService:
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
 
-    async def enrich_occupation_master(self, code: str) -> Dict[str, Any]:
+    async def enrich_occupation_master(self, code: str, force_refresh: bool = True) -> Dict[str, Any]:
         """Merges live Migroto intelligence into LEAMSS occupation_master.
-        Does not overwrite custom fields; updates registry status, version, and adds live migration intelligence."""
+        Updates registry status, version, latest cutoff points, invitation rounds, and live migration intelligence."""
         cleaned_code = str(code).strip()
         occ_col = db["occupation_master"]
         doc = await _safe_db_call(occ_col.find_one({"code": cleaned_code, "country_code": "AU"}), default=None)
@@ -537,8 +567,8 @@ class MigrotoService:
         if not verify_res.get("verified"):
             return {"status": "error", "error": verify_res.get("reason")}
 
-        # 2. Get details
-        details_res = await self.get_occupation_details(cleaned_code, occupation_id=verify_res.get("migroto_id"))
+        # 2. Get details with force_refresh to ensure latest rounds and cutoffs
+        details_res = await self.get_occupation_details(cleaned_code, occupation_id=verify_res.get("migroto_id"), force_refresh=force_refresh)
         data = details_res.get("data", {})
         meta = data.get("occupation", {})
 
@@ -552,7 +582,7 @@ class MigrotoService:
             "classification_version": verify_res.get("classification_version") or (doc.get("classification_version") if doc else "v1.3, v2022"),
         }
 
-        if meta.get("tier") and (not doc or not doc.get("skillselect_tier")):
+        if meta.get("tier"):
             update_fields["skillselect_tier"] = meta.get("tier")
 
         if meta.get("assessment_tips"):
@@ -566,6 +596,15 @@ class MigrotoService:
 
         if data.get("invitations_last_update"):
             update_fields["migroto_invitations_last_update"] = data.get("invitations_last_update")
+
+        if data.get("invitations", {}).get("data"):
+            update_fields["invitation_rounds"] = data.get("invitations", {}).get("data")
+
+        if data.get("min_invitation_points"):
+            update_fields["min_invitation_points"] = data.get("min_invitation_points")
+
+        if data.get("eoi_backlog"):
+            update_fields["eoi_backlog"] = data.get("eoi_backlog")
 
         # Save to DB safely
         await _safe_db_call(occ_col.update_one({"code": cleaned_code, "country_code": "AU"}, {"$set": update_fields}, upsert=True))

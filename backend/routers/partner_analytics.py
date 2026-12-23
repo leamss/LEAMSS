@@ -1,7 +1,7 @@
+"""Partner Analytics & Performance Router"""
 import os
-import re
+from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, Query
 from core.database import db
 from routers.auth import get_current_user
@@ -10,7 +10,6 @@ router = APIRouter(prefix="/partner-analytics", tags=["Partner Analytics"])
 
 sales_col = db["sales"]
 pre_assessments_col = db["pre_assessments"]
-leads_col = db["leads"]
 cases_col = db["cases"]
 users_col = db["users"]
 surveys_col = db["surveys"]
@@ -194,32 +193,10 @@ async def get_targets(current_user: dict = Depends(get_current_user)):
     }
 
 
-CRM_TO_PIPELINE_STAGE = {
-    "closed_won": "converted",
-    "won": "converted",
-    "converted": "converted",
-    "connected": "contacted",
-    "interested": "prospect",
-    "qualified": "under_review",
-    "assessment": "under_review",
-    "proposal": "proposal_sent",
-    "negotiation": "proposal_sent",
-    "payment_pending": "payment_pending",
-    "payment_received": "payment_received",
-    "lost": "rejected",
-    "not_interested": "not_interested",
-    "rejected": "rejected",
-    "refunded": "refunded",
-    "case_created": "case_created",
-    "new": "new",
-    "contacted": "contacted",
-    "not_connected": "not_connected",
-    "under_review": "under_review",
-    "approved": "approved",
-    "proposal_sent": "proposal_sent",
-    "proposal_paid": "proposal_paid",
-    "awaiting_final_approval": "awaiting_final_approval",
-    "prospect": "prospect",
+STAGE_MAPPING = {
+    "payment_done": "payment_received",
+    "paid": "payment_received",
+    "converted": "case_created",
 }
 
 
@@ -228,186 +205,299 @@ async def get_pipeline_summary(
     partner_id: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user)
 ):
-    """Get lead and pre-assessment pipeline summary grouped by stage for partner"""
-    user_role = str(current_user.get("role") or "").strip().lower()
-    user_rbac = str(current_user.get("rbac_role") or "").strip().lower()
-    is_admin = user_role in ["admin", "admin_owner", "super_admin"] or user_rbac in ["admin", "admin_owner", "super_admin"]
+    """Get lead and pre-assessment pipeline summary grouped by stage with full contact details for follow-up."""
+    role = current_user.get("role") or ""
+    rbac_role = current_user.get("rbac_role") or ""
+    is_admin = role in ("admin", "admin_owner") or rbac_role in ("admin", "admin_owner") or "*" in (current_user.get("permissions") or [])
 
-    # Target partner identifier
-    target_id = partner_id if (partner_id and partner_id != "all") else current_user.get("id")
-    target_user = current_user
-    if partner_id and partner_id != "all" and partner_id != current_user.get("id"):
-        fetched_user = await users_col.find_one({"$or": [{"id": partner_id}, {"_id": partner_id}]})
-        if fetched_user:
-            target_user = fetched_user
-
-    target_name = (target_user.get("name") or "").strip()
-    target_email = (target_user.get("email") or "").lower().strip()
-    target_first = target_name.split()[0] if target_name else ""
-
-    show_all = is_admin and (partner_id == "all")
-
-    # Build query for leads_col & pre_assessments_col
-    lead_filter = {}
-    pa_filter = {}
-
-    if not show_all:
-        lead_or = []
-        if target_id:
-            lead_or.extend([
-                {"assigned_to": target_id},
-                {"partner_id": target_id},
-                {"assigned_sales_rep_id": target_id},
-                {"assigned_sales_person_id": target_id},
-                {"sales_person_id": target_id},
+    target_partner = (partner_id or "").strip()
+    if is_admin and not target_partner:
+        pa_query = {}
+        lead_query = {}
+    else:
+        uid = target_partner if (target_partner and is_admin) else current_user["id"]
+        uemail = (current_user.get("email") or "").lower() if not target_partner else ""
+        pid = target_partner or current_user.get("partner_id") or (uid if role == "partner" or rbac_role == "partner" else None)
+        
+        user_matches = [
+            {"partner_id": uid},
+            {"assigned_to": uid},
+            {"created_by_user_id": uid},
+            {"created_by": uid},
+        ]
+        if uemail:
+            user_matches.extend([
+                {"partner_id": uemail},
+                {"assigned_to": uemail},
+                {"created_by_email": uemail},
             ])
-        if target_email:
-            lead_or.extend([
-                {"assigned_to": target_email},
-                {"assigned_to_email": target_email},
-                {"assigned_to": {"$regex": f"^{re.escape(target_email)}$", "$options": "i"}},
+        if pid:
+            user_matches.append({"partner_id": pid})
+            
+        pa_query = {"$or": user_matches}
+
+        lead_matches = [
+            {"partner_id": uid},
+            {"assigned_to": uid},
+            {"created_by": uid},
+        ]
+        if uemail:
+            lead_matches.extend([
+                {"partner_id": uemail},
+                {"assigned_to": uemail},
             ])
-        if target_name:
-            lead_or.extend([
-                {"assigned_to": {"$regex": f"^{re.escape(target_name)}$", "$options": "i"}},
-                {"assigned_to_name": {"$regex": f"^{re.escape(target_name)}$", "$options": "i"}},
-                {"partner_name": {"$regex": f"^{re.escape(target_name)}$", "$options": "i"}},
-                {"assigned_sales_person_name": {"$regex": f"^{re.escape(target_name)}$", "$options": "i"}},
-            ])
-        if target_first and len(target_first) >= 3:
-            lead_or.extend([
-                {"assigned_to": {"$regex": f"^{re.escape(target_first)}$", "$options": "i"}},
-                {"assigned_to_name": {"$regex": f"^{re.escape(target_first)}$", "$options": "i"}},
-            ])
-        lead_filter = {"$or": lead_or} if lead_or else {"assigned_to": "__none__"}
+        if pid:
+            lead_matches.append({"partner_id": pid})
+        lead_query = {"$or": lead_matches}
 
-        pa_or = []
-        if target_id:
-            pa_or.extend([
-                {"partner_id": target_id},
-                {"assigned_to": target_id},
-                {"assigned_sales_person_id": target_id},
-                {"created_by_user_id": target_id},
-            ])
-        if target_name:
-            pa_or.extend([
-                {"partner_name": {"$regex": f"^{re.escape(target_name)}$", "$options": "i"}},
-                {"assigned_to_name": {"$regex": f"^{re.escape(target_name)}$", "$options": "i"}},
-            ])
-        pa_filter = {"$or": pa_or} if pa_or else {"partner_id": "__none__"}
+    # 1. Fetch PAs
+    pas = await pre_assessments_col.find(pa_query, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    
+    # 2. Fetch Leads
+    leads = await db["leads"].find(lead_query, {"_id": 0}).sort("created_at", -1).to_list(2000)
 
-    # Fetch leads
-    leads_cursor = leads_col.find(lead_filter)
-    leads_docs = await leads_cursor.to_list(2000)
+    # 3. Collect IDs and emails for bulk rows / snapshots lookup
+    lead_ids = [l.get("id") for l in leads if l.get("id")]
+    pa_ids = [p.get("id") for p in pas if p.get("id")]
+    emails = list({(l.get("email") or l.get("client_email") or "").strip().lower() for l in leads if l.get("email") or l.get("client_email")} |
+                  {(p.get("client_email") or "").strip().lower() for p in pas if p.get("client_email")})
+    emails = [e for e in emails if e and "@" in e]
 
-    # Fetch pre_assessments
-    pa_cursor = pre_assessments_col.find(pa_filter)
-    pa_docs = await pa_cursor.to_list(2000)
+    # Pre-fetch bulk assessment rows
+    bulk_rows = []
+    if lead_ids or emails or pa_ids:
+        or_conditions = []
+        if lead_ids:
+            or_conditions.append({"lead_id": {"$in": lead_ids}})
+        if pa_ids:
+            or_conditions.append({"pa_id": {"$in": pa_ids}})
+        if emails:
+            or_conditions.append({"parsed.email": {"$in": emails}})
+        if or_conditions:
+            bulk_rows = await db["bulk_assessment_rows"].find(
+                {"$or": or_conditions},
+                {"_id": 0, "id": 1, "batch_id": 1, "lead_id": 1, "pa_id": 1, "parsed.email": 1, "pdf_file_id": 1, "status": 1, "resume_file_id": 1, "parsed.resume_file_id": 1, "parsed.resume_link": 1, "parsed.resume_filename": 1}
+            ).to_list(2000)
 
-    # Unified items map keyed by canonical identifier (lead_number / pa_number / id / email)
-    unified_items = {}
+    # Map bulk rows by lead_id, pa_id, and email
+    bulk_by_lead_id = {}
+    bulk_by_pa_id = {}
+    bulk_by_email = {}
+    for r in bulk_rows:
+        if r.get("lead_id"):
+            bulk_by_lead_id[r["lead_id"]] = r
+        if r.get("pa_id"):
+            bulk_by_pa_id[r["pa_id"]] = r
+        em = (r.get("parsed") or {}).get("email")
+        if em and isinstance(em, str):
+            bulk_by_email[em.strip().lower()] = r
 
-    # Process pre_assessments first
-    for pa in pa_docs:
-        key = (pa.get("pa_number") or pa.get("lead_number") or pa.get("id") or "").strip().lower()
-        if not key:
-            key = (pa.get("client_email") or "").strip().lower()
-        if not key:
-            key = str(pa.get("_id") or "")
+    # Pre-fetch report snapshots
+    report_snaps = []
+    if emails or lead_ids or pa_ids:
+        snap_or = []
+        if emails:
+            snap_or.append({"client_email": {"$in": emails}})
+        if lead_ids:
+            snap_or.append({"lead_id": {"$in": lead_ids}})
+        if pa_ids:
+            snap_or.append({"pa_id": {"$in": pa_ids}})
+        if snap_or:
+            report_snaps = await db["report_snapshots"].find(
+                {"$or": snap_or},
+                {"_id": 0, "snapshot_id": 1, "share_token": 1, "client_email": 1, "lead_id": 1, "pa_id": 1}
+            ).to_list(2000)
 
-        raw_st = (pa.get("stage") or "new").lower().strip()
-        norm_st = CRM_TO_PIPELINE_STAGE.get(raw_st, raw_st)
+    snap_by_lead_id = {}
+    snap_by_pa_id = {}
+    snap_by_email = {}
+    for s in report_snaps:
+        if s.get("lead_id"):
+            snap_by_lead_id[s["lead_id"]] = s
+        if s.get("pa_id"):
+            snap_by_pa_id[s["pa_id"]] = s
+        em = s.get("client_email")
+        if em and isinstance(em, str):
+            snap_by_email[em.strip().lower()] = s
 
-        c_at = pa.get("created_at")
-        if c_at and hasattr(c_at, "isoformat"):
-            c_at = c_at.isoformat()
-        elif c_at:
-            c_at = str(c_at)
+    # 4. Merge without duplicates
+    items_by_id = {}
+    linked_lead_ids = set()
 
-        unified_items[key] = {
-            "id": pa.get("id") or str(pa.get("_id")),
-            "pa_number": pa.get("pa_number") or pa.get("lead_number") or "N/A",
-            "client_name": pa.get("client_name") or "Client",
-            "client_email": pa.get("client_email") or "",
-            "client_mobile": pa.get("client_mobile") or pa.get("client_phone") or pa.get("phone") or "",
-            "country": pa.get("country") or pa.get("country_of_interest") or "Global",
-            "service_type": pa.get("service_type") or pa.get("service_interested") or "PR",
-            "created_at": c_at,
-            "resume_file_id": pa.get("resume_file_id"),
-            "resume_url": pa.get("resume_url"),
-            "resume_filename": pa.get("resume_filename"),
-            "stage": norm_st,
-            "raw_stage": raw_st,
-            "status": pa.get("status") or raw_st,
-            "source": pa.get("source") or "pre_assessment",
-            "updated_at": str(pa.get("updated_at") or c_at or ""),
+    for pa in pas:
+        pa_id = pa.get("id")
+        lead_id = pa.get("lead_id")
+        if lead_id:
+            linked_lead_ids.add(lead_id)
+        
+        raw_stage = pa.get("stage") or "new"
+        stage = STAGE_MAPPING.get(raw_stage, raw_stage)
+        
+        created_at = pa.get("created_at")
+        if isinstance(created_at, datetime):
+            created_at = created_at.isoformat()
+
+        c_email = (pa.get("client_email") or "").strip().lower()
+        matched_bulk = bulk_by_pa_id.get(pa_id) or (bulk_by_lead_id.get(lead_id) if lead_id else None) or (bulk_by_email.get(c_email) if c_email else None)
+        matched_snap = snap_by_pa_id.get(pa_id) or (snap_by_lead_id.get(lead_id) if lead_id else None) or (snap_by_email.get(c_email) if c_email else None)
+
+        has_report = bool(
+            pa.get("report_generated") is True
+            or pa.get("pdf_url")
+            or pa.get("report_pdf_url")
+            or pa.get("report_data")
+            or (matched_bulk and (matched_bulk.get("pdf_file_id") or matched_bulk.get("status") == "generated"))
+            or bool(matched_snap)
+        )
+
+        bulk_row_id = pa.get("bulk_row_id") or (matched_bulk.get("id") if matched_bulk else None)
+        bulk_batch_id = pa.get("batch_id") or pa.get("bulk_batch_id") or (matched_bulk.get("batch_id") if matched_bulk else None)
+        share_token = pa.get("share_token") or (matched_snap.get("share_token") if matched_snap else None)
+
+        report_pdf_url = pa.get("report_pdf_url") or pa.get("pdf_url")
+        if not report_pdf_url:
+            if bulk_row_id and (matched_bulk and (matched_bulk.get("pdf_file_id") or matched_bulk.get("status") == "generated")):
+                report_pdf_url = f"/api/bulk-assessments/public/row/{bulk_row_id}/report.pdf"
+            elif share_token:
+                report_pdf_url = f"/api/assessment-reports/public/{share_token}/pdf"
+            elif matched_snap and matched_snap.get("snapshot_id"):
+                report_pdf_url = f"/api/assessment-reports/{matched_snap.get('snapshot_id')}/pdf"
+            elif pa_id and has_report:
+                report_pdf_url = f"/api/pre-assess-portal/pdf/{pa_id}"
+
+        resume_fid = pa.get("resume_file_id") or (matched_bulk.get("resume_file_id") or (matched_bulk.get("parsed") or {}).get("resume_file_id") if matched_bulk else None)
+        resume_url = pa.get("resume_url") or pa.get("cv_url") or pa.get("resume_link") or (f"/cockpit/resume/{resume_fid}" if resume_fid else None) or ((matched_bulk.get("parsed") or {}).get("resume_link") if matched_bulk else None)
+        has_resume = bool(resume_url or resume_fid or pa.get("has_resume"))
+        resume_fname = pa.get("resume_filename") or ((matched_bulk.get("parsed") or {}).get("resume_filename") if matched_bulk else None) or ("Resume.pdf" if has_resume else None)
+
+        item = {
+            "id": pa_id,
+            "pa_number": pa.get("pa_number") or f"PA-{pa_id[:6].upper() if pa_id else 'N/A'}",
+            "client_name": pa.get("client_name") or "Unnamed Client",
+            "client_email": pa.get("client_email"),
+            "client_mobile": pa.get("client_mobile") or pa.get("client_phone"),
+            "country": pa.get("country") or "Global",
+            "service_type": pa.get("service_type") or "PR",
+            "stage": stage,
+            "raw_stage": raw_stage,
+            "lead_id": lead_id,
+            "fee_payment_status": pa.get("fee_payment_status"),
+            "notes": pa.get("notes") or "",
+            "education": pa.get("education") or "",
+            "work_experience": pa.get("work_experience") or "",
+            "created_at": created_at,
+            "assigned_to": pa.get("assigned_to"),
+            "assigned_to_name": pa.get("assigned_to_name") or pa.get("partner_name") or "Unassigned",
+            "partner_id": pa.get("partner_id") or pa.get("assigned_to"),
+            "partner_name": pa.get("partner_name") or pa.get("assigned_to_name") or "Unassigned",
+            "has_resume": has_resume,
+            "resume_url": resume_url,
+            "resume_filename": resume_fname,
+            "resume_file_id": resume_fid,
+            "report_generated": has_report,
+            "report_pdf_url": report_pdf_url,
+            "report_url": pa.get("report_url"),
+            "share_token": share_token,
+            "bulk_batch_id": bulk_batch_id,
+            "bulk_row_id": bulk_row_id,
+            "item_type": "pre_assessment"
         }
+        items_by_id[pa_id] = item
 
-    # Process leads (CRM leads reflect real-time CRM stage and assignment updates)
-    for lead in leads_docs:
-        key = (lead.get("lead_number") or lead.get("pa_number") or lead.get("id") or "").strip().lower()
-        if not key:
-            key = (lead.get("email") or "").strip().lower()
-        if not key:
-            key = str(lead.get("_id") or "")
+    for l in leads:
+        l_id = l.get("id")
+        if l_id in linked_lead_ids or l.get("pa_id") in items_by_id:
+            target_pa_id = l.get("pa_id")
+            if target_pa_id and target_pa_id in items_by_id:
+                if not items_by_id[target_pa_id].get("client_mobile"):
+                    items_by_id[target_pa_id]["client_mobile"] = l.get("mobile_number") or l.get("mobile_full") or l.get("phone")
+                if not items_by_id[target_pa_id].get("education"):
+                    items_by_id[target_pa_id]["education"] = l.get("qualification")
+                if not items_by_id[target_pa_id].get("work_experience"):
+                    items_by_id[target_pa_id]["work_experience"] = l.get("experience")
+                if not items_by_id[target_pa_id].get("has_resume") and (l.get("resume_url") or l.get("resume_file_id")):
+                    items_by_id[target_pa_id]["has_resume"] = True
+                    items_by_id[target_pa_id]["resume_url"] = l.get("resume_url") or (f"/cockpit/resume/{l.get('resume_file_id')}" if l.get('resume_file_id') else None)
+                    items_by_id[target_pa_id]["resume_filename"] = l.get("resume_filename") or "Resume.pdf"
+            continue
 
-        raw_st = (lead.get("stage") or lead.get("status") or "new").lower().strip()
-        norm_st = CRM_TO_PIPELINE_STAGE.get(raw_st, raw_st)
+        raw_stage = l.get("stage") or "new"
+        stage = STAGE_MAPPING.get(raw_stage, raw_stage)
+        
+        created_at = l.get("created_at")
+        if isinstance(created_at, datetime):
+            created_at = created_at.isoformat()
 
-        c_at = lead.get("created_at")
-        if c_at and hasattr(c_at, "isoformat"):
-            c_at = c_at.isoformat()
-        elif c_at:
-            c_at = str(c_at)
+        l_email = (l.get("email") or l.get("client_email") or "").strip().lower()
+        matched_bulk = bulk_by_lead_id.get(l_id) or (bulk_by_email.get(l_email) if l_email else None)
+        matched_snap = snap_by_lead_id.get(l_id) or (snap_by_email.get(l_email) if l_email else None)
 
-        lead_item = {
-            "id": lead.get("id") or str(lead.get("_id")),
-            "pa_number": lead.get("lead_number") or lead.get("pa_number") or "N/A",
-            "client_name": lead.get("name") or lead.get("client_name") or "Client",
-            "client_email": lead.get("email") or lead.get("client_email") or "",
-            "client_mobile": lead.get("phone") or lead.get("whatsapp_number") or lead.get("client_mobile") or "",
-            "country": lead.get("country_of_interest") or lead.get("interested_country") or lead.get("country") or "Global",
-            "service_type": lead.get("service_interested") or lead.get("service_type") or "PR",
-            "created_at": c_at,
-            "resume_file_id": lead.get("resume_file_id"),
-            "resume_url": lead.get("resume_url"),
-            "resume_filename": lead.get("resume_filename"),
-            "stage": norm_st,
-            "raw_stage": raw_st,
-            "status": lead.get("status") or raw_st,
-            "source": lead.get("source") or "crm_lead",
-            "updated_at": str(lead.get("updated_at") or c_at or ""),
+        has_report = bool(
+            l.get("report_generated") is True
+            or l.get("pdf_url")
+            or l.get("report_pdf_url")
+            or (matched_bulk and (matched_bulk.get("pdf_file_id") or matched_bulk.get("status") == "generated"))
+            or bool(matched_snap)
+        )
+
+        bulk_row_id = l.get("bulk_row_id") or (matched_bulk.get("id") if matched_bulk else None)
+        bulk_batch_id = l.get("batch_id") or l.get("bulk_batch_id") or (matched_bulk.get("batch_id") if matched_bulk else None)
+        share_token = l.get("share_token") or (matched_snap.get("share_token") if matched_snap else None)
+
+        report_pdf_url = l.get("report_pdf_url") or l.get("pdf_url")
+        if not report_pdf_url:
+            if bulk_row_id and (matched_bulk and (matched_bulk.get("pdf_file_id") or matched_bulk.get("status") == "generated")):
+                report_pdf_url = f"/api/bulk-assessments/public/row/{bulk_row_id}/report.pdf"
+            elif share_token:
+                report_pdf_url = f"/api/assessment-reports/public/{share_token}/pdf"
+            elif matched_snap and matched_snap.get("snapshot_id"):
+                report_pdf_url = f"/api/assessment-reports/{matched_snap.get('snapshot_id')}/pdf"
+
+        resume_fid = l.get("resume_file_id") or (matched_bulk.get("resume_file_id") or (matched_bulk.get("parsed") or {}).get("resume_file_id") if matched_bulk else None)
+        resume_url = l.get("resume_url") or l.get("resume_link") or (f"/cockpit/resume/{resume_fid}" if resume_fid else None) or ((matched_bulk.get("parsed") or {}).get("resume_link") if matched_bulk else None)
+        has_resume = bool(resume_url or resume_fid or l.get("has_resume"))
+        resume_fname = l.get("resume_filename") or ((matched_bulk.get("parsed") or {}).get("resume_filename") if matched_bulk else None) or ("Resume.pdf" if has_resume else None)
+
+        item = {
+            "id": l_id,
+            "pa_number": l.get("lead_number") or l.get("unique_id") or "LEAD",
+            "client_name": l.get("name") or l.get("client_name") or l.get("full_name") or "Unnamed Lead",
+            "client_email": l.get("email") or l.get("client_email"),
+            "client_mobile": l.get("mobile_number") or l.get("mobile_full") or l.get("phone") or l.get("client_mobile"),
+            "country": l.get("country") or l.get("destination_country") or "Global",
+            "service_type": l.get("service_type") or l.get("visa_type") or "PR",
+            "stage": stage,
+            "raw_stage": raw_stage,
+            "lead_id": l_id,
+            "fee_payment_status": l.get("payment_status") or ("paid" if stage == "payment_received" else "unpaid"),
+            "notes": l.get("notes") if isinstance(l.get("notes"), str) else "",
+            "education": l.get("qualification") or l.get("education") or "",
+            "work_experience": l.get("experience") or l.get("work_experience") or "",
+            "created_at": created_at,
+            "assigned_to": l.get("assigned_to"),
+            "assigned_to_name": l.get("assigned_to_name") or l.get("partner_name") or "Unassigned",
+            "partner_id": l.get("partner_id") or l.get("assigned_to"),
+            "partner_name": l.get("partner_name") or l.get("assigned_to_name") or "Unassigned",
+            "has_resume": has_resume,
+            "resume_url": resume_url,
+            "resume_filename": resume_fname,
+            "resume_file_id": resume_fid,
+            "report_generated": has_report,
+            "report_pdf_url": report_pdf_url,
+            "report_url": l.get("report_url"),
+            "share_token": share_token,
+            "bulk_batch_id": bulk_batch_id,
+            "bulk_row_id": bulk_row_id,
+            "item_type": "lead"
         }
+        items_by_id[f"lead_{l_id}"] = item
 
-        if key in unified_items:
-            existing = unified_items[key]
-            existing["stage"] = norm_st
-            existing["raw_stage"] = raw_st
-            existing["status"] = lead.get("status") or raw_st
-            if not existing["client_email"] and lead_item["client_email"]:
-                existing["client_email"] = lead_item["client_email"]
-            if not existing["client_mobile"] and lead_item["client_mobile"]:
-                existing["client_mobile"] = lead_item["client_mobile"]
-            if not existing["resume_file_id"] and lead_item["resume_file_id"]:
-                existing["resume_file_id"] = lead_item["resume_file_id"]
-            if not existing["resume_url"] and lead_item["resume_url"]:
-                existing["resume_url"] = lead_item["resume_url"]
-            if lead_item["pa_number"] != "N/A":
-                existing["pa_number"] = lead_item["pa_number"]
-        else:
-            unified_items[key] = lead_item
-
-    # Group by stage
     result = {}
-    for item in unified_items.values():
-        st = item.get("stage") or "new"
+    for item in items_by_id.values():
+        st = item["stage"]
         if st not in result:
             result[st] = {"count": 0, "items": []}
         result[st]["count"] += 1
         result[st]["items"].append(item)
-
-    # Sort items inside each stage by created_at descending
-    for st in result:
-        result[st]["items"].sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
 
     return result

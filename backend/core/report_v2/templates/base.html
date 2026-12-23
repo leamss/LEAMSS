@@ -36,6 +36,11 @@
     {% include "_anzsco.html" %}
   {% endif %}
 
+  {# ─── Skills Assessment & Deduction Analysis (Phase 21) ─────────── #}
+  {% if snap.skills_assessment %}
+    {% include "_skills_assessment.html" %}
+  {% endif %}
+
   {# ─── Points across all AU subclasses (189/190/491) ──────────────── #}
   {% if snap.au_subclass_points and snap.au_subclass_points.rows %}
     {% include "_subclass_points.html" %}
@@ -46,17 +51,22 @@
     {% include "_occupations_compare.html" %}
   {% endif %}
 
-  {# ─── EOI Backlog (SkillSelect pool competition) — primary + alternates ── #}
+  {# ─── EOI Backlog (SkillSelect pool competition) — primary + all alternatives ── #}
   {% if snap.eoi_backlog and snap.eoi_backlog.unified and snap.eoi_backlog.unified.rows %}
+    {% set eoi_ctx = snap.eoi_backlog %}
+    {% set eoi_is_alt = false %}
     {% include "_eoi_backlog.html" %}
   {% endif %}
-  {% for alt_eoi in (snap.eoi_backlog_alts or []) %}
-    {% if alt_eoi.unified and alt_eoi.unified.rows %}
-      {% set eoi_ctx = alt_eoi %}
-      {% set eoi_is_alt = true %}
-      {% include "_eoi_backlog.html" %}
-    {% endif %}
-  {% endfor %}
+
+  {% if snap.eoi_backlog_alts and snap.eoi_backlog_alts|length > 0 %}
+    {% for alt_eoi in snap.eoi_backlog_alts %}
+      {% if alt_eoi and alt_eoi.unified and alt_eoi.unified.rows %}
+        {% set eoi_ctx = alt_eoi %}
+        {% set eoi_is_alt = true %}
+        {% include "_eoi_backlog.html" %}
+      {% endif %}
+    {% endfor %}
+  {% endif %}
 
   {# ─── Per-country sections ──────────────────────────────────────── #}
   {% for country in snap.countries %}
@@ -77,7 +87,7 @@
   {% endif %}
 
   {# ─── Country Guide ─────────────────────────────────────────────── #}
-  {% if snap.country_guides %}
+  {% if snap.country_guides and snap.country_guides|length > 0 %}
     {% include "_country_guide.html" %}
   {% endif %}
 

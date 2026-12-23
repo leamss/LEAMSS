@@ -5,15 +5,17 @@
 """
 import uuid
 import json
+import re
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional, List
 from core.database import (
-    db, cases_col, users_col, documents_col, notifications_col,
-    audit_logs_col, workflow_steps_col, case_steps_col, additional_doc_requests_col
+    db, cases_col, users_col, products_col, documents_col, notifications_col,
+    audit_logs_col, workflow_steps_col, case_steps_col, additional_doc_requests_col, pre_assessments_col, sales_col,
+    information_sheets_col
 )
-from core.auth import get_current_user
+from core.auth import get_current_user, has_case_manager_portal_access
 from core.case_access_service import CaseAccessService
 
 router = APIRouter(prefix="/step-documents", tags=["Step Documents"])
@@ -35,19 +37,42 @@ class StepDocRequest(BaseModel):
 @router.post("/request-step-doc")
 async def request_step_document(data: StepDocRequest, current_user: dict = Depends(get_current_user)):
     """CM requests a document within a specific step (client-specific)"""
-    case = await CaseAccessService.verify_case_access(data.case_id, current_user, "case.update")
+    case = await cases_col.find_one({"$or": [{"id": data.case_id}, {"case_id": data.case_id}]}, {"_id": 0})
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    await CaseAccessService.verify_case_access(case["id"], current_user, "case.update")
+    target_case_id = case.get("id") or data.case_id
+    step_clean = re.sub(r'^\d+[\.\s\-]+', '', data.step_name).strip()
 
     # Add to case_steps required_documents as CM-added
     step = await case_steps_col.find_one(
-        {"case_id": data.case_id, "step_name": data.step_name}, {"_id": 0}
+        {
+            "$or": [{"case_id": data.case_id}, {"case_id": target_case_id}],
+            "$or": [
+                {"step_name": data.step_name},
+                {"step_name": {"$regex": f"^{re.escape(data.step_name)}$", "$options": "i"}},
+                {"step_name": {"$regex": f"^{re.escape(step_clean)}$", "$options": "i"}}
+            ]
+        },
+        {"_id": 0}
     )
     if not step:
-        raise HTTPException(status_code=404, detail="Step not found in case")
+        # Create the step entry in case_steps_col so document can be added
+        step = {
+            "id": str(uuid.uuid4()),
+            "case_id": target_case_id,
+            "step_name": data.step_name,
+            "step_order": 1,
+            "status": "in_progress",
+            "required_documents": [],
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await case_steps_col.insert_one(step)
 
     existing_docs = step.get("required_documents", [])
     # Check if doc already exists (handle both 'doc_name' and 'name' fields)
     if any(_get_doc_name(d).lower() == data.doc_name.lower() for d in existing_docs):
-        raise HTTPException(status_code=400, detail="Document already exists in this step")
+        return {"message": f"Document '{data.doc_name}' already exists in step '{data.step_name}'"}
 
     new_doc = {
         "doc_name": data.doc_name,
@@ -62,12 +87,19 @@ async def request_step_document(data: StepDocRequest, current_user: dict = Depen
     }
 
     await case_steps_col.update_one(
-        {"case_id": data.case_id, "step_name": data.step_name},
+        {
+            "$or": [{"case_id": data.case_id}, {"case_id": target_case_id}],
+            "$or": [
+                {"step_name": step.get("step_name")},
+                {"step_name": data.step_name},
+                {"id": step.get("id")}
+            ]
+        },
         {"$push": {"required_documents": new_doc}}
     )
 
     # Notify client
-    if case.get("client_id"):
+    if case and case.get("client_id"):
         await notifications_col.insert_one({
             "id": str(uuid.uuid4()), "user_id": case["client_id"],
             "title": "Document Requested",
@@ -79,8 +111,8 @@ async def request_step_document(data: StepDocRequest, current_user: dict = Depen
     await audit_logs_col.insert_one({
         "id": str(uuid.uuid4()), "user_id": current_user["id"],
         "action": "step_doc_requested", "entity_type": "case_step",
-        "entity_id": data.case_id,
-        "new_value": {"step": data.step_name, "doc": data.doc_name, "client_id": case.get("client_id")},
+        "entity_id": target_case_id,
+        "new_value": {"step": data.step_name, "doc": data.doc_name, "client_id": (case and case.get("client_id"))},
         "created_at": datetime.now(timezone.utc)
     })
 
@@ -313,6 +345,80 @@ def get_assessing_body_documents(occupation_code: str, assessing_authority: str,
     return docs
 
 
+def extract_auth_code_or_name(val):
+    if not val:
+        return ""
+    if isinstance(val, dict):
+        return val.get("code") or val.get("short_name") or val.get("name") or val.get("full_name") or ""
+    if isinstance(val, list):
+        for item in val:
+            extracted = extract_auth_code_or_name(item)
+            if extracted:
+                return extracted
+        return ""
+    return str(val).strip()
+
+
+async def get_assessing_body_documents_db(occupation_code: str = "", assessing_authority_code: str = "", country: str = "AU") -> list:
+    """Fetch assessing body checklist dynamically from DB (matching AuthoritiesAdmin / documents_required_common), with fallback."""
+    auth_name = extract_auth_code_or_name(assessing_authority_code)
+    if not auth_name and occupation_code:
+        occ = await db["occupation_master"].find_one({"code": occupation_code, "country_code": country}, {"_id": 0})
+        if occ:
+            auth_name = extract_auth_code_or_name(occ.get("assessing_authority") or occ.get("assessing_body"))
+
+    auth_doc = None
+    if auth_name:
+        query = {
+            "$or": [
+                {"code": {"$regex": f"^{re.escape(auth_name)}$", "$options": "i"}},
+                {"short_name": {"$regex": f"^{re.escape(auth_name)}$", "$options": "i"}},
+                {"full_name": {"$regex": f"^{re.escape(auth_name)}$", "$options": "i"}},
+                {"name": {"$regex": f"^{re.escape(auth_name)}$", "$options": "i"}},
+                {"aliases": {"$regex": f"^{re.escape(auth_name)}$", "$options": "i"}}
+            ]
+        }
+        auth_doc = await db["assessing_authorities"].find_one(query, {"_id": 0})
+        if not auth_doc and " " in auth_name:
+            first_word = auth_name.split()[0]
+            auth_doc = await db["assessing_authorities"].find_one({
+                "$or": [
+                    {"code": {"$regex": f"^{re.escape(first_word)}$", "$options": "i"}},
+                    {"aliases": {"$regex": f"{re.escape(first_word)}", "$options": "i"}}
+                ]
+            }, {"_id": 0})
+
+    if auth_doc:
+        raw_docs = auth_doc.get("documents_required_common") or auth_doc.get("documents_required") or auth_doc.get("document_checklist") or []
+        if raw_docs:
+            formatted_docs = []
+            auth_code_display = auth_doc.get("code") or auth_doc.get("short_name") or auth_name
+            for doc_item in raw_docs:
+                d_name = doc_item.get("name") or doc_item.get("doc_name") if isinstance(doc_item, dict) else str(doc_item).strip()
+                if not d_name:
+                    continue
+                is_mand = doc_item.get("is_mandatory", True) if isinstance(doc_item, dict) else True
+                tag = doc_item.get("tag", "mandatory" if is_mand else "optional") if isinstance(doc_item, dict) else "mandatory"
+                notes = doc_item.get("notes") or doc_item.get("description") or f"Required by {auth_code_display} for skills assessment." if isinstance(doc_item, dict) else f"Required by {auth_code_display} for skills assessment."
+                formatted_docs.append({
+                    "doc_name": d_name,
+                    "key": re.sub(r'[^a-zA-Z0-9_]', '', d_name.lower().replace(" ", "_")),
+                    "label": d_name,
+                    "field_type": "file",
+                    "is_mandatory": is_mand,
+                    "mandatory": is_mand,
+                    "tag": tag,
+                    "notes": notes,
+                    "description": notes,
+                    "source": "assessing_body_checklist",
+                    "filled_by": "client"
+                })
+            if formatted_docs:
+                return formatted_docs
+
+    return get_assessing_body_documents(occupation_code, assessing_authority_code, country)
+
+
 # ============ GET STEP-WISE DOCUMENT VIEW (CLIENT + CM) ============
 
 @router.get("/case/{case_id}")
@@ -320,9 +426,59 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
     """Get complete step-wise document structure for a case.
     Merges admin-default docs from workflow_steps with case-specific docs from case_steps.
     """
-    case = await cases_col.find_one({"id": case_id}, {"_id": 0})
+    case = None
+    if case_id and str(case_id).strip() not in ("default", "none", "null", "undefined"):
+        case = await cases_col.find_one({"id": case_id}, {"_id": 0})
+        if not case:
+            case = await cases_col.find_one({
+                "$or": [
+                    {"client_id": case_id},
+                    {"client_email": {"$regex": f"^{re.escape(str(case_id))}$", "$options": "i"}},
+                    {"email": {"$regex": f"^{re.escape(str(case_id))}$", "$options": "i"}},
+                    {"pre_assessment_id": case_id},
+                    {"sale_id": case_id},
+                ]
+            }, {"_id": 0})
+
+    if not case and current_user:
+        u_id = str(current_user.get("id") or current_user.get("_id") or "")
+        u_email = (current_user.get("email") or "").strip().lower()
+        email_regex = {"$regex": f"^{re.escape(u_email)}$", "$options": "i"} if u_email else None
+        or_list = []
+        if u_id:
+            or_list.extend([{"client_id": u_id}, {"spouse_id": u_id}, {"user_id": u_id}])
+        if email_regex:
+            or_list.extend([{"client_email": email_regex}, {"spouse_email": email_regex}, {"email": email_regex}])
+        if or_list:
+            case = await cases_col.find_one({"$or": or_list}, {"_id": 0})
+
     if not case:
-        raise HTTPException(status_code=404, detail="Case not found")
+        u_id = str(current_user.get("id") or current_user.get("_id") or "") if current_user else ""
+        u_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+        email_regex = {"$regex": f"^{re.escape(u_email)}$", "$options": "i"} if u_email else None
+        pa = None
+        sa = None
+        if email_regex:
+            pa = await pre_assessments_col.find_one({"$or": [{"email": email_regex}, {"client_email": email_regex}]}, {"_id": 0})
+            sa = await db["sales_assessments"].find_one({"$or": [{"lead_email": email_regex}, {"email": email_regex}, {"client_email": email_regex}]}, {"_id": 0})
+        
+        case = {
+            "id": case_id if case_id and str(case_id).strip() not in ("default", "none", "null", "undefined") else ((pa and pa.get("id")) or str(uuid.uuid4())),
+            "client_id": u_id,
+            "client_name": current_user.get("name", "Client") if current_user else "Client",
+            "client_email": u_email,
+            "product_name": (pa and pa.get("product_name")) or (sa and sa.get("product_name")) or "Australia PR",
+            "country": (pa and pa.get("country")) or (sa and sa.get("country")) or "Australia",
+            "service_type": "PR",
+            "status": "active",
+            "current_step": "Profile Creation",
+            "current_step_order": 1,
+            "occupation_code": (pa and (pa.get("occupation_code") or pa.get("suggested_occupation_code"))) or (sa and (sa.get("occupation", {}).get("code") if isinstance(sa.get("occupation"), dict) else sa.get("occupation_code"))) or "",
+            "occupation_title": (pa and (pa.get("occupation_title") or pa.get("suggested_occupation_title"))) or (sa and (sa.get("occupation", {}).get("title") if isinstance(sa.get("occupation"), dict) else sa.get("occupation_title"))) or "",
+            "assessing_authority_code": (pa and (pa.get("assessing_authority_code") or pa.get("suggested_assessing_authority_code"))) or "",
+            "client_occupation_review_status": "pending_client_review",
+            "is_virtual": True
+        }
 
     # Fallback to linked pre-assessment if case lacks occupation details
     if not case.get("occupation_code") and case.get("pre_assessment_id"):
@@ -335,11 +491,14 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
                 case["client_occupation_review_status"] = pa_obj.get("client_occupation_review_status") or "pending_client_review"
 
     # Access check
-    await CaseAccessService.verify_case_access(case_id, current_user, "case.view")
+    if not case.get("is_virtual") and case.get("id"):
+        await CaseAccessService.verify_case_access(case["id"], current_user, "case.view")
+
+    effective_case_id = case.get("id") or case_id
 
     # Get case steps
     case_steps = await case_steps_col.find(
-        {"case_id": case_id}, {"_id": 0}
+        {"$or": [{"case_id": case_id}, {"case_id": effective_case_id}]}, {"_id": 0}
     ).sort("step_order", 1).to_list(50)
 
     # Get latest admin-defined workflow steps for this product
@@ -350,35 +509,141 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
             {"product_id": product_id}, {"_id": 0}
         ).sort("step_order", 1).to_list(50)
 
+    # Fallback product resolution if no workflow steps found directly
+    if not admin_wf_steps:
+        # Check linked pre-assessment
+        if case.get("pre_assessment_id"):
+            pa_doc = await pre_assessments_col.find_one({"id": case["pre_assessment_id"]}, {"_id": 0})
+            if pa_doc and pa_doc.get("product_id"):
+                product_id = pa_doc["product_id"]
+                admin_wf_steps = await workflow_steps_col.find(
+                    {"product_id": product_id}, {"_id": 0}
+                ).sort("step_order", 1).to_list(50)
+
+        # Check linked sale
+        if not admin_wf_steps and case.get("sale_id"):
+            sale_doc = await sales_col.find_one({"id": case["sale_id"]}, {"_id": 0})
+            if sale_doc and sale_doc.get("product_id"):
+                product_id = sale_doc["product_id"]
+                admin_wf_steps = await workflow_steps_col.find(
+                    {"product_id": product_id}, {"_id": 0}
+                ).sort("step_order", 1).to_list(50)
+
+        # Match product by name or country
+        if not admin_wf_steps:
+            prod_name = case.get("product_name") or case.get("service_type") or ""
+            prod_country = case.get("country") or "Australia"
+            prod_match = None
+            if prod_name:
+                prod_match = await products_col.find_one({
+                    "name": {"$regex": f"^{re.escape(prod_name)}$", "$options": "i"}
+                }, {"_id": 0})
+            if not prod_match and prod_country:
+                prod_match = await products_col.find_one({
+                    "name": {"$regex": f"{re.escape(prod_country)}", "$options": "i"}
+                }, {"_id": 0})
+                if not prod_match:
+                    prod_match = await products_col.find_one({
+                        "country": {"$regex": f"^{re.escape(prod_country)}$", "$options": "i"}
+                    }, {"_id": 0})
+            if prod_match:
+                product_id = prod_match.get("id")
+                admin_wf_steps = await workflow_steps_col.find(
+                    {"product_id": product_id}, {"_id": 0}
+                ).sort("step_order", 1).to_list(50)
+
+        # Fallback to any workflow steps in DB if still empty
+        if not admin_wf_steps:
+            first_step = await workflow_steps_col.find_one({}, {"_id": 0})
+            if first_step and first_step.get("product_id"):
+                admin_wf_steps = await workflow_steps_col.find(
+                    {"product_id": first_step["product_id"]}, {"_id": 0}
+                ).sort("step_order", 1).to_list(50)
+
+    if not case_steps:
+        if case.get("steps"):
+            case_steps = case["steps"]
+        elif admin_wf_steps:
+            case_steps = [
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": effective_case_id,
+                    "step_name": aws.get("step_name") or aws.get("name", f"Step {i + 1}"),
+                    "name": aws.get("name") or aws.get("step_name", f"Step {i + 1}"),
+                    "step_order": aws.get("step_order", i + 1) or aws.get("order", i + 1),
+                    "order": aws.get("order", i + 1) or aws.get("step_order", i + 1),
+                    "description": aws.get("description", ""),
+                    "status": "in_progress" if i == 0 else "pending",
+                    "required_documents": aws.get("required_documents", []),
+                    "sections": aws.get("sections", []),
+                    "is_locked": False if i == 0 else True,
+                    "is_locked_for_client": False if i == 0 else True,
+                }
+                for i, aws in enumerate(admin_wf_steps)
+            ]
+            for s in case_steps:
+                s_copy = dict(s)
+                await case_steps_col.update_one(
+                    {"case_id": effective_case_id, "step_order": s_copy.get("step_order", 1)},
+                    {"$setOnInsert": s_copy},
+                    upsert=True
+                )
+
     # Build lookup: step_name -> admin default required_documents
-        # Build lookup of client-visible intake document fields by step
-        # Build step-wise documents from Workflow Builder intake form
     admin_docs_by_step = {}
 
     for aws in admin_wf_steps:
         step_name = aws.get("step_name", "")
         intake_documents = []
 
+        # 1. Include default required_documents on workflow step (e.g. Passport, Education Certs, etc.)
+        for rd in aws.get("required_documents", []):
+            d_name = _get_doc_name(rd)
+            if not d_name:
+                continue
+            is_mand = rd.get("is_mandatory", rd.get("mandatory", True)) if isinstance(rd, dict) else True
+            tag = rd.get("tag", "mandatory" if is_mand else "optional") if isinstance(rd, dict) else "mandatory"
+            notes = rd.get("notes", rd.get("description", "")) if isinstance(rd, dict) else ""
+            intake_documents.append({
+                "key": d_name.lower().replace(" ", "_"),
+                "doc_name": d_name,
+                "label": d_name,
+                "field_type": "file",
+                "is_mandatory": is_mand,
+                "mandatory": is_mand,
+                "tag": tag,
+                "notes": notes,
+                "description": notes,
+                "source": "admin_default",
+                "filled_by": "client",
+            })
+
+        # 2. Include intake form sections & fields from Workflow Builder
         for section in aws.get("sections", []):
             for field in section.get("fields", []):
-
-                # Only file upload fields are documents
-                # if field.get("field_type") != "file":
-                #     continue
-
                 filled_by = field.get("filled_by", "client")
 
-                # Hide CM-only fields from client
+                # Non-file CM-only text fields stay hidden from client
                 if (
                     current_user["role"] == "client"
                     and filled_by not in ("client", "both")
+                    and field.get("field_type") != "file"
+                    and not field.get("is_locked_until_paid")
                 ):
+                    continue
+
+                f_label = field.get("label") or field.get("doc_name") or field.get("key", "")
+                if not f_label:
+                    continue
+
+                # Avoid duplicate if already added
+                if any(d["doc_name"].lower() == f_label.lower() for d in intake_documents):
                     continue
 
                 intake_documents.append({
                     "key": field.get("key", ""),
-                    "doc_name": field.get("label", ""),
-                    "label": field.get("label", ""),
+                    "doc_name": f_label,
+                    "label": f_label,
                     "field_type": field.get("field_type", "text"),
                     "options": field.get("options", []),
                     "is_mandatory": field.get("required", False),
@@ -392,12 +657,44 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
                     "description": field.get("help_text", ""),
                     "source": "intake_form",
                     "filled_by": filled_by,
+                    "is_locked_until_paid": bool(field.get("is_locked_until_paid") or field.get("payment_locked")),
+                })
+
+        # Also merge from required_documents if not already in intake_documents
+        existing_doc_names = {d["doc_name"].lower().strip() for d in intake_documents if d.get("doc_name")}
+        for req_doc in aws.get("required_documents", []):
+            req_name = _get_doc_name(req_doc)
+            if req_name and req_name.lower().strip() not in existing_doc_names:
+                intake_documents.append({
+                    "key": f"doc_{req_name.lower().replace(' ', '_')}",
+                    "doc_name": req_name,
+                    "label": req_name,
+                    "field_type": "file",
+                    "options": [],
+                    "is_mandatory": req_doc.get("mandatory", req_doc.get("is_mandatory", True)),
+                    "mandatory": req_doc.get("mandatory", req_doc.get("is_mandatory", True)),
+                    "tag": "mandatory" if req_doc.get("mandatory", req_doc.get("is_mandatory", True)) else "optional",
+                    "notes": req_doc.get("description", req_doc.get("notes", "")),
+                    "description": req_doc.get("description", req_doc.get("notes", "")),
+                    "source": "workflow_req_doc",
+                    "filled_by": "client",
+                    "is_locked_until_paid": bool(req_doc.get("is_locked_until_paid") or req_doc.get("payment_locked")),
                 })
 
         admin_docs_by_step[step_name] = intake_documents
+    doc_query_ids = [case_id, effective_case_id]
+    if case.get("id"):
+        doc_query_ids.append(case["id"])
+    doc_query_or = [{"case_id": {"$in": doc_query_ids}}]
+    if case.get("client_id"):
+        doc_query_or.append({"client_id": case["client_id"]})
+        doc_query_or.append({"user_id": case["client_id"]})
+    if case.get("client_email"):
+        doc_query_or.append({"client_email": {"$regex": f"^{re.escape(case['client_email'])}$", "$options": "i"}})
+
     uploaded_docs = await documents_col.find(
-        {"case_id": case_id}, {"_id": 0, "file_path": 0}
-    ).to_list(500)
+        {"$or": doc_query_or}, {"_id": 0, "file_path": 0}
+    ).sort("uploaded_at", -1).to_list(500)
 
     for d in uploaded_docs:
         for f in ["uploaded_at", "reviewed_at", "expiry_date"]:
@@ -406,12 +703,12 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
 
     # Get additional doc requests
     additional_requests = await doc_requests_col.find(
-        {"case_id": case_id}, {"_id": 0}
+        {"$or": [{"case_id": {"$in": doc_query_ids}}]}, {"_id": 0}
     ).sort("created_at", 1).to_list(100)
 
     # Also fetch from the legacy additional_doc_requests collection
     legacy_requests = await additional_doc_requests_col.find(
-        {"case_id": case_id}, {"_id": 0}
+        {"$or": [{"case_id": {"$in": doc_query_ids}}]}, {"_id": 0}
     ).sort("created_at", 1).to_list(100)
 
     # Merge legacy requests (avoid duplicates by id)
@@ -430,24 +727,152 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
     for r in additional_requests:
         if isinstance(r.get("created_at"), datetime):
             r["created_at"] = r["created_at"].isoformat()
-        matching_doc = next(
-            (d for d in uploaded_docs if d.get("additional_request_id") == r.get("id")),
-            None
-        )
-        r["uploaded_doc"] = matching_doc
+        matching_additional_docs = [
+            d for d in uploaded_docs
+            if d.get("additional_request_id") == r.get("id")
+            or (d.get("document_type") or "").strip().lower() == (r.get("doc_name") or "").strip().lower()
+        ]
+        r["uploaded_docs"] = matching_additional_docs
+        r["uploaded_doc"] = matching_additional_docs[0] if matching_additional_docs else None
 
     # Build step-wise structure by merging admin defaults + case-specific docs
-    step_docs = []
-    prev_step_complete = True
+    sorted_case_steps = sorted(case_steps, key=lambda x: x.get("step_order", 0))
+    current_step_order = case.get("current_step_order") or 1
 
-    for idx, cs in enumerate(case_steps):
+    # Check linked PA payment parts for installment gates and full payment status
+    pa = None
+    if case.get("pre_assessment_id"):
+        pa = await pre_assessments_col.find_one({"id": case["pre_assessment_id"]}, {"_id": 0})
+    sale = None
+    if case.get("sale_id"):
+        sale = await sales_col.find_one({"id": case["sale_id"]}, {"_id": 0})
+    elif case.get("client_id"):
+        sale = await sales_col.find_one({"client_id": case["client_id"]}, {"_id": 0})
+
+    pa_unpaid_part = None
+    target_unlock_step = 4
+    if pa:
+        target_unlock_step = int(pa.get("second_installment_step_order") or 4)
+        if pa.get("proposal_payment_parts"):
+            unpaid_parts = [p for p in pa["proposal_payment_parts"] if p.get("status") != "paid"]
+            if unpaid_parts:
+                pa_unpaid_part = unpaid_parts[0]
+            if not pa.get("second_installment_step_order"):
+                target_unlock_step = int(next((p.get("trigger_step_order") for p in pa["proposal_payment_parts"] if p.get("trigger_step_order")), 4))
+
+    # Overall full payment check for locked documents
+    is_case_fully_paid = True
+    pending_payment_amount = 0.0
+    sale_id_for_pay = (sale and sale.get("id")) or case.get("sale_id") or (pa and pa.get("sale_id"))
+
+    if sale:
+        sale_status = sale.get("payment_status")
+        pending_amt = float(sale.get("pending_amount", 0))
+        unpaid_parts = [p for p in sale.get("payment_parts", []) if p.get("status") != "paid"]
+        if sale_status != "paid" or pending_amt > 0 or len(unpaid_parts) > 0:
+            is_case_fully_paid = False
+            unpaid_sum = sum(float(p.get("amount", 0)) for p in unpaid_parts) if unpaid_parts else pending_amt
+            pending_payment_amount = max(pending_amt, unpaid_sum)
+        else:
+            is_case_fully_paid = True
+            pending_payment_amount = 0.0
+    elif pa:
+        unpaid_parts = [p for p in pa.get("proposal_payment_parts", []) if p.get("status") != "paid"]
+        pending_amt = float(pa.get("proposal_amount_pending", 0))
+        if pa.get("stage") not in ("proposal_paid", "paid") and (pending_amt > 0 or len(unpaid_parts) > 0):
+            is_case_fully_paid = False
+            unpaid_sum = sum(float(p.get("amount", 0)) for p in unpaid_parts) if unpaid_parts else pending_amt
+            pending_payment_amount = max(pending_amt, unpaid_sum)
+        else:
+            is_case_fully_paid = True
+            pending_payment_amount = 0.0
+
+    # Query client information sheet status for this case
+    info_sheet_query_ids = [case_id, effective_case_id]
+    if case.get("id"):
+        info_sheet_query_ids.append(case["id"])
+    if case.get("case_id"):
+        info_sheet_query_ids.append(case["case_id"])
+
+    info_sheet_or = [{"case_id": {"$in": info_sheet_query_ids}}]
+    if case.get("client_id"):
+        info_sheet_or.append({"client_id": case["client_id"]})
+
+    case_info_sheet = await information_sheets_col.find_one({"$or": info_sheet_or}, {"_id": 0})
+
+    is_info_sheet_submitted = False
+    info_sheet_completion = {"percentage": 0, "filled_count": 0, "total_fields": 0}
+    if case_info_sheet:
+        ignored_keys = {
+            "_id", "id", "case_id", "case_number", "client_id", "created_at",
+            "updated_at", "change_history", "updated_by", "updated_by_role",
+            "required_fields", "status", "is_submitted", "auto_filled_at", "auto_filled_by", "auto_filled_data"
+        }
+        filled_count = sum(1 for k, v in case_info_sheet.items() if k not in ignored_keys and v and str(v).strip() and str(v).strip() not in ("null", "None"))
+        is_submitted_flag = bool(case_info_sheet.get("is_submitted") or case_info_sheet.get("status") in ("submitted", "completed"))
+        is_info_sheet_submitted = is_submitted_flag or filled_count >= 1
+        info_sheet_completion = {
+            "percentage": 100 if (is_submitted_flag and filled_count > 0) else min(100, round((filled_count / 15) * 100)),
+            "filled_count": filled_count,
+            "total_fields": 15,
+            "is_complete": is_info_sheet_submitted
+        }
+
+    step_docs = []
+    for cs in sorted_case_steps:
         step_name = cs.get("step_name", "")
+        step_order = cs.get("step_order", 0)
         case_req_docs = cs.get("required_documents", [])
-        step_uploaded = [d for d in uploaded_docs if d.get("step_name") == step_name]
+        step_name_clean = (step_name or "").strip().lower()
+        step_uploaded = [
+            d for d in uploaded_docs
+            if (d.get("step_name") or "").strip().lower() == step_name_clean
+            or (d.get("step_order") is not None and int(d.get("step_order")) == step_order)
+            or (d.get("step_id") and d.get("step_id") == cs.get("id"))
+        ]
+
+        # Calculate lock status:
+        # Step 1 is always unlocked.
+        # Step N (N > 1) is unlocked if all previous steps (order < N) are completed,
+        # OR if step N itself has status in ("in_progress", "completed"),
+        # OR if step_order <= current_step_order.
+        payment_required = False
+        payment_amount = 0.0
+        sale_id_val = None
+
+        if step_order <= 1:
+            is_locked = False
+            locked_reason = None
+        else:
+            prev_steps = [s for s in sorted_case_steps if s.get("step_order", 0) < step_order]
+            prev_uncompleted = next((s for s in prev_steps if s.get("status") != "completed"), None)
+            is_active = cs.get("status") in ("in_progress", "completed") or step_order <= current_step_order
+
+            # Check if step is gated by unpaid 2nd installment
+            if step_order >= target_unlock_step and pa_unpaid_part:
+                is_locked = True
+                payment_required = True
+                payment_amount = float(pa_unpaid_part.get("amount", 0))
+                sale_id_val = pa.get("sale_id")
+                locked_reason = f"Step {step_order} ({step_name}) is locked pending {pa_unpaid_part.get('label', '2nd Installment')} (₹{payment_amount:,.0f}). Please complete payment to unlock this step."
+            elif prev_uncompleted is not None and not is_active:
+                is_locked = True
+                prev_order = prev_uncompleted.get("step_order", step_order - 1)
+                prev_name = prev_uncompleted.get("step_name", "")
+                locked_reason = f"Step {step_order} is locked. It will automatically unlock once your Case Manager completes Step {prev_order} ({prev_name})."
+            else:
+                is_locked = False
+                locked_reason = None
 
         # Get latest admin default docs for this step
         admin_defaults = admin_docs_by_step.get(step_name, [])
 
+        # CLIENT:
+        # Merge admin_defaults + any CM-added custom requests
+        cm_custom_docs = [rd for rd in case_req_docs if rd.get("source") == "cm_request"]
+        merged_docs = list(admin_defaults) + cm_custom_docs
+        if not merged_docs:
+            merged_docs = list(case_req_docs)
 #         # Build a set of doc names already in case_steps (CM-added or previously synced)
 #         existing_names = set()
 #         for rd in case_req_docs:
@@ -496,98 +921,118 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
         #     )
 
         # Build doc items for response
-                # CLIENT:
-        # Show ONLY Workflow Builder intake file fields
-        # where filled_by is client or both
-        if current_user["role"] == "client":
-            merged_docs = list(admin_defaults)
+        admin_lookup = {
+            _get_doc_name(ad).strip().lower(): ad
+            for ad in admin_defaults
+            if _get_doc_name(ad)
+        }
 
-        # CASE MANAGER / ADMIN:
-        # Show case required documents + workflow intake documents
-        else:
-            # CM/Admin: merge case documents with latest Workflow Builder fields
-            # Workflow Builder values like filled_by and field_type take priority
-            admin_lookup = {
-                _get_doc_name(ad).strip().lower(): ad
-                for ad in admin_defaults
-                if _get_doc_name(ad)
-            }
+        merged_docs = []
 
-            merged_docs = []
+        # 1. Merge case_req_docs (case step specific documents or CM requests)
+        for rd in case_req_docs:
+            doc_name = _get_doc_name(rd)
+            if not doc_name:
+                continue
+            doc_key = doc_name.strip().lower()
+            filled_by = rd.get("filled_by", "client") if isinstance(rd, dict) else "client"
 
-            for rd in case_req_docs:
-                doc_name = _get_doc_name(rd)
-                doc_key = doc_name.strip().lower()
+            if current_user["role"] == "client" and filled_by == "cm":
+                continue
 
-                workflow_doc = admin_lookup.get(doc_key)
+            workflow_doc = admin_lookup.get(doc_key)
+            if workflow_doc:
+                merged_doc = {
+                    **(rd if isinstance(rd, dict) else {"doc_name": doc_name}),
+                    **workflow_doc,
+                    "doc_name": doc_name,
+                }
+                merged_docs.append(merged_doc)
+                admin_lookup.pop(doc_key, None)
+            else:
+                merged_docs.append(rd if isinstance(rd, dict) else {
+                    "doc_name": doc_name,
+                    "label": doc_name,
+                    "field_type": "file",
+                    "is_mandatory": True,
+                    "tag": "mandatory",
+                    "source": "case_step",
+                    "filled_by": filled_by,
+                })
 
-                if workflow_doc:
-                    merged_doc = {
-                        **rd,
-                        **workflow_doc,
-                        "doc_name": doc_name,
-                    }
+        # 2. Add remaining workflow default docs
+        for ad in admin_lookup.values():
+            if current_user["role"] == "client" and ad.get("filled_by") == "cm":
+                continue
+            merged_docs.append(ad)
 
-                    merged_docs.append(merged_doc)
-                    admin_lookup.pop(doc_key, None)
-
-                else:
-                    merged_docs.append(rd)
-
-            # Add new Workflow Builder documents
-            merged_docs.extend(admin_lookup.values())
-
-        # Sequential step locking & Dynamic assessing authority document checklist for Step 2
+        # Dynamic assessing authority document checklist for Step 2 or Document Collection step
         is_step_2 = (step_name.lower().strip() in ["document collection", "documents collection", "document gathering", "documents"] or cs.get("step_order") == 2)
         occ_review_status = case.get("client_occupation_review_status") or "pending_client_review"
-        step_status = (cs.get("status") or "pending").lower()
-        is_current_completed = step_status in ("completed", "complete", "done", "approved", "verified")
 
-        is_locked = False
-        lock_reason = ""
-
-        # Sequential locking: Any step after Step 1 requires previous step to be marked complete
-        if idx > 0 and not prev_step_complete:
+        # Only lock Step 2 if occupation review was explicitly rejected by client and partner review is in progress
+        if is_step_2 and occ_review_status == "rejected_by_client":
             is_locked = True
-            prev_name = case_steps[idx - 1].get("step_name", f"Step {idx}")
-            lock_reason = f"This step is locked. It will unlock once '{prev_name}' is marked complete by your Case Manager."
+            locked_reason = "You requested an occupation code change. Partner/Admin review is in progress."
 
-        if is_step_2:
-            if not prev_step_complete:
-                is_locked = True
-                prev_name = case_steps[idx - 1].get("step_name", "Step 1 (Profile Creation)") if idx > 0 else "Step 1"
-                lock_reason = f"Step 2 is locked. It will unlock once '{prev_name}' is marked complete by your Case Manager and your Occupation Code is accepted."
-            elif occ_review_status != "accepted":
-                is_locked = True
-                if occ_review_status == "rejected_by_client":
-                    lock_reason = "You requested an occupation code change. Partner/Admin review is in progress."
-                else:
-                    lock_reason = "Please review and accept your assigned ANZSCO Occupation Code to view and upload the required document checklist for this step."
-
-        if is_locked and current_user["role"] == "client":
-            merged_docs = []
-        elif is_step_2 and occ_review_status == "accepted":
-            assessing_checklist = get_assessing_body_documents(
-                case.get("occupation_code", ""),
-                case.get("assessing_authority_code", ""),
-                case.get("country", "AU")
-            )
-            existing_names = {_get_doc_name(d).strip().lower() for d in merged_docs}
-            for adoc in assessing_checklist:
-                if adoc["doc_name"].strip().lower() not in existing_names:
-                    merged_docs.append(adoc)
+        if is_step_2 or "document" in step_name.lower():
+            if case.get("occupation_code") or case.get("assessing_authority_code"):
+                assessing_checklist = await get_assessing_body_documents_db(
+                    case.get("occupation_code", ""),
+                    case.get("assessing_authority_code", ""),
+                    case.get("country", "AU")
+                )
+                if assessing_checklist:
+                    # In Step 2 (Document Collection), use the assessing authority checklist as the canonical required list
+                    # Keep any custom CM-requested documents, but replace generic workflow placeholders
+                    custom_cm_docs = [
+                        d for d in merged_docs 
+                        if (isinstance(d, dict) and d.get("source") in ("cm_request", "additional_request", "custom"))
+                    ]
+                    merged_docs = list(assessing_checklist) + custom_cm_docs
 
         doc_items = []
+        matched_uploaded_ids = set()
+
         for rd in merged_docs:
             doc_name = _get_doc_name(rd)
             if not doc_name:
                 continue
-            matching = next(
-                (d for d in step_uploaded
-                 if d.get("document_type", "").lower() == doc_name.lower()
-                 or d.get("filename", "").lower().startswith(doc_name.lower()[:5])),
-                None
-            )
+            doc_n_clean = doc_name.strip().lower()
+            matching_list = [
+                d for d in step_uploaded
+                if (d.get("document_type") or "").strip().lower() == doc_n_clean
+                or (d.get("filename") or "").strip().lower().startswith(doc_n_clean[:4])
+                or doc_n_clean in (d.get("document_type") or "").strip().lower()
+                or (d.get("document_type") or "").strip().lower() in doc_n_clean
+            ]
+            for m in matching_list:
+                if m.get("id"):
+                    matched_uploaded_ids.add(m["id"])
+
+            matching = matching_list[0] if matching_list else None
+
+            # Calculate overall status for the requirement
+            if not matching_list:
+                computed_status = "not_uploaded"
+            elif any(d.get("status") == "rejected" for d in matching_list):
+                computed_status = "rejected"
+            elif any(d.get("status") == "revision_required" for d in matching_list):
+                computed_status = "revision_required"
+            elif any(d.get("status") in ("pending", "pending_review") for d in matching_list):
+                computed_status = "pending"
+            elif all(d.get("status") in ("approved", "verified") for d in matching_list):
+                computed_status = "approved"
+            else:
+                computed_status = matching.get("status", "pending")
+
+            is_doc_locked_until_paid = bool(rd.get("is_locked_until_paid") or rd.get("payment_locked"))
+            is_payment_locked = False
+            doc_payment_locked_reason = None
+            if current_user["role"] == "client" and is_doc_locked_until_paid and not is_case_fully_paid and pending_payment_amount > 0:
+                is_payment_locked = True
+                doc_payment_locked_reason = f"This document is locked until full payment is completed (₹{pending_payment_amount:,.0f} pending). Please complete payment to view or download."
+
             doc_items.append({
                 "key": rd.get("key", ""),
                 "doc_name": doc_name,
@@ -615,26 +1060,147 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
                 ),
                 "source": rd.get("source", "intake_form"),
                 "added_by_name": rd.get("added_by_name", "Admin"),
+                "is_locked_until_paid": is_doc_locked_until_paid,
+                "is_payment_locked": is_payment_locked,
+                "payment_pending_amount": pending_payment_amount if is_payment_locked else 0,
+                "sale_id": sale_id_for_pay,
 
-                "uploaded": matching is not None,
+                "uploaded": len(matching_list) > 0,
+                "uploaded_count": len(matching_list),
                 "uploaded_doc": matching,
-                "status": (
-                    matching.get("status", "pending")
-                    if matching
-                    else "not_uploaded"
-                ),
+                "uploaded_docs": matching_list,
+                "status": computed_status,
+                "is_locked": is_locked or is_payment_locked,
+                "locked_reason": doc_payment_locked_reason or locked_reason,
             })
+        # Also add any documents uploaded for this step that were not in merged_docs
+        for up_doc in step_uploaded:
+            if up_doc.get("id") and up_doc["id"] not in matched_uploaded_ids:
+                matched_uploaded_ids.add(up_doc["id"])
+                doc_name = up_doc.get("document_type") or up_doc.get("filename") or "Document"
+                is_doc_locked = bool(up_doc.get("is_locked_until_paid") or up_doc.get("payment_locked"))
 
-        # Update prev_step_complete for next iteration
-        prev_step_complete = is_current_completed
+                # Check if matches any locked rule in workflow step
+                if not is_doc_locked:
+                    for rd in admin_defaults:
+                        rd_n = _get_doc_name(rd).lower()
+                        if rd_n == doc_name.lower() or doc_name.lower().startswith(rd_n[:5]):
+                            if rd.get("is_locked_until_paid") or rd.get("payment_locked"):
+                                is_doc_locked = True
+                                break
+
+                is_payment_locked = False
+                doc_payment_locked_reason = None
+                if current_user["role"] == "client" and is_doc_locked and not is_case_fully_paid and pending_payment_amount > 0:
+                    is_payment_locked = True
+                    doc_payment_locked_reason = f"This document is locked until full payment is completed (₹{pending_payment_amount:,.0f} pending). Please complete payment to view or download."
+
+                doc_items.append({
+                    "key": f"uploaded_{up_doc.get('id')}",
+                    "doc_name": doc_name,
+                    "label": doc_name,
+                    "field_type": "file",
+                    "options": [],
+                    "placeholder": "",
+                    "help_text": "",
+                    "filled_by": "cm",
+                    "is_mandatory": False,
+                    "required": False,
+                    "tag": "uploaded",
+                    "notes": up_doc.get("notes", "Uploaded by Case Manager"),
+                    "source": "cm_upload",
+                    "added_by_name": up_doc.get("uploaded_by_name", "Case Manager"),
+                    "is_locked_until_paid": is_doc_locked,
+                    "is_payment_locked": is_payment_locked,
+                    "payment_pending_amount": pending_payment_amount if is_payment_locked else 0,
+                    "sale_id": sale_id_for_pay,
+                    "uploaded": True,
+                    "uploaded_count": 1,
+                    "uploaded_doc": up_doc,
+                    "uploaded_docs": [up_doc],
+                    "status": up_doc.get("status", "approved"),
+                    "is_locked": is_locked or is_payment_locked,
+                    "locked_reason": doc_payment_locked_reason or locked_reason,
+                })
+
+        is_step_1 = (step_order == 1) or (sorted_case_steps.index(cs) == 0)
+        if is_step_1:
+            # Ensure any duplicate placeholder for information sheet is removed
+            doc_items = [d for d in doc_items if "information sheet" not in (d.get("doc_name") or "").lower()]
+            info_sheet_id = (case_info_sheet and (case_info_sheet.get("id") or str(case_info_sheet.get("_id", "info_sheet")))) or "client_info_sheet"
+            info_sheet_doc = {
+                "key": "client_information_sheet",
+                "doc_name": "Client Information Sheet",
+                "label": "Client Information Sheet",
+                "field_type": "info_sheet",
+                "options": [],
+                "placeholder": "",
+                "help_text": "Mandatory Client Information Sheet covering personal details, family chart, qualifications, and employment history.",
+                "filled_by": "client",
+                "is_mandatory": True,
+                "mandatory": True,
+                "required": True,
+                "tag": "mandatory",
+                "notes": "Mandatory Client Information Sheet required for Step 1. Please complete and submit.",
+                "source": "system_mandatory",
+                "added_by_name": "System",
+                "is_locked_until_paid": False,
+                "is_payment_locked": False,
+                "payment_pending_amount": 0,
+                "sale_id": sale_id_for_pay,
+                "uploaded": is_info_sheet_submitted,
+                "uploaded_count": 1 if is_info_sheet_submitted else 0,
+                "uploaded_doc": {
+                    "id": info_sheet_id,
+                    "filename": "Client_Information_Sheet",
+                    "document_type": "Client Information Sheet",
+                    "status": "approved" if is_info_sheet_submitted else "pending",
+                    "uploaded_at": (case_info_sheet and (case_info_sheet.get("updated_at") or case_info_sheet.get("created_at"))) or None,
+                    "uploader_name": (case_info_sheet and case_info_sheet.get("updated_by_name")) or "Client"
+                } if is_info_sheet_submitted else None,
+                "uploaded_docs": [{
+                    "id": info_sheet_id,
+                    "filename": "Client_Information_Sheet",
+                    "document_type": "Client Information Sheet",
+                    "status": "approved" if is_info_sheet_submitted else "pending",
+                    "uploaded_at": (case_info_sheet and (case_info_sheet.get("updated_at") or case_info_sheet.get("created_at"))) or None,
+                    "uploader_name": (case_info_sheet and case_info_sheet.get("updated_by_name")) or "Client"
+                }] if is_info_sheet_submitted else [],
+                "status": "approved" if is_info_sheet_submitted else "not_uploaded",
+                "is_locked": False,
+                "locked_reason": None,
+                "info_sheet_completion": info_sheet_completion,
+            }
+            doc_items.insert(0, info_sheet_doc)
+
+        # Sort doc_items: in Step 1, Client Information Sheet stays at index 0
+        if is_step_1:
+            doc_items.sort(key=lambda d: (
+                -1 if (d.get("field_type") == "info_sheet" or d.get("doc_name") == "Client Information Sheet") else
+                0 if (d.get("is_locked_until_paid") and d.get("uploaded")) else
+                1 if d.get("is_locked_until_paid") else
+                2 if (d.get("source") == "cm_upload" and d.get("uploaded")) else
+                3 if d.get("uploaded") else 4
+            ))
+        else:
+            doc_items.sort(key=lambda d: (
+                0 if (d.get("is_locked_until_paid") and d.get("uploaded")) else
+                1 if d.get("is_locked_until_paid") else
+                2 if (d.get("source") == "cm_upload" and d.get("uploaded")) else
+                3 if d.get("uploaded") else 4
+            ))
 
         step_docs.append({
             "step_name": step_name,
-            "step_order": cs.get("step_order", idx + 1),
+            "step_order": step_order,
             "description": cs.get("description", ""),
             "status": cs.get("status", "pending"),
             "is_locked": is_locked,
-            "lock_reason": lock_reason,
+            "locked_reason": locked_reason,
+            "lock_reason": locked_reason,
+            "payment_required": payment_required,
+            "payment_amount": payment_amount,
+            "sale_id": sale_id_val,
             "required_count": len(doc_items),
             "uploaded_count": sum(1 for d in doc_items if d["uploaded"]),
             "verified_count": sum(1 for d in doc_items if d["status"] == "approved"),
@@ -645,10 +1211,18 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
     matched_doc_ids = set()
     for sd in step_docs:
         for d in sd["documents"]:
-            if d["uploaded_doc"]:
+            if d.get("uploaded_docs"):
+                for ud in d["uploaded_docs"]:
+                    if ud.get("id"):
+                        matched_doc_ids.add(ud["id"])
+            elif d.get("uploaded_doc"):
                 matched_doc_ids.add(d["uploaded_doc"]["id"])
     for r in additional_requests:
-        if r.get("uploaded_doc"):
+        if r.get("uploaded_docs"):
+            for ud in r["uploaded_docs"]:
+                if ud.get("id"):
+                    matched_doc_ids.add(ud["id"])
+        elif r.get("uploaded_doc"):
             matched_doc_ids.add(r["uploaded_doc"]["id"])
 
     other_uploads = [d for d in uploaded_docs if d.get("id") not in matched_doc_ids and not d.get("additional_request_id")]
@@ -657,10 +1231,37 @@ async def get_stepwise_documents(case_id: str, current_user: dict = Depends(get_
     total_uploaded = sum(s["uploaded_count"] for s in step_docs) + sum(1 for r in additional_requests if r.get("uploaded_doc"))
     overall_pct = round(total_uploaded / total_required * 100) if total_required > 0 else 0
 
+    # Attached pre-assessment reports
+    pa_id = case.get("pre_assessment_id")
+    if not pa_id and case.get("sale_id"):
+        s = await sales_col.find_one({"id": case["sale_id"]}, {"_id": 0, "pre_assessment_id": 1})
+        if s: pa_id = s.get("pre_assessment_id")
+    if not pa_id and case.get("client_id"):
+        u = await users_col.find_one({"id": case["client_id"]}, {"_id": 0, "email": 1})
+        if u and u.get("email"):
+            pa_u = await pre_assessments_col.find_one({"client_email": u["email"].lower()}, {"_id": 0, "id": 1})
+            if pa_u: pa_id = pa_u.get("id")
+
+    pre_assessment_reports = []
+    if pa_id:
+        pa_reports = await db["pre_assessment_documents"].find(
+            {"pre_assessment_id": pa_id, "$or": [{"document_type": "pre_assessment_report"}, {"document_type": "assessment_report"}, {"uploaded_by_role": "admin"}]},
+            {"_id": 0}
+        ).sort("created_at", -1).to_list(10)
+        for r in pa_reports:
+            for f in ["created_at", "uploaded_at"]:
+                if isinstance(r.get(f), datetime):
+                    r[f] = r[f].isoformat()
+            r["download_url"] = f"/api/pre-assessment/{r.get('pre_assessment_id')}/document/{r.get('id')}/download"
+            r["view_url"] = f"/api/pre-assessment/{r.get('pre_assessment_id')}/document/{r.get('id')}/download?inline=true"
+            pre_assessment_reports.append(r)
+
     return {
         "steps": step_docs,
         "additional_requests": additional_requests,
         "other_uploads": other_uploads,
+        "pre_assessment_reports": pre_assessment_reports,
+        "pre_assessment_id": pa_id,
         "summary": {
             "total_required": total_required,
             "total_uploaded": total_uploaded,
@@ -767,6 +1368,20 @@ IMMIGRATION_TEMPLATES = {
         "assessment_bodies": ["VETASSESS", "ACS (Australian Computer Society)", "Engineers Australia", "TRA (Trades Recognition Australia)", "ANMAC", "CPAA", "CAANZ"],
         "language_tests": ["IELTS Academic", "PTE Academic", "TOEFL iBT", "OET", "Cambridge C1 Advanced"],
         "steps": {
+            "Profile Creation": [
+                {"doc_name": "Valid Passport (Bio & Address Pages)", "description": "Color scan of valid passport bio and observation pages", "is_mandatory": True, "doc_type": "passport"},
+                {"doc_name": "Digital Passport Photograph", "description": "Recent passport-sized color photograph with white background", "is_mandatory": True, "doc_type": "photo"},
+                {"doc_name": "National Identity Card (Aadhaar / National ID)", "description": "Official government identity card (both sides)", "is_mandatory": True, "doc_type": "id_card"},
+                {"doc_name": "Comprehensive CV / Resume", "description": "Detailed chronological work history and qualification summary", "is_mandatory": True, "doc_type": "other"},
+                {"doc_name": "Birth Certificate / Proof of Age", "description": "Official birth certificate or 10th standard certificate", "is_mandatory": False, "doc_type": "legal"},
+            ],
+            "Document Collection": [
+                {"doc_name": "Educational Degree / Diploma Certificate", "description": "Final degree certificate awarded by recognized university", "is_mandatory": True, "doc_type": "certificate"},
+                {"doc_name": "Academic Transcripts & Marksheets", "description": "All semester / annual marksheets and official transcripts", "is_mandatory": True, "doc_type": "certificate"},
+                {"doc_name": "Work Experience / Reference Letters", "description": "Service reference letters on employer letterhead with ANZSCO duties", "is_mandatory": True, "doc_type": "legal"},
+                {"doc_name": "Salary Payslips & Tax Returns", "description": "First and last 3 payslips per employer plus Form 16 / ITR", "is_mandatory": True, "doc_type": "financial"},
+                {"doc_name": "Bank Statements (Salary Credits)", "description": "Bank account statements showing official salary credits", "is_mandatory": True, "doc_type": "financial"},
+            ],
             "Skills Assessment": [
                 {"doc_name": "Skills Assessment Outcome Letter", "description": "Positive skills assessment from relevant assessing authority (ACS/VETASSESS/EA)", "is_mandatory": True, "doc_type": "certificate"},
                 {"doc_name": "Qualification Certificates", "description": "All degree/diploma certificates relevant to nominated occupation", "is_mandatory": True, "doc_type": "certificate"},
@@ -976,6 +1591,8 @@ IMMIGRATION_TEMPLATES = {
 
 def _find_best_template(product_name: str) -> dict:
     """Find the best matching template for a product name using keyword matching."""
+    if not product_name:
+        return IMMIGRATION_TEMPLATES.get("australia_pr", {})
     product_lower = product_name.lower()
     best_match = None
     best_score = 0
@@ -984,21 +1601,78 @@ def _find_best_template(product_name: str) -> dict:
         if score > best_score:
             best_score = score
             best_match = tmpl
-    return best_match
+    return best_match or IMMIGRATION_TEMPLATES.get("australia_pr", {})
 
 
 def _find_step_docs_from_template(template: dict, step_name: str) -> list:
-    """Find matching step documents from template using fuzzy matching."""
+    """Find matching step documents from template using fuzzy matching and synonym routing."""
     if not template:
-        return []
-    step_lower = step_name.lower()
+        template = IMMIGRATION_TEMPLATES.get("australia_pr", {})
+    step_lower = (step_name or "").lower().strip()
+    step_clean = re.sub(r'^\d+[\.\s\-]+', '', step_lower).strip()
+
+    # 1. Direct matching
     for tmpl_step_name, docs in template.get("steps", {}).items():
-        # Check if step names are similar
         tmpl_lower = tmpl_step_name.lower()
-        if (tmpl_lower in step_lower or step_lower in tmpl_lower or
-            any(w in step_lower for w in tmpl_lower.split() if len(w) > 3)):
+        if (tmpl_lower == step_lower or tmpl_lower == step_clean or
+            tmpl_lower in step_lower or step_lower in tmpl_lower or
+            tmpl_lower in step_clean or step_clean in tmpl_lower or
+            any(w in step_clean for w in tmpl_lower.split() if len(w) > 3)):
             return docs
-    return []
+
+    # 2. Semantic synonym matching
+    if any(k in step_lower for k in ["profile", "creation", "onboard", "intake", "personal", "identity", "initial"]):
+        if "Profile Creation" in template.get("steps", {}):
+            return template["steps"]["Profile Creation"]
+        return [
+            {"doc_name": "Valid Passport (Bio & Address Pages)", "description": "Color scan of valid passport bio and observation pages", "is_mandatory": True, "doc_type": "passport"},
+            {"doc_name": "Digital Passport Photograph", "description": "Recent passport-sized color photograph with white background", "is_mandatory": True, "doc_type": "photo"},
+            {"doc_name": "National Identity Card (Aadhaar / National ID)", "description": "Official government identity card (both sides)", "is_mandatory": True, "doc_type": "id_card"},
+            {"doc_name": "Comprehensive CV / Resume", "description": "Detailed chronological work history and qualification summary", "is_mandatory": True, "doc_type": "other"},
+            {"doc_name": "Birth Certificate / Proof of Age", "description": "Official birth certificate or 10th standard certificate", "is_mandatory": False, "doc_type": "legal"},
+        ]
+
+    if any(k in step_lower for k in ["document", "collection", "qualification", "education", "skill", "assessment", "work", "employment", "experience", "degree"]):
+        if "Document Collection" in template.get("steps", {}):
+            return template["steps"]["Document Collection"]
+        if "Skills Assessment" in template.get("steps", {}):
+            return template["steps"]["Skills Assessment"]
+        return [
+            {"doc_name": "Educational Degree / Qualification Certificate", "description": "Final degree certificate awarded by recognized university", "is_mandatory": True, "doc_type": "certificate"},
+            {"doc_name": "Academic Transcripts & Marksheets", "description": "All semester / annual marksheets and official transcripts", "is_mandatory": True, "doc_type": "certificate"},
+            {"doc_name": "Employment Reference Letters", "description": "Service reference letters on employer letterhead with duties and salary", "is_mandatory": True, "doc_type": "legal"},
+            {"doc_name": "Salary Payslips & Tax Returns", "description": "First and last 3 payslips per employer plus Form 16 / ITR", "is_mandatory": True, "doc_type": "financial"},
+            {"doc_name": "Bank Statements (Salary Credits)", "description": "Bank account statements showing official salary credits", "is_mandatory": True, "doc_type": "financial"},
+        ]
+
+    if any(k in step_lower for k in ["language", "english", "ielts", "pte", "toefl", "test"]):
+        if "Language Testing" in template.get("steps", {}):
+            return template["steps"]["Language Testing"]
+        return [
+            {"doc_name": "English Test Score Report (PTE/IELTS)", "description": "Official language test score report (valid 2-3 years)", "is_mandatory": True, "doc_type": "certificate"}
+        ]
+
+    if any(k in step_lower for k in ["eoi", "expression", "nomination", "state", "invitation", "ita"]):
+        if "EOI Submission" in template.get("steps", {}):
+            return template["steps"]["EOI Submission"]
+        return [
+            {"doc_name": "Points Calculation Evidence", "description": "Evidence for each points claim (age, English, qualifications, experience)", "is_mandatory": True, "doc_type": "other"},
+            {"doc_name": "State Nomination Letter", "description": "State / territory nomination approval letter", "is_mandatory": False, "doc_type": "legal"}
+        ]
+
+    if any(k in step_lower for k in ["visa", "filing", "application", "lodgement", "lodge", "pcc", "medical"]):
+        if "Visa Application" in template.get("steps", {}):
+            return template["steps"]["Visa Application"]
+        return [
+            {"doc_name": "Police Clearance Certificate (PCC)", "description": "National PCC from each country lived 6+ months", "is_mandatory": True, "doc_type": "legal"},
+            {"doc_name": "Health Examination Report", "description": "Medical examination report from approved panel clinic", "is_mandatory": True, "doc_type": "medical"},
+            {"doc_name": "Personal Particulars Form 80", "description": "Completed Form 80 with full travel and address history", "is_mandatory": True, "doc_type": "other"}
+        ]
+
+    return [
+        {"doc_name": "Supporting Document / Certificate", "description": f"Official documentation required for step {step_name}", "is_mandatory": True, "doc_type": "certificate"},
+        {"doc_name": "Identification / Reference Proof", "description": "Relevant identity or reference verification document", "is_mandatory": False, "doc_type": "other"}
+    ]
 
 
 async def _web_search_context(product_name: str, step_name: str) -> str:
@@ -1031,6 +1705,8 @@ async def _call_ai(prompt: str, system_msg: str) -> str:
     from emergentintegrations.llm.chat import LlmChat, UserMessage
     from core.ai_models import model_for
     try:
+        if not EMERGENT_LLM_KEY:
+            return ""
         chat = LlmChat(
             api_key=EMERGENT_LLM_KEY,
             session_id=f"doc-suggest-{uuid.uuid4().hex[:8]}",
@@ -1038,7 +1714,8 @@ async def _call_ai(prompt: str, system_msg: str) -> str:
         ).with_model("anthropic", model_for("step_document_helper"))  # Phase 9.7 — Haiku 4.5
         return await chat.send_message(UserMessage(text=prompt))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"AI service error: {str(e)}")
+        logger.warning(f"AI service error: {e}")
+        return ""
 
 
 class AISuggestRequest(BaseModel):
@@ -1057,7 +1734,7 @@ class AIBulkSuggestRequest(BaseModel):
 @router.post("/ai-suggest-step-docs")
 async def ai_suggest_step_documents(data: AISuggestRequest, current_user: dict = Depends(get_current_user)):
     """AI suggests documents for a specific workflow step using templates + web search + GPT."""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or CM only")
 
     # 1. Check templates first
@@ -1124,18 +1801,25 @@ async def ai_suggest_step_documents(data: AISuggestRequest, current_user: dict =
         "Return ONLY valid JSON arrays."
     )
 
+    suggestions = []
     result = await _call_ai(prompt, system_msg)
-
-    try:
-        cleaned = result.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned[3:]
-            cleaned = cleaned.rsplit("```", 1)[0]
-        suggestions = json.loads(cleaned)
-        if not isinstance(suggestions, list):
+    if result:
+        try:
+            cleaned = result.strip()
+            if cleaned.startswith("```"):
+                cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned[3:]
+                cleaned = cleaned.rsplit("```", 1)[0]
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, list):
+                suggestions = parsed
+        except (json.JSONDecodeError, Exception):
             suggestions = []
-    except (json.JSONDecodeError, Exception):
-        suggestions = []
+
+    # If AI returned nothing or key is not set, fallback to smart template generator
+    if not suggestions:
+        fallback_docs = _find_step_docs_from_template(template, data.step_name)
+        existing_lower = {d.lower() for d in data.existing_docs}
+        suggestions = [d for d in fallback_docs if d["doc_name"].lower() not in existing_lower]
 
     await audit_logs_col.insert_one({
         "id": str(uuid.uuid4()), "user_id": current_user["id"],
@@ -1156,7 +1840,7 @@ async def ai_suggest_step_documents(data: AISuggestRequest, current_user: dict =
 @router.post("/ai-suggest-bulk")
 async def ai_suggest_bulk_documents(data: AIBulkSuggestRequest, current_user: dict = Depends(get_current_user)):
     """AI suggests documents for ALL steps of a product at once using templates + AI."""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or CM only")
 
     template = _find_best_template(data.product_name)
@@ -1263,7 +1947,7 @@ async def ai_suggest_bulk_documents(data: AIBulkSuggestRequest, current_user: di
 @router.get("/templates")
 async def get_available_templates(current_user: dict = Depends(get_current_user)):
     """Get list of available immigration document templates."""
-    if current_user["role"] not in ["admin", "case_manager"]:
+    if not has_case_manager_portal_access(current_user):
         raise HTTPException(status_code=403, detail="Admin or CM only")
     templates = []
     for key, tmpl in IMMIGRATION_TEMPLATES.items():
@@ -1386,7 +2070,22 @@ GOVERNMENT_FORMS = {
 
 @router.get("/government-forms/{country}")
 async def get_government_forms(country: str, current_user: dict = Depends(get_current_user)):
-    """Get all official government forms for a country"""
+    """Get all official government forms for a country from regulatory authorities directory or fallback database."""
+    try:
+        from services.country_regulatory_authorities import get_country_authority_info
+        auth_data = get_country_authority_info(country)
+        if auth_data and auth_data.get("official_forms"):
+            return {
+                "country": auth_data["country_name"],
+                "country_code": auth_data.get("country_code", ""),
+                "authority": auth_data["authority_name"],
+                "base_url": auth_data["official_portal_url"],
+                "vfs_url": auth_data.get("vfs_url", ""),
+                "forms": auth_data["official_forms"],
+            }
+    except Exception as e:
+        logger.warning(f"Error checking country_regulatory_authorities for {country}: {e}")
+
     country_key = country.lower().replace(" ", "_")
     
     # Try direct match
@@ -1400,12 +2099,13 @@ async def get_government_forms(country: str, current_user: dict = Depends(get_cu
                 break
     
     if not forms_data:
-        return {"country": country, "authority": "", "forms": [], "message": "No forms available for this country yet"}
+        return {"country": country, "authority": "", "forms": [], "message": f"No forms available for {country} yet"}
     
     return {
         "country": forms_data["country"],
         "authority": forms_data["authority"],
         "base_url": forms_data["base_url"],
+        "vfs_url": "",
         "forms": forms_data["forms"],
     }
 
@@ -1413,6 +2113,23 @@ async def get_government_forms(country: str, current_user: dict = Depends(get_cu
 @router.get("/government-forms/{country}/{visa_type}")
 async def get_government_forms_by_visa(country: str, visa_type: str, current_user: dict = Depends(get_current_user)):
     """Get official government forms filtered by visa type"""
+    try:
+        from services.country_regulatory_authorities import get_country_authority_info, get_country_official_forms
+        auth_data = get_country_authority_info(country)
+        if auth_data and auth_data.get("official_forms"):
+            filtered_forms = get_country_official_forms(country, visa_type)
+            return {
+                "country": auth_data["country_name"],
+                "country_code": auth_data.get("country_code", ""),
+                "authority": auth_data["authority_name"],
+                "base_url": auth_data["official_portal_url"],
+                "vfs_url": auth_data.get("vfs_url", ""),
+                "visa_type": visa_type,
+                "forms": filtered_forms,
+            }
+    except Exception as e:
+        logger.warning(f"Error checking country_regulatory_authorities for {country}/{visa_type}: {e}")
+
     country_key = country.lower().replace(" ", "_")
     visa_lower = visa_type.lower().replace(" ", "_").replace("-", "_")
     
@@ -1444,13 +2161,39 @@ async def get_government_forms_by_visa(country: str, visa_type: str, current_use
 @router.get("/government-forms")
 async def get_all_government_forms_countries(current_user: dict = Depends(get_current_user)):
     """Get list of countries that have government forms available"""
+    seen_countries = set()
     countries = []
+
+    # 1. First add from country_regulatory_authorities
+    try:
+        from services.country_regulatory_authorities import get_all_country_authorities_list
+        for c in get_all_country_authorities_list():
+            seen_countries.add(c["id"])
+            seen_countries.add(c["country"].lower())
+            countries.append({
+                "id": c["id"],
+                "country": c["country"],
+                "country_code": c.get("country_code", ""),
+                "authority": c["authority"],
+                "total_forms": c["total_forms"],
+                "base_url": c["official_portal_url"],
+                "vfs_url": c.get("vfs_url", ""),
+            })
+    except Exception as e:
+        logger.warning(f"Error loading country_regulatory_authorities list: {e}")
+
+    # 2. Add any remaining from legacy GOVERNMENT_FORMS
     for key, data in GOVERNMENT_FORMS.items():
-        countries.append({
-            "id": key,
-            "country": data["country"],
-            "authority": data["authority"],
-            "total_forms": len(data["forms"]),
-            "base_url": data["base_url"],
-        })
+        if key not in seen_countries and data["country"].lower() not in seen_countries:
+            countries.append({
+                "id": key,
+                "country": data["country"],
+                "authority": data["authority"],
+                "total_forms": len(data["forms"]),
+                "base_url": data["base_url"],
+                "vfs_url": "",
+            })
+            seen_countries.add(key)
+
+    countries.sort(key=lambda x: x["country"])
     return {"countries": countries}

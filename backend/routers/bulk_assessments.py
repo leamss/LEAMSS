@@ -18,7 +18,7 @@ import re
 import time
 import uuid
 import zipfile
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -45,6 +45,16 @@ from core.gmail_dwd import (
     sa_client_id as gmail_sa_client_id, sa_client_email as gmail_sa_client_email,
     delegated_domain as gmail_domain,
 )
+import logging
+from core.whatsapp_service import (
+    get_whatsapp_config,
+    normalize_phone_number,
+    send_whatsapp_text,
+    upload_whatsapp_media,
+    send_whatsapp_document_by_id,
+)
+
+logger = logging.getLogger("bulk_assessments")
 
 router = APIRouter(prefix="/bulk-assessments", tags=["bulk-assessments"])
 
@@ -161,7 +171,7 @@ def _norm_qualification(raw: Any) -> Optional[str]:
         return None
 
     # Clean punctuation for token checks
-    clean = re.sub(r"[\.\-\/\_]", "", s)
+    clean = re.sub(r"[\.\-\/\_\(\)]", " ", s)
     tokens = set(re.findall(r"[a-z0-9\+]+", s)) | set(re.findall(r"[a-z0-9\+]+", clean))
 
     # Doctorate
@@ -169,23 +179,28 @@ def _norm_qualification(raw: Any) -> Optional[str]:
     if tokens & doc_tokens or "ph.d" in s or "doctor of philosophy" in s or "doctorate" in s:
         return "doctorate"
 
-    # Master / Post-grad
+    # Master / Post-grad / Advanced professional certifications
     master_tokens = {
         "master", "masters", "mtech", "msc", "me", "mba", "mca", "mcom", "ma", "ms",
         "postgrad", "postgraduate", "pg", "pgdm", "pgdca", "pgd", "mpharm", "mpt", "march",
-        "llm", "med", "msw", "mdes", "ca", "icwa", "cma", "cfa"
+        "llm", "med", "msw", "mdes", "ca", "icwa", "cma", "cfa", "cpa", "acca"
     }
-    if tokens & master_tokens or "master" in s or "post graduate" in s or "post-graduate" in s:
+    if tokens & master_tokens or "master" in s or "post graduate" in s or "post-graduate" in s or "m.sc" in s or "m.tech" in s or "m.com" in s or "m.b.a" in s:
         return "master"
 
-    # Bachelor / Undergrad / Professional degrees
+    # Bachelor / Undergrad / Professional degrees / Commerce & Accounting
     bachelor_tokens = {
         "bachelor", "bachelors", "btech", "be", "bsc", "bs", "bcom", "bca", "ba",
         "bba", "bms", "bhm", "bpharm", "bds", "mbbs", "bpt", "barch", "llb",
         "bed", "bams", "bhms", "bsw", "bdes", "bvsc", "undergrad", "undergraduate",
-        "degree", "graduate", "graduation", "ug"
+        "degree", "graduate", "graduation", "ug", "cs", "it", "cse", "ece", "eee",
+        "mech", "civil", "computer", "computerscience", "informationtechnology",
+        "software", "engineering", "ai", "datascience", "b.sc", "b.tech", "b.e",
+        "commerce", "accountant", "accounting", "finance", "banking", "economics",
+        "chartered", "chartered accountant", "business", "management", "marketing",
+        "science", "arts", "law", "legal", "hotel", "hospitality", "aviation"
     }
-    if tokens & bachelor_tokens or "bachelor" in s or "engineering" in s or "under graduate" in s:
+    if tokens & bachelor_tokens or "bachelor" in s or "engineering" in s or "under graduate" in s or "computer" in s or "commerce" in s or "account" in s or "finance" in s:
         return "bachelor"
 
     # Diploma / Nursing diplomas (GNM / ANM)
@@ -235,17 +250,29 @@ def _parse_dob_to_age(raw: Any) -> Optional[int]:
                 return None
     today = date.today()
     age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-    if age < 0 or age > 100:
+    if age < 18 or age > 100:
         return None
     return age
 
 
 def _to_float(v: Any) -> Optional[float]:
-    try:
-        f = float(str(v).strip())
-        return f
-    except (ValueError, TypeError):
+    if v is None:
         return None
+    s = str(v).strip()
+    if not s or s.lower() == "nan":
+        return None
+    try:
+        return float(s)
+    except (ValueError, TypeError):
+        pass
+    # Extract numerical float or int from strings like "3.5 years", "3+ yrs", "4-5 years", "5 Yrs", "10 Years"
+    m = re.search(r"(\d+(?:\.\d+)?)", s)
+    if m:
+        try:
+            return float(m.group(1))
+        except (ValueError, TypeError):
+            pass
+    return None
 
 
 async def _parse_and_validate_row(rowmap: Dict[str, str], r: pd.Series) -> Dict[str, Any]:
@@ -274,10 +301,14 @@ async def _parse_and_validate_row(rowmap: Dict[str, str], r: pd.Series) -> Dict[
     raw_q = str(g("qualification") or "").strip()
     qualification = _norm_qualification(g("qualification"))
     if qualification is None:
-        if raw_q and not resume_link:
-            errors.append(f"Unrecognised qualification: '{raw_q}'")
+        if raw_q:
+            clean_q = raw_q.lower()
+            if any(k in clean_q for k in ("cs", "it", "eng", "tech", "grad", "degree", "bachelor", "master", "diploma", "msc", "mtech", "btech", "be", "bsc", "com", "account", "finance", "business", "mgmt", "arts", "sci", "law")):
+                qualification = "master" if any(m in clean_q for m in ("master", "msc", "mtech", "mba", "mca", "mcom", "ca", "cpa", "post")) else "bachelor"
+            else:
+                recoverable.append("Qualification")
         else:
-            recoverable.append("Qualification")  # AI will normalise it from the resume
+            recoverable.append("Qualification")
 
     experience = _to_float(g("experience"))
     if experience is None:
@@ -323,16 +354,11 @@ async def _parse_and_validate_row(rowmap: Dict[str, str], r: pd.Series) -> Dict[
         "english": eng,
         "enquiry_date": str(g("enquiry_date") or "").strip() or None,
     }
-    # Status: hard errors block. Blank fields are AI-recoverable if a Resume Link exists,
-    # otherwise they become hard errors.
+    # Status: hard errors block. Blank fields are AI-recoverable
     if errors:
         status = "error"
     elif recoverable:
-        if resume_link:
-            status = "needs_ai"
-        else:
-            status = "error"
-            errors = [f"Missing {r} (no Resume Link to auto-detect)" for r in recoverable]
+        status = "needs_ai"
     else:
         status = "valid"
     return {"parsed": parsed, "errors": errors, "status": status}
@@ -526,6 +552,177 @@ async def validate_upload(
             "needs_ai": needs_ai, "invalid": len(row_docs) - valid - needs_ai, "preview": preview}
 
 
+@router.post("/from-leads")
+async def create_batch_from_leads(
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Create a new Bulk Pre-Assessment batch directly from CRM leads, containing only clients whose report is pending."""
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+
+    lead_ids = payload.get("lead_ids", [])
+    paid_only = payload.get("paid_only", True) if "paid_only" in payload else True
+    # By default, strictly exclude leads whose reports have already been generated
+    report_pending_only = payload.get("report_pending_only", True)
+    default_name = f"Paid Batch ({datetime.now(timezone.utc).strftime('%d %b %Y %H:%M')})" if paid_only else f"Website Registrations ({datetime.now(timezone.utc).strftime('%d %b %Y %H:%M')})"
+    batch_name = payload.get("batch_name") or default_name
+
+    query = {}
+    if lead_ids:
+        query["id"] = {"$in": lead_ids}
+    elif paid_only:
+        query["$or"] = [
+            {"payment_status": {"$in": ["success", "paid", "completed", "captured"]}},
+            {"stage": "payment_done"},
+            {"tags": "Payment Success"},
+            {"payment_amount": {"$gt": 0}}
+        ]
+    else:
+        query["$or"] = [
+            {"source": "website"},
+            {"campaign_tag": "Navratri Offer 2026"},
+            {"tags": "Website Registration"},
+            {"unique_id": {"$exists": True, "$ne": None}}
+        ]
+
+    cursor = db["leads"].find(query).sort("created_at", -1).limit(1000)
+    leads = await cursor.to_list(length=1000)
+
+    # Filter out any client whose report is ALREADY generated (only when querying all leads automatically)
+    if not lead_ids and (report_pending_only or paid_only):
+        filtered_leads = []
+        for l in leads:
+            is_done = bool(
+                l.get("report_generated") is True
+                or l.get("report_status") in ("generated", "completed")
+                or bool(l.get("latest_report_snapshot_id"))
+                or bool(l.get("assessment_report_id"))
+                or bool(l.get("bulk_batch_id"))
+            )
+            if not is_done:
+                filtered_leads.append(l)
+        leads = filtered_leads
+
+    if not leads:
+        raise HTTPException(
+            status_code=404,
+            detail="No paid clients with pending reports found. All matching clients already have reports generated."
+        )
+
+    # Always create a brand-new batch for this run
+    now = datetime.now(timezone.utc)
+    batch_id = f"BATCH-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+
+    row_docs = []
+    valid = 0
+    needs_ai = 0
+
+    for idx, lead in enumerate(leads):
+        dob_val = lead.get("date_of_birth") or lead.get("dob") or ""
+        name_val = lead.get("name") or lead.get("full_name") or "Unnamed Client"
+        
+        resume_fid = lead.get("resume_file_id")
+        raw_resume = lead.get("resume_url") or lead.get("resume_path") or lead.get("resume_link") or ""
+        resume_link_val = ""
+        if resume_fid and re.match(r"^[a-fA-F0-9]{24}$", str(resume_fid).strip()):
+            resume_link_val = f"https://api.leamss.com/api/cockpit/resume/{str(resume_fid).strip()}"
+        elif raw_resume:
+            raw_s = str(raw_resume).strip()
+            if re.match(r"^[a-fA-F0-9]{24}$", raw_s):
+                resume_link_val = f"https://api.leamss.com/api/cockpit/resume/{raw_s}"
+                resume_fid = raw_s
+            elif "cockpit/resume/" in raw_s:
+                m_fid = re.search(r"cockpit/resume/([a-fA-F0-9]{24})", raw_s)
+                if m_fid:
+                    resume_link_val = f"https://api.leamss.com/api/cockpit/resume/{m_fid.group(1)}"
+                    resume_fid = m_fid.group(1)
+                else:
+                    resume_link_val = raw_s
+            else:
+                resume_link_val = raw_s
+
+        raw_row = {
+            "name": name_val,
+            "email": lead.get("email") or "",
+            "phone": lead.get("phone") or lead.get("mobile") or "",
+            "dob": dob_val,
+            "qualification": lead.get("latest_qualification") or lead.get("qualification") or "",
+            "experience": lead.get("total_work_experience") or lead.get("experience") or "",
+            "gender": lead.get("gender") or "",
+            "marital_status": lead.get("marital_status") or "",
+            "resume_link": resume_link_val,
+            "anzsco_code": lead.get("occupation_code") or lead.get("anzsco_code") or "",
+        }
+
+        rowmap = {
+            "name": "name", "email": "email", "phone": "phone", "dob": "dob",
+            "qualification": "qualification", "experience": "experience",
+            "gender": "gender", "marital_status": "marital_status",
+            "resume_link": "resume_link", "anzsco_code": "anzsco_code"
+        }
+
+        res = await _parse_and_validate_row(rowmap, pd.Series(raw_row))
+        if resume_fid:
+            res["parsed"]["resume_file_id"] = str(resume_fid)
+        if resume_link_val:
+            res["parsed"]["resume_link"] = resume_link_val
+
+        if res["status"] == "valid":
+            valid += 1
+        elif res["status"] == "needs_ai":
+            needs_ai += 1
+
+        row_docs.append({
+            "id": str(uuid.uuid4()),
+            "batch_id": batch_id,
+            "row_index": idx + 1,
+            "lead_id": lead.get("id"),
+            "resume_file_id": str(resume_fid) if resume_fid else None,
+            "parsed": res["parsed"],
+            "errors": res["errors"],
+            "status": res["status"],
+            "assessment_id": None,
+            "snapshot_id": None,
+            "pdf_file_id": None,
+            "points": None,
+            "created_at": now,
+        })
+
+    if row_docs:
+        await ROWS.insert_many(row_docs)
+
+    batch = {
+        "id": batch_id,
+        "name": batch_name,
+        "status": "ready",
+        "source": "crm_leads",
+        "paid_only": paid_only,
+        "total": len(row_docs),
+        "valid": valid,
+        "invalid": len(row_docs) - valid - needs_ai,
+        "needs_ai": needs_ai,
+        "generated": 0,
+        "failed": 0,
+        "show_eoi_backlog": True,
+        "created_by": current_user["id"],
+        "created_by_email": current_user.get("email"),
+        "created_by_name": current_user.get("name") or current_user.get("email"),
+        "partner_id": current_user.get("partner_id") or (current_user["id"] if (current_user.get("role") == "partner" or current_user.get("rbac_role") == "partner") else None),
+        "created_at": now,
+    }
+    await BATCHES.insert_one(batch)
+
+    return {
+        "batch_id": batch_id,
+        "total": len(row_docs),
+        "valid": valid,
+        "needs_ai": needs_ai,
+        "invalid": len(row_docs) - valid - needs_ai,
+        "appended": len(row_docs),
+    }
+
+
 # ─────────────────────────────────────────────────────────────
 # AI enrich: Resume Link → ANZSCO code (+ fill missing fields)
 # ─────────────────────────────────────────────────────────────
@@ -610,14 +807,80 @@ async def _enrich_from_text(p: Dict[str, Any], text: str) -> Dict[str, Any]:
 
 async def _enrich_one(row: Dict[str, Any]) -> Dict[str, Any]:
     p = dict(row["parsed"])
-    text, err = await fetch_resume_text(p.get("resume_link"))
+    resume_fid = p.get("resume_file_id") or row.get("resume_file_id")
+    resume_link = p.get("resume_link") or row.get("resume_link")
+    text = None
+    err = None
+
+    # 1. If uploaded to GridFS, extract text from GridFS bucket directly
+    if resume_fid:
+        try:
+            stream = await _resume_gridfs.open_download_stream(ObjectId(resume_fid))
+            data = await stream.read()
+            if data:
+                text, err = await extract_text_smart(p.get("resume_filename") or "resume.pdf", data)
+        except Exception as e_fid:
+            logger.warning("Could not read resume from GridFS (id=%s): %s", resume_fid, e_fid)
+
+    # 2. If no GridFS text, fetch from resume_link (Google Drive, Dropbox, public URL, etc.)
+    if not text and resume_link:
+        text, err = await fetch_resume_text(resume_link)
+    
+    if text:
+        return await _enrich_from_text(p, text)
+
+    # Fallback AI enrichment: If resume download was unreadable or unavailable,
+    # match ANZSCO and fill fields using the client's registered qualification, title & experience
+    client_info = []
+    if p.get("qualification_raw"):
+        client_info.append(f"Qualification: {p.get('qualification_raw')}")
+    elif p.get("qualification"):
+        client_info.append(f"Qualification: {p.get('qualification')}")
+    if p.get("experience_total") is not None:
+        client_info.append(f"Work Experience: {p.get('experience_total')} years")
+    if p.get("occupation_title"):
+        client_info.append(f"Role: {p.get('occupation_title')}")
+    if p.get("name"):
+        client_info.append(f"Candidate: {p.get('name')}")
+
+    if client_info and not p.get("anzsco_code"):
+        try:
+            desc = "\n".join(client_info)
+            match = await match_anzsco(db, desc)
+            best = match.get("best")
+            if best and best.get("code"):
+                p["anzsco_code"] = best.get("code")
+                p["occupation_title"] = best.get("title")
+                p["anzsco_source"] = "ai"
+                p["ai_confidence"] = best.get("confidence") or "medium"
+                p["ai_reasoning"] = best.get("reasoning") or "Matched from candidate qualification & experience"
+                p["ai_alternatives"] = match.get("alternatives") or []
+                p["ai_enriched"] = True
+                status, errors = _revalidate_row(p)
+                return {"status": status, "parsed": p, "errors": errors,
+                        "ai_error": None if status == "valid" else "; ".join(errors)}
+        except Exception:
+            pass
+
     if err:
         return {"status": "needs_ai", "parsed": p, "ai_error": err}
-    return await _enrich_from_text(p, text)
+    return {"status": "needs_ai", "parsed": p, "ai_error": "Could not extract resume text"}
 
 
 async def _run_ai_enrich(batch_id: str, user: Dict[str, Any] | None = None):
-    rows = await ROWS.find({"batch_id": batch_id, "status": "needs_ai"}, {"_id": 0}).to_list(100000)
+    # Process needs_ai rows as well as error rows that have a resume link or uploaded file
+    query = {
+        "batch_id": batch_id,
+        "$or": [
+            {"status": "needs_ai"},
+            {"status": "error", "$or": [
+                {"parsed.resume_link": {"$ne": None, "$ne": ""}},
+                {"parsed.resume_file_id": {"$ne": None, "$ne": ""}},
+                {"resume_file_id": {"$ne": None, "$ne": ""}},
+            ]}
+        ]
+    }
+    rows = await ROWS.find(query, {"_id": 0}).to_list(100000)
     if not rows:
         await BATCHES.update_one({"id": batch_id}, {"$set": {"status": "ready", "ai_heartbeat": None}})
         return
@@ -715,7 +978,18 @@ async def ai_enrich(batch_id: str, current_user: dict = Depends(get_current_user
     if batch.get("status") == "enriching" and not _enrich_is_stale(batch):
         raise HTTPException(status_code=400, detail="AI detection is already running")
     # status is 'enriching' but stale (task died on a restart) → safe to resume
-    pending = await ROWS.count_documents({"batch_id": batch_id, "status": "needs_ai"})
+    query = {
+        "batch_id": batch_id,
+        "$or": [
+            {"status": "needs_ai"},
+            {"status": "error", "$or": [
+                {"parsed.resume_link": {"$ne": None, "$ne": ""}},
+                {"parsed.resume_file_id": {"$ne": None, "$ne": ""}},
+                {"resume_file_id": {"$ne": None, "$ne": ""}},
+            ]}
+        ]
+    }
+    pending = await ROWS.count_documents(query)
     if pending == 0:
         raise HTTPException(status_code=400, detail="No rows need AI ANZSCO detection")
     await BATCHES.update_one({"id": batch_id}, {"$set": {
@@ -1320,6 +1594,29 @@ async def _generate_row(row: Dict[str, Any], batch: Dict[str, Any], user: Dict[s
         "pdf_file_id": str(file_id), "points": points, "cost_estimator": cost_estimator,
         "eligibility": eligibility, "generated_at": now,
     }})
+
+    # Mark corresponding CRM lead record as report generated
+    lead_query = []
+    if row.get("lead_id"):
+        lead_query.append({"id": row.get("lead_id")})
+    if p.get("email"):
+        em_str = str(p.get("email")).strip()
+        lead_query.append({"email": em_str})
+        lead_query.append({"email": {"$regex": f"^{re.escape(em_str)}$", "$options": "i"}})
+    if lead_query:
+        await db["leads"].update_many(
+            {"$or": lead_query},
+            {"$set": {
+                "report_generated": True,
+                "report_status": "generated",
+                "report_generated_at": now,
+                "latest_report_snapshot_id": snapshot_id,
+                "assessment_report_id": snapshot_id,
+                "bulk_batch_id": batch["id"],
+                "bulk_row_id": row["id"],
+                "assessment_id": assessment_id,
+            }}
+        )
     return True
 
 
@@ -1579,13 +1876,18 @@ class MailSenderRequest(BaseModel):
     name: str
     email: str
     active: bool = True
+    app_password: Optional[str] = None
 
 
 @router.get("/mail-senders")
 async def list_mail_senders(current_user: dict = Depends(get_current_user)):
     if not _can(current_user):
         raise HTTPException(status_code=403, detail="Not authorised")
-    return await MAIL_SENDERS.find({}, {"_id": 0}).sort("name", 1).to_list(1000)
+    senders = await MAIL_SENDERS.find({}, {"_id": 0}).sort("name", 1).to_list(1000)
+    for s in senders:
+        if s.get("app_password"):
+            s["has_app_password"] = True
+    return senders
 
 
 @router.post("/mail-senders")
@@ -1600,13 +1902,16 @@ async def add_mail_sender(req: MailSenderRequest, current_user: dict = Depends(g
         raise HTTPException(status_code=400, detail=f"{email} is already in the mailbox list.")
     dom = gmail_domain()
     domain_ok = (not dom) or email.endswith("@" + dom)
+    app_pw = (req.app_password or "").replace(" ", "").strip() if getattr(req, "app_password", None) else ""
     doc = {
         "id": str(uuid.uuid4()), "name": name, "email": email, "active": bool(req.active),
         "domain_ok": domain_ok, "created_at": datetime.now(timezone.utc), "created_by": current_user.get("email"),
     }
+    if app_pw:
+        doc["app_password"] = app_pw
     await MAIL_SENDERS.insert_one(dict(doc))
     doc.pop("_id", None)
-    return {"ok": True, "sender": {k: v for k, v in doc.items() if k != "created_at"}, "domain_warning": (not domain_ok)}
+    return {"ok": True, "sender": {k: v for k, v in doc.items() if k not in ("created_at", "app_password")}, "domain_warning": (not domain_ok)}
 
 
 @router.patch("/mail-senders/{sender_id}")
@@ -1618,6 +1923,8 @@ async def update_mail_sender(sender_id: str, req: dict, current_user: dict = Dep
         updates["name"] = str(req["name"]).strip()
     if "active" in req:
         updates["active"] = bool(req["active"])
+    if "app_password" in req and req["app_password"] is not None:
+        updates["app_password"] = str(req["app_password"]).replace(" ", "").strip()
     if not updates:
         raise HTTPException(status_code=400, detail="Nothing to update.")
     res = await MAIL_SENDERS.update_one({"id": sender_id}, {"$set": updates})
@@ -1638,13 +1945,119 @@ async def delete_mail_sender(sender_id: str, current_user: dict = Depends(get_cu
 async def get_batch(batch_id: str, current_user: dict = Depends(get_current_user)):
     if not _can(current_user):
         raise HTTPException(status_code=403, detail="Not authorised")
-    batch = await BATCHES.find_one({"id": batch_id}, {"_id": 0})
+    clean_id = (batch_id or "").strip()
+    batch = await BATCHES.find_one({
+        "$or": [
+            {"id": clean_id},
+            {"id": f"BATCH-{clean_id}"},
+            {"id": clean_id.replace("BATCH-", "")},
+            {"id": {"$regex": f"^{re.escape(clean_id)}$", "$options": "i"}},
+            {"batch_name": {"$regex": re.escape(clean_id), "$options": "i"}},
+        ]
+    }, {"_id": 0})
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
     if not _can_access_batch(batch, current_user):
         raise HTTPException(status_code=403, detail="Not authorised to view this batch")
-    rows = await ROWS.find({"batch_id": batch_id}, {"_id": 0}).sort("row_index", 1).to_list(100000)
+    actual_batch_id = batch["id"]
+    rows = await ROWS.find({"$or": [{"batch_id": actual_batch_id}, {"batch_id": clean_id}]}, {"_id": 0}).sort("row_index", 1).to_list(100000)
+
+    # Auto-synchronize batch counts with actual row states
+    generated_count = sum(1 for r in rows if r.get("status") == "generated")
+    valid_count = sum(1 for r in rows if r.get("status") == "valid")
+    needs_ai_count = sum(1 for r in rows if r.get("status") == "needs_ai")
+    error_count = sum(1 for r in rows if r.get("status") == "error")
+
+    # Normalize resume_link and resume_file_id on all returned rows
+    for r in rows:
+        p = r.get("parsed") or {}
+        rfid = p.get("resume_file_id") or r.get("resume_file_id")
+        rlink = p.get("resume_link") or r.get("resume_link") or ""
+        if rfid and re.match(r"^[a-fA-F0-9]{24}$", str(rfid).strip()):
+            p["resume_link"] = f"https://api.leamss.com/api/cockpit/resume/{str(rfid).strip()}"
+            p["resume_file_id"] = str(rfid).strip()
+        elif rlink:
+            rlink_s = str(rlink).strip()
+            if re.match(r"^[a-fA-F0-9]{24}$", rlink_s):
+                p["resume_link"] = f"https://api.leamss.com/api/cockpit/resume/{rlink_s}"
+                p["resume_file_id"] = rlink_s
+            elif "cockpit/resume" in rlink_s:
+                m = re.search(r"[a-fA-F0-9]{24}", rlink_s)
+                if m:
+                    p["resume_link"] = f"https://api.leamss.com/api/cockpit/resume/{m.group(0)}"
+                    p["resume_file_id"] = m.group(0)
+
+    if batch.get("generated") != generated_count or batch.get("valid") != valid_count or batch.get("total") != len(rows):
+        batch["generated"] = generated_count
+        batch["valid"] = valid_count
+        batch["needs_ai"] = needs_ai_count
+        batch["invalid"] = error_count
+        batch["total"] = len(rows)
+        await BATCHES.update_one(
+            {"id": batch_id},
+            {"$set": {"generated": generated_count, "valid": valid_count, "needs_ai": needs_ai_count, "invalid": error_count, "total": len(rows)}}
+        )
     return {"batch": batch, "rows": rows}
+
+
+@router.delete("/row/{row_id}")
+async def delete_row(row_id: str, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    row = await ROWS.find_one({"id": row_id})
+    if not row:
+        raise HTTPException(status_code=404, detail="Row not found")
+    batch_id = row.get("batch_id")
+    await ROWS.delete_one({"id": row_id})
+    if batch_id:
+        total = await ROWS.count_documents({"batch_id": batch_id})
+        valid = await ROWS.count_documents({"batch_id": batch_id, "status": "valid"})
+        needs_ai = await ROWS.count_documents({"batch_id": batch_id, "status": "needs_ai"})
+        invalid = await ROWS.count_documents({"batch_id": batch_id, "status": "error"})
+        generated = await ROWS.count_documents({"batch_id": batch_id, "status": "generated"})
+        await BATCHES.update_one(
+            {"id": batch_id},
+            {"$set": {"total": total, "valid": valid, "needs_ai": needs_ai, "invalid": invalid, "generated": generated}}
+        )
+    return {"ok": True, "deleted_row_id": row_id}
+
+
+@router.post("/{batch_id}/clear-generated")
+async def clear_generated_rows(batch_id: str, current_user: dict = Depends(get_current_user)):
+    """Remove already-generated rows from this bulk batch so only pending/unprocessed rows remain."""
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    res = await ROWS.delete_many({"batch_id": batch_id, "status": "generated"})
+    total = await ROWS.count_documents({"batch_id": batch_id})
+    valid = await ROWS.count_documents({"batch_id": batch_id, "status": "valid"})
+    needs_ai = await ROWS.count_documents({"batch_id": batch_id, "status": "needs_ai"})
+    invalid = await ROWS.count_documents({"batch_id": batch_id, "status": "error"})
+    generated = await ROWS.count_documents({"batch_id": batch_id, "status": "generated"})
+    await BATCHES.update_one(
+        {"id": batch_id},
+        {"$set": {"total": total, "valid": valid, "needs_ai": needs_ai, "invalid": invalid, "generated": generated}}
+    )
+    return {"ok": True, "removed_count": res.deleted_count, "remaining_total": total}
+
+
+@router.post("/purge-all-generated")
+async def purge_all_generated(current_user: dict = Depends(get_current_user)):
+    """Remove all already-generated rows across all bulk batches so working queues only have pending rows."""
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    res = await ROWS.delete_many({"status": "generated"})
+    async for b in BATCHES.find({}):
+        bid = b["id"]
+        total = await ROWS.count_documents({"batch_id": bid})
+        valid = await ROWS.count_documents({"batch_id": bid, "status": "valid"})
+        needs_ai = await ROWS.count_documents({"batch_id": bid, "status": "needs_ai"})
+        invalid = await ROWS.count_documents({"batch_id": bid, "status": "error"})
+        generated = await ROWS.count_documents({"batch_id": bid, "status": "generated"})
+        await BATCHES.update_one(
+            {"id": bid},
+            {"$set": {"total": total, "valid": valid, "needs_ai": needs_ai, "invalid": invalid, "generated": generated}}
+        )
+    return {"ok": True, "deleted": res.deleted_count}
 
 
 @router.delete("/{batch_id}")
@@ -1859,15 +2272,42 @@ async def get_resume_file(row_id: str, current_user: dict = Depends(get_current_
     if not _can(current_user):
         raise HTTPException(status_code=403, detail="Not authorised")
     row = await ROWS.find_one({"id": row_id})
-    if not row or not (row.get("parsed") or {}).get("resume_file_id"):
+    if not row:
+        raise HTTPException(status_code=404, detail="Row not found")
+    p = row.get("parsed") or {}
+    fid = p.get("resume_file_id") or row.get("resume_file_id")
+    if not fid:
+        rlink = p.get("resume_link") or row.get("resume_link") or ""
+        m = re.search(r"[a-fA-F0-9]{24}", rlink)
+        if m:
+            fid = m.group(0)
+    if not fid:
         raise HTTPException(status_code=404, detail="No uploaded resume for this client")
-    p = row["parsed"]
-    stream = await _resume_gridfs.open_download_stream(ObjectId(p["resume_file_id"]))
-    data = await stream.read()
-    ct = (stream.metadata or {}).get("contentType") or "application/octet-stream"
-    return StreamingResponse(io.BytesIO(data), media_type=ct, headers={
-        "Content-Disposition": f'inline; filename="{p.get("resume_filename") or "resume"}"',
-    })
+
+    try:
+        oid = ObjectId(str(fid).strip())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid file ID")
+
+    for bucket_name in ("bulk_resumes", "resume_files", "fs", "resumes", "lead_resumes"):
+        try:
+            g_bucket = AsyncIOMotorGridFSBucket(db, bucket_name=bucket_name)
+            stream = await g_bucket.open_download_stream(oid)
+            data = await stream.read()
+            if data:
+                filename = stream.filename or p.get("resume_filename") or "resume.pdf"
+                ct = (stream.metadata or {}).get("contentType") or "application/pdf"
+                if filename.lower().endswith(".pdf"):
+                    ct = "application/pdf"
+                elif filename.lower().endswith(".docx"):
+                    ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                return StreamingResponse(io.BytesIO(data), media_type=ct, headers={
+                    "Content-Disposition": f'inline; filename="{filename}"',
+                })
+        except Exception:
+            continue
+
+    raise HTTPException(status_code=404, detail="Resume file not found in storage")
 
 
 class SuggestCodesRequest(BaseModel):
@@ -2149,6 +2589,805 @@ async def email_row(row_id: str, req: RowEmailRequest, current_user: dict = Depe
             "resume_attached": meta.get("resume_attached"), "resume_error": meta.get("resume_error")}
 
 
+DEFAULT_WHATSAPP_RESUME_TEXT = (
+    "🌟 *LEAMSS — Australia PR Pre-Assessment*\n\n"
+    "Dear {name},\n\n"
+    "We're excited to prepare your personalised Australia PR Pre-Assessment. To complete it accurately, our team needs your latest resume / CV. It only takes a minute — just click the secure link below and upload your resume.\n\n"
+    "📄 *Upload your resume securely:*\n"
+    "{upload_url}\n\n"
+    "*What Happens Next:*\n"
+    "1️⃣ Click the link and upload your resume (PDF or Word).\n"
+    "2️⃣ Our team matches your best ANZSCO occupation.\n"
+    "3️⃣ You receive your personalised Pre-Assessment report.\n\n"
+    "Warm Regards,\n"
+    "LEAMSS Migration Team"
+)
+
+DEFAULT_WHATSAPP_ELIGIBLE_TEXT = (
+    "Hello {name}! 🎉\n"
+    "Congratulations! Your Australia PR Profile Pre-Assessment outcome is POSITIVE. 🇦🇺✨\n\n"
+    "📋 Occupation: {occupation}\n"
+    "🏆 Score: {points} points\n"
+    "🎯 Recommended Pathway: Subclass {best_subclass}\n\n"
+    "📧 For Registration ID: Please check your registered email.\n\n"
+    "📄 Your official 23-page Pre-Assessment Report, Service Level Agreement (SLA) & documents are attached.\n\n"
+    "🌐 Explore LEAMSS: https://leamss.com\n\n"
+    "✨ NAVRATRI SPECIAL IMMIGRATION OFFER\n"
+    "Take the next step towards Australia with our exclusive offer.\n"
+    "🎁 Special Offer: {special_offer}\n\n"
+    "🎟️ NAVRATRI LUCKY DRAW\n"
+    "Pay on or before 10 Oct 2026 to enter our Lucky Draw.\n"
+    "🌟 1 lucky participant gets LEAMSS processing fees completely FREE!\n\n"
+    "💳 Make Full Payment:\n"
+    "https://pages.razorpay.com/pl_TaKUWTnoEJNqUt/view\n\n"
+    "🏦 International Bank Details:\n"
+    "https://leamss.com/pay-now\n\n"
+    "LEAMSS Immigration — Your Success, Our Dream."
+)
+
+DEFAULT_WHATSAPP_NOT_ELIGIBLE_TEXT = (
+    "📄 Australia PR Pre-Assessment Outcome — NON-ELIGIBLE ⚠️\n\n"
+    "Hello {name},\n\n"
+    "Thank you for evaluating your Australia PR profile with LEAMSS for {occupation} (ANZSCO {code}).\n\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "📊 ASSESSMENT SUMMARY\n"
+    "• 🎯 Nominated Occupation: {occupation} ({code})\n"
+    "• 📈 Your Indicative Score: {points} Points\n"
+    "• 🏁 Pass Mark Required: {pass_mark} Points\n"
+    "• 📑 Current Status: NON-ELIGIBLE (Points Below 65 Threshold)\n"
+    "━━━━━━━━━━━━━━━━━━━━\n\n"
+    "💡 RECOMMENDED IMPROVEMENT ROADMAP:\n"
+    "{improvements}\n"
+    "━━━━━━━━━━━━━━━━━━━━\n\n"
+    "📄 ATTACHED DOCUMENTS\n"
+    "📎 Official Pre-Assessment Report: Detailed 23-page points evaluation & roadmap attached.\n"
+    "📎 Candidate Resume: Your assessed Resume / CV attached for your reference.\n\n"
+    "💬 Reply directly to this chat if you have any questions.\n\n"
+    "Warm Regards,\n"
+    "LEAMSS Migration Team\n"
+    "LEAMSS Immigration — Your Success, Our Dream.\n"
+    "🌐 https://leamss.com · 📞 +91 77188 82427"
+)
+
+
+def _render_row_whatsapp_text(row: Dict[str, Any], tmpl_body: str, upload_url: Optional[str] = None) -> str:
+    p = row.get("parsed") or {}
+    points = row.get("points") or {}
+    best_pts = max([points.get("189") or 0, points.get("190") or 0, points.get("491") or 0, 0])
+    subclass = "189" if (points.get("189") or 0) >= 65 else ("190" if (points.get("190") or 0) >= 65 else "491")
+    rep_url = f"https://app.leamss.com/sales/report/{row.get('id')}"
+    name = p.get("name") or "Applicant"
+    occ = p.get("occupation_title") or "Your Nominated Occupation"
+    code = p.get("anzsco_code") or ""
+    cname = p.get("consultant_name") or "LEAMSS Migration Team"
+
+    # Extract diagnostic reasons and improvement plan
+    verdict = row.get("verdict")
+    if not verdict:
+        try:
+            from core.eligibility import classify_eligibility
+            verdict = classify_eligibility(p, points)
+        except Exception:
+            verdict = {}
+
+    reasons_list = verdict.get("reasons") or []
+    improvements_list = verdict.get("improvements") or []
+
+    if reasons_list:
+        reasons_text = "\n".join([f"• {r}" for r in reasons_list[:2]])
+    else:
+        reasons_text = f"• Current points score ({best_pts} pts) is below the required 65-point pass mark."
+
+    if improvements_list:
+        # Keep top 2 concise steps to guarantee total message fits under 900 chars
+        clean_steps = []
+        for i, imp in enumerate(improvements_list[:2]):
+            short_imp = imp.split(". ")[0] if len(imp) > 120 else imp
+            clean_steps.append(f"🔹 *Step {i+1}:* {short_imp}")
+        improvements_text = "\n\n".join(clean_steps)
+    else:
+        improvements_text = (
+            "🔹 *Step 1: English Language (+10 to +20 Pts)*\n"
+            "   Superior English (PTE 79+) provides +20 points.\n\n"
+            "🔹 *Step 2: State / Regional Nomination (+5 to +15 Pts)*\n"
+            "   State nomination adds +5 (190) or +15 (491) points."
+        )
+
+    replacements = {
+        "{name}": name,
+        "{client_name}": name,
+        "{occupation}": occ,
+        "{code}": code,
+        "{points}": str(best_pts),
+        "{best_subclass}": "189, 190, 491",
+        "{pass_mark}": "65",
+        "{report_url}": rep_url,
+        "{upload_url}": upload_url or "",
+        "{resume_upload_url}": upload_url or "",
+        "{resume_url}": upload_url or "",
+        "{consultant_name}": cname,
+        "{company}": "LEAMSS",
+        "{phone}": "+91 77188 82427",
+        "{special_offer}": str(row.get("offer_code") or row.get("special_offer") or "Lucky Draw Entry"),
+        "{reasons}": reasons_text,
+        "{improvements}": improvements_text,
+        "{calendly_link}": "https://calendly.com/leamss",
+        "{assessment_id}": str(row.get("assessment_id") or row.get("id") or "LEAMSS-PR")[:25],
+        "{offer_badge}": "Special Enrolment Offer",
+        "{offer_price}": "₹80,000 + 18% GST",
+        "{offer_regular_fee}": "₹1,55,000 + 18% GST",
+        "{offer_savings}": "You Save ₹75,000",
+        "{offer_valid_till}": "10 October 2026",
+        "{payment_link}": "https://pages.razorpay.com/pl_TaKUWTnoEJNqUt/view",
+        "{upi_id}": "7738352427@okbizaxis",
+    }
+    out = tmpl_body
+    for k, v in replacements.items():
+        out = out.replace(k, str(v))
+    return out
+
+
+def _has_phone(row: Dict[str, Any]) -> Optional[str]:
+    p = row.get("parsed") or {}
+    phone = (p.get("phone") or row.get("phone") or "").strip()
+    clean = normalize_phone_number(phone)
+    return clean if clean else None
+
+
+async def _send_row_whatsapp(
+    row: Dict[str, Any],
+    to_phone: str,
+    template_id: Optional[str] = None,
+    custom_text: Optional[str] = None,
+    attach_report: Optional[bool] = True,
+    attach_sla: Optional[bool] = True,
+    attach_qr: Optional[bool] = True,
+    attach_resume: Optional[bool] = True,
+):
+    clean_phone = normalize_phone_number(to_phone)
+    if not clean_phone:
+        raise ValueError("Invalid phone number")
+
+    p = row.get("parsed") or {}
+    name = p.get("name") or "Applicant"
+    occ = p.get("occupation_title") or ""
+    code = p.get("anzsco_code") or ""
+    points = row.get("points") or {}
+    if isinstance(points, dict):
+        p189 = points.get("189") or 0
+        p190 = points.get("190") or 0
+        p491 = points.get("491") or 0
+        best_pts = max([p189, p190, p491, 0])
+    elif isinstance(points, (int, float)):
+        best_pts = points
+    else:
+        best_pts = 0
+
+    subclass = "189" if (isinstance(points, dict) and (points.get("189") or 0) >= 65) else ("190" if (isinstance(points, dict) and (points.get("190") or 0) >= 65) else "491")
+    rep_url = f"https://app.leamss.com/sales/report/{row.get('id')}"
+
+    bucket = bucket_for_row(row)
+    is_resume = (bucket == "needs_resume" or row.get("status") in ("needs_ai", "error"))
+    is_not_eligible = (not is_resume) and (bucket in ("improvable", "ineligible") or best_pts < 65 or not row.get("is_eligible", True))
+    is_eligible = (not is_resume) and (not is_not_eligible)
+
+    upload_url = None
+    if is_resume:
+        token = row.get("resume_token")
+        if not token:
+            token = uuid.uuid4().hex
+            await ROWS.update_one({"id": row["id"]}, {"$set": {"resume_token": token}})
+        upload_url = _resume_upload_url(token)
+
+    # Resolve attachments based on category
+    if is_resume:
+        attach_report_flag = False
+        attach_sla_flag = False
+        attach_qr_flag = False
+        attach_resume_flag = False
+    elif is_not_eligible:
+        attach_report_flag = True if attach_report is None else bool(attach_report)
+        attach_sla_flag = False
+        attach_qr_flag = False
+        attach_resume_flag = True if attach_resume is None else bool(attach_resume)
+    else:
+        attach_report_flag = True if attach_report is None else bool(attach_report)
+        attach_sla_flag = True if attach_sla is None else bool(attach_sla)
+        attach_qr_flag = True if attach_qr is None else bool(attach_qr)
+        attach_resume_flag = True if attach_resume is None else bool(attach_resume)
+
+    custom_t = None
+    msg_text = ""
+
+    if custom_text and custom_text.strip():
+        msg_text = _render_row_whatsapp_text(row, custom_text.strip(), upload_url)
+    elif template_id:
+        custom_t = await db["whatsapp_templates"].find_one({"id": template_id})
+        if custom_t:
+            t_cat = custom_t.get("category")
+            # If batch selected eligible template but this candidate is not eligible, switch to not-eligible template
+            if is_not_eligible and t_cat == "eligible":
+                default_ne = await db["whatsapp_templates"].find_one({"category": "not_eligible", "is_default": True}) or await db["whatsapp_templates"].find_one({"category": "not_eligible"})
+                if default_ne:
+                    msg_text = _render_row_whatsapp_text(row, default_ne.get("body") or "", upload_url)
+                else:
+                    msg_text = _render_row_whatsapp_text(row, DEFAULT_WHATSAPP_NOT_ELIGIBLE_TEXT, upload_url)
+            elif is_resume and t_cat != "resume":
+                default_res = await db["whatsapp_templates"].find_one({"category": "resume", "is_default": True}) or await db["whatsapp_templates"].find_one({"category": "resume"})
+                if default_res:
+                    msg_text = _render_row_whatsapp_text(row, default_res.get("body") or "", upload_url)
+                else:
+                    msg_text = _render_row_whatsapp_text(row, DEFAULT_WHATSAPP_RESUME_TEXT, upload_url)
+            else:
+                msg_text = _render_row_whatsapp_text(row, custom_t.get("body") or "", upload_url)
+                if "attach_report" in custom_t and not is_resume:
+                    attach_report_flag = bool(custom_t["attach_report"])
+                if "attach_sla" in custom_t and is_eligible:
+                    attach_sla_flag = bool(custom_t["attach_sla"])
+                if "attach_qr" in custom_t and is_eligible:
+                    attach_qr_flag = bool(custom_t["attach_qr"])
+                if "attach_resume" in custom_t and not is_resume:
+                    attach_resume_flag = bool(custom_t["attach_resume"])
+
+    if not msg_text:
+        cat = "resume" if is_resume else ("not_eligible" if is_not_eligible else "eligible")
+        default_t = await db["whatsapp_templates"].find_one({"category": cat, "is_default": True})
+        if not default_t:
+            default_t = await db["whatsapp_templates"].find_one({"category": cat})
+        if default_t:
+            msg_text = _render_row_whatsapp_text(row, default_t.get("body") or "", upload_url)
+            if "attach_report" in default_t and not is_resume:
+                attach_report_flag = bool(default_t["attach_report"])
+            if "attach_sla" in default_t and is_eligible:
+                attach_sla_flag = bool(default_t["attach_sla"])
+            if "attach_qr" in default_t and is_eligible:
+                attach_qr_flag = bool(default_t["attach_qr"])
+            if "attach_resume" in default_t and not is_resume:
+                attach_resume_flag = bool(default_t["attach_resume"])
+        else:
+            if cat == "resume":
+                msg_text = _render_row_whatsapp_text(row, DEFAULT_WHATSAPP_RESUME_TEXT, upload_url)
+                attach_report_flag = False
+            elif cat == "not_eligible":
+                msg_text = _render_row_whatsapp_text(row, DEFAULT_WHATSAPP_NOT_ELIGIBLE_TEXT, upload_url)
+            else:
+                msg_text = _render_row_whatsapp_text(row, DEFAULT_WHATSAPP_ELIGIBLE_TEXT, upload_url)
+
+    from routers.email_settings import get_settings, read_asset_bytes
+    from core.report_email import get_resume_attachment
+    s = await get_settings()
+
+    api_base_origin = (
+        os.environ.get("BACKEND_PUBLIC_URL")
+        or os.environ.get("BACKEND_URL")
+        or os.environ.get("REACT_APP_BACKEND_URL")
+        or ""
+    ).strip().rstrip("/")
+    if not api_base_origin or "localhost" in api_base_origin or "127.0.0.1" in api_base_origin:
+        api_base_origin = "https://api.leamss.com"
+
+    pdf_report_url = None
+    pdf_bytes = None
+    rep_fname = f"PreAssessment_{re.sub(r'[^A-Za-z0-9_-]', '_', (row.get('parsed') or {}).get('name') or 'Client')[:30]}.pdf"
+
+    if attach_report_flag and row.get("pdf_file_id"):
+        pdf_report_url = f"{api_base_origin}/api/bulk-assessments/public/row/{row['id']}/report.pdf"
+        try:
+            stream = await _gridfs.open_download_stream(ObjectId(row["pdf_file_id"]))
+            pdf_bytes = await stream.read()
+        except Exception as e:
+            logger.warning(f"Could not read PDF from GridFS: {e}")
+
+    sla_url = f"{api_base_origin}/api/email-settings/asset/sla" if attach_sla_flag else None
+    qr_url = f"{api_base_origin}/api/email-settings/asset/qr" if attach_qr_flag else None
+
+    # Check candidate resume availability
+    has_resume = bool(
+        p.get("resume_file_id")
+        or row.get("resume_file_id")
+        or p.get("resume_link")
+        or row.get("resume_link")
+    )
+    resume_stream_url = f"{api_base_origin}/api/bulk-assessments/public/row/{row['id']}/resume" if (attach_resume_flag and has_resume) else None
+
+    cfg = await get_whatsapp_config()
+    is_twilio_mode = cfg.get("provider") == "twilio" or cfg.get("is_twilio")
+
+    from routers.whatsapp_chat import is_in_24h_window, set_pending_flow
+    from core.whatsapp_service import (
+        send_whatsapp_text,
+        send_whatsapp_document_by_url,
+        send_whatsapp_image_by_url,
+        send_whatsapp_document_by_id,
+        send_whatsapp_image_by_id,
+        upload_whatsapp_media,
+    )
+
+    has_active_session = await is_in_24h_window(clean_phone)
+    dispatched_attachments = []
+
+    if is_twilio_mode:
+        sent_direct = False
+        if has_active_session:
+            try:
+                res = await send_whatsapp_text(
+                    to_phone=clean_phone,
+                    text=msg_text,
+                    client_name=name,
+                )
+                sent_direct = True
+
+                # 1. Report PDF
+                if attach_report_flag and pdf_report_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        await send_whatsapp_document_by_url(
+                            to_phone=clean_phone,
+                            document_url=pdf_report_url,
+                            filename=rep_fname,
+                            caption=f"📄 Pre-Assessment Report — {name}",
+                        )
+                        dispatched_attachments.append("report_pdf")
+                    except Exception as e_pdf:
+                        logger.warning("Failed to dispatch Report PDF in bulk row: %s", e_pdf)
+
+                # 2. SLA PDF (Eligible only)
+                if attach_sla_flag and sla_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        sla_fname = s.get("sla_filename") or "LEAMSS-Service-Level-Agreement.pdf"
+                        await send_whatsapp_document_by_url(
+                            to_phone=clean_phone,
+                            document_url=sla_url,
+                            filename=sla_fname,
+                            caption="📑 Official Service Level Agreement (SLA) — LEAMSS",
+                        )
+                        dispatched_attachments.append("sla_pdf")
+                    except Exception as e_sla:
+                        logger.warning("Failed to dispatch SLA PDF in bulk row: %s", e_sla)
+
+                # 3. Payment QR Image (Eligible only)
+                if attach_qr_flag and qr_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        await send_whatsapp_image_by_url(
+                            to_phone=clean_phone,
+                            image_url=qr_url,
+                            caption="💳 LEAMSS Official Payment QR & Banking Details",
+                        )
+                        dispatched_attachments.append("payment_qr")
+                    except Exception as e_qr:
+                        logger.warning("Failed to dispatch QR image in bulk row: %s", e_qr)
+
+                # 4. Candidate Resume
+                if attach_resume_flag and resume_stream_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        r_name = p.get("resume_filename") or f"{name.replace(' ', '_')}_Resume.pdf"
+                        await send_whatsapp_document_by_url(
+                            to_phone=clean_phone,
+                            document_url=resume_stream_url,
+                            filename=r_name,
+                            caption=f"📄 Candidate Resume — {name}",
+                        )
+                        dispatched_attachments.append("resume_file")
+                    except Exception as e_res:
+                        logger.warning("Failed to dispatch resume in bulk row: %s", e_res)
+            except Exception as e_direct:
+                err_s = str(e_direct)
+                if "24-hour" in err_s or "63016" in err_s or "Outside" in err_s:
+                    logger.info("Direct send failed (session closed); falling back to cold template: %s", err_s)
+                    has_active_session = False
+                else:
+                    raise
+
+        if not has_active_session and not sent_direct:
+            # ── COLD OUTREACH / OUTSIDE 24H: Send Approved Twilio Permission Template ──
+            if is_resume:
+                # Resume Request Flow
+                row_token = str(row.get("resume_token") or row.get("id") or "LEAMSS-PR")[:25]
+                full_resume_url = upload_url or f"https://app.leamss.com/upload-resume/{row_token}"
+                await set_pending_flow(
+                    clean_phone,
+                    flow="resume_request",
+                    client_name=name,
+                    extra_data={
+                        "resume_url": full_resume_url,
+                        "selected_msg": msg_text,
+                        "row_id": str(row.get("id")),
+                    },
+                )
+                try:
+                    # 1. Primary Approved UTILITY CTA Template (resume_upload_request_v3) with Upload Resume button
+                    res = await send_whatsapp_text(
+                        to_phone=clean_phone,
+                        text=msg_text,
+                        client_name=name,
+                        content_sid="HX2cfa67abc427c31cc5a93e5c9ddea0fd",
+                        content_variables={"1": name, "2": row_token},
+                    )
+                except Exception as e_res_tmpl:
+                    logger.warning("Bulk resume template dispatch HX2cfa failed: %s; trying HXf719...", e_res_tmpl)
+                    try:
+                        # 2. Approved UTILITY CTA Template v2
+                        res = await send_whatsapp_text(
+                            to_phone=clean_phone,
+                            text=msg_text,
+                            client_name=name,
+                            content_sid="HXf719452bc0939b9cad2d509bb95af6cc",
+                            content_variables={"1": name, "2": row_token},
+                        )
+                    except Exception as e_res_tmpl2:
+                        logger.warning("Bulk resume template HXf719 failed: %s; trying text util...", e_res_tmpl2)
+                        try:
+                            res = await send_whatsapp_text(
+                                to_phone=clean_phone,
+                                text=f"Please upload your resume: https://app.leamss.com/upload-resume/{row_token}",
+                                client_name=name,
+                                content_sid="HXecdec14cc27a0857c49274c92f26d366",
+                                content_variables={"1": name, "2": f"https://app.leamss.com/upload-resume/{row_token}"},
+                            )
+                        except Exception:
+                            res = await send_whatsapp_text(to_phone=clean_phone, text=msg_text, client_name=name)
+
+            elif is_not_eligible:
+                # Not-Eligible / Improvement Plan Flow
+                ref_id = str(row.get("assessment_id") or row.get("id") or "LEAMSS-PR")[:25]
+                occ_title = str(occ or "Australia PR")
+                await set_pending_flow(
+                    clean_phone,
+                    flow="send_not_eligible_report",
+                    client_name=name,
+                    extra_data={
+                        "report_url": rep_url,
+                        "pdf_url": pdf_report_url if attach_report_flag else None,
+                        "sla_url": None,
+                        "qr_url": None,
+                        "resume_url": resume_stream_url if (attach_resume_flag and has_resume) else None,
+                        "selected_msg": msg_text,
+                        "points": str(best_pts),
+                        "occ": str(occ or "Australia PR"),
+                        "is_not_eligible": True,
+                        "row_id": str(row.get("id")),
+                    },
+                )
+
+                try:
+                    res = await send_whatsapp_text(
+                        to_phone=clean_phone,
+                        text=msg_text,
+                        client_name=name,
+                        content_sid="HX8760730e0b3b3a1a839ab18ba60dd7c9",
+                        content_variables={
+                            "1": name,
+                            "2": ref_id,
+                            "3": f"Score: {best_pts} pts (Pass mark 65) — Review report & improvement plan: {rep_url}",
+                        },
+                    )
+                except Exception as e_ne_tmpl:
+                    logger.warning("Not-eligible template dispatch with HX876 failed in bulk row: %s", e_ne_tmpl)
+                    try:
+                        res = await send_whatsapp_text(
+                            to_phone=clean_phone,
+                            text=msg_text,
+                            client_name=name,
+                            content_sid="HXa15807ac345260f5645e9c463c8c1c6a",
+                            content_variables={
+                                "1": name,
+                                "2": f"Your Pre-Assessment Outcome ({occ_title} — {best_pts} pts) is ready. View report & improvement pathway: {rep_url}",
+                            },
+                        )
+                    except Exception as e_ne_tmpl2:
+                        logger.warning("Not-eligible template dispatch with HXa15 failed in bulk row: %s", e_ne_tmpl2)
+                        try:
+                            res = await send_whatsapp_text(
+                                to_phone=clean_phone,
+                                text=msg_text,
+                                client_name=name,
+                                content_sid="HX3cfb2f82a63a8e2cf3267cdb1a441195",
+                                content_variables={
+                                    "1": name,
+                                    "2": ref_id,
+                                    "3": occ_title,
+                                    "4": str(best_pts),
+                                },
+                            )
+                        except Exception:
+                            try:
+                                res = await send_whatsapp_text(
+                                    to_phone=clean_phone,
+                                    text=msg_text,
+                                    client_name=name,
+                                    content_sid="HXecdec14cc27a0857c49274c92f26d366",
+                                    content_variables={"1": name, "2": ref_id},
+                                )
+                            except Exception:
+                                from core.whatsapp_service import send_whatsapp_interactive_buttons
+                                try:
+                                    res = await send_whatsapp_interactive_buttons(
+                                        to_phone=clean_phone,
+                                        body_text=f"Hello {name},\n\nYour Australia PR profile evaluation summary is ready.\n\nClick below to view your full diagnostic report and improvement pathways:",
+                                        buttons=[
+                                            {"id": "btn_send_report", "title": "View Report"},
+                                        ],
+                                        header_text="LEAMSS — Assessment Outcome",
+                                        footer_text="Ladhani Education & Migration Services",
+                                        client_name=name,
+                                    )
+                                except Exception:
+                                    res = await send_whatsapp_text(to_phone=clean_phone, text=msg_text, client_name=name)
+
+            else:
+                ref_id = str(row.get("assessment_id") or row.get("id") or "LEAMSS-PR")[:25]
+                occ_title = str(occ or "Australia PR")
+                special_off = str(row.get("offer_code") or row.get("special_offer") or s.get("navratri_offer") or "Lucky Draw Entry")
+
+                await set_pending_flow(
+                    clean_phone,
+                    flow="send_report",
+                    client_name=name,
+                    extra_data={
+                        "report_url": rep_url,
+                        "pdf_url": pdf_report_url if attach_report_flag else None,
+                        "sla_url": sla_url if attach_sla_flag else None,
+                        "qr_url": qr_url if attach_qr_flag else None,
+                        "resume_url": resume_stream_url if (attach_resume_flag and has_resume) else None,
+                        "selected_msg": msg_text,
+                        "points": str(best_pts),
+                        "occ": str(occ or "Australia PR"),
+                        "row_id": str(row.get("id")),
+                    },
+                )
+
+                try:
+                    # 1. Primary Approved UTILITY Template with Single Button (pre_assessment_completed_single_btn - 100% delivery rate)
+                    res = await send_whatsapp_text(
+                        to_phone=clean_phone,
+                        text=msg_text,
+                        client_name=name,
+                        content_sid="HX3cfb2f82a63a8e2cf3267cdb1a441195",
+                        content_variables={
+                            "1": name,
+                            "2": ref_id,
+                            "3": occ_title,
+                            "4": str(best_pts),
+                        },
+                    )
+                except Exception as e_tmpl:
+                    logger.warning("UTILITY template HX3cf failed in bulk row: %s; trying HXe393...", e_tmpl)
+                    try:
+                        # 2. Approved Navratri Offer Template (navratri_immigration_offer_v5)
+                        res = await send_whatsapp_text(
+                            to_phone=clean_phone,
+                            text=msg_text,
+                            client_name=name,
+                            content_sid="HXe3933b739857ce16642725b9e83a2b35",
+                            content_variables={
+                                "1": name,
+                                "2": occ_title,
+                                "3": str(best_pts),
+                                "4": f"Subclass {subclass}",
+                                "5": special_off,
+                            },
+                        )
+                    except Exception:
+                        try:
+                            # 3. Approved Navratri Offer Template v2
+                            res = await send_whatsapp_text(
+                                to_phone=clean_phone,
+                                text=msg_text,
+                                client_name=name,
+                                content_sid="HXabf2abbb9ef2fbcf2b42bf132197584f",
+                                content_variables={
+                                    "1": name,
+                                    "2": occ_title,
+                                    "3": str(best_pts),
+                                    "4": f"Subclass {subclass}",
+                                    "5": special_off,
+                                },
+                            )
+                        except Exception:
+                            try:
+                                # 4. Approved UTILITY Notice Template
+                                res = await send_whatsapp_text(
+                                    to_phone=clean_phone,
+                                    text=msg_text,
+                                    client_name=name,
+                                    content_sid="HX8760730e0b3b3a1a839ab18ba60dd7c9",
+                                    content_variables={
+                                        "1": name,
+                                        "2": ref_id,
+                                        "3": f"Pre-Assessment Positive Outcome ({occ_title} — {best_pts} pts) is ready. View report: {rep_url}",
+                                    },
+                                )
+                            except Exception as e_tw_all_fail:
+                                logger.warning("All Twilio content SIDs failed: %s; falling back to direct send", e_tw_all_fail)
+                                res = await send_whatsapp_text(to_phone=clean_phone, text=msg_text, client_name=name)
+
+                # ── Dispatch Attachments for Outreach ──
+                if attach_report_flag and pdf_report_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        await send_whatsapp_document_by_url(
+                            to_phone=clean_phone,
+                            document_url=pdf_report_url,
+                            filename=rep_fname,
+                            caption=f"📄 Pre-Assessment Report — {name}",
+                        )
+                        dispatched_attachments.append("report_pdf")
+                    except Exception as e_pdf:
+                        logger.warning("Failed to dispatch Report PDF attachment: %s", e_pdf)
+
+                if attach_sla_flag and sla_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        sla_fname = s.get("sla_filename") or "LEAMSS-Service-Level-Agreement.pdf"
+                        await send_whatsapp_document_by_url(
+                            to_phone=clean_phone,
+                            document_url=sla_url,
+                            filename=sla_fname,
+                            caption="📑 Official Service Level Agreement (SLA) — LEAMSS",
+                        )
+                        dispatched_attachments.append("sla_pdf")
+                    except Exception as e_sla:
+                        logger.warning("Failed to dispatch SLA PDF attachment: %s", e_sla)
+
+                if attach_qr_flag and qr_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        await send_whatsapp_image_by_url(
+                            to_phone=clean_phone,
+                            image_url=qr_url,
+                            caption="💳 LEAMSS Official Payment QR & Banking Details",
+                        )
+                        dispatched_attachments.append("payment_qr")
+                    except Exception as e_qr:
+                        logger.warning("Failed to dispatch QR image attachment: %s", e_qr)
+
+                if attach_resume_flag and resume_stream_url:
+                    try:
+                        await asyncio.sleep(0.35)
+                        r_name = p.get("resume_filename") or f"{name.replace(' ', '_')}_Resume.pdf"
+                        await send_whatsapp_document_by_url(
+                            to_phone=clean_phone,
+                            document_url=resume_stream_url,
+                            filename=r_name,
+                            caption=f"📄 Candidate Resume — {name}",
+                        )
+                        dispatched_attachments.append("resume_file")
+                    except Exception as e_res:
+                        logger.warning("Failed to dispatch resume attachment: %s", e_res)
+    else:
+        # Meta Cloud API Mode
+        if has_active_session:
+            if attach_report_flag and pdf_bytes:
+                up_rep = await upload_whatsapp_media(pdf_bytes, mime_type="application/pdf", filename=rep_fname)
+                if up_rep.get("id"):
+                    res = await send_whatsapp_document_by_id(
+                        to_phone=clean_phone,
+                        media_id=up_rep["id"],
+                        filename=rep_fname,
+                        caption=msg_text[:1000],
+                    )
+                    dispatched_attachments.append("report_pdf")
+                else:
+                    res = await send_whatsapp_text(to_phone=clean_phone, text=msg_text)
+            else:
+                res = await send_whatsapp_text(to_phone=clean_phone, text=msg_text)
+        else:
+            # Outside 24h: Send Meta interactive button broadcast
+            from core.whatsapp_service import send_whatsapp_interactive_buttons
+            if is_resume:
+                res = await send_whatsapp_interactive_buttons(
+                    to_phone=clean_phone,
+                    body_text=f"Hi {name}, our migration team is ready to prepare your Australia PR Pre-Assessment Report. Please click below to upload your resume.",
+                    buttons=[
+                        {"id": "btn_upload_resume", "title": "Upload Resume"},
+                        {"id": "btn_not_now", "title": "Not Now"},
+                    ],
+                    header_text="LEAMSS — Resume Upload Request",
+                    footer_text="Ladhani Education & Migration Services",
+                    client_name=name,
+                )
+            elif is_not_eligible:
+                res = await send_whatsapp_interactive_buttons(
+                    to_phone=clean_phone,
+                    body_text=f"Hello {name},\n\nYour Australia PR profile evaluation summary is ready.\n\nClick below to view your full diagnostic report and improvement pathways:",
+                    buttons=[
+                        {"id": "btn_send_report", "title": "View Report"},
+                    ],
+                    header_text="LEAMSS — Assessment Outcome",
+                    footer_text="Ladhani Education & Migration Services",
+                    client_name=name,
+                )
+            else:
+                res = await send_whatsapp_interactive_buttons(
+                    to_phone=clean_phone,
+                    body_text=f"Hello {name}!\n\nYour Australia PR Pre-Assessment Report ({occ or 'Australia PR'} — {best_pts} pts) is ready.\n\nClick below to receive your complete 23-page report and documents on WhatsApp:",
+                    buttons=[
+                        {"id": "btn_send_report", "title": "Yes, Send Report"},
+                    ],
+                    header_text="LEAMSS — Assessment Report Ready",
+                    footer_text="Ladhani Education & Migration Services",
+                    client_name=name,
+                )
+
+    try:
+        from routers.whatsapp_chat import record_chat_message
+        await record_chat_message(
+            phone=clean_phone,
+            text=msg_text or f"Pre-Assessment Evaluation Report dispatched ({best_pts} pts)",
+            direction="outbound",
+            sender_type="staff",
+            sender_name="LEAMSS Team",
+            client_name=name,
+            assessment_id=str(row.get("assessment_id") or row.get("id") or ""),
+            status="sent",
+        )
+    except Exception as e_rec:
+        logger.warning("Could not record chat message in bulk row: %s", e_rec)
+
+    return {
+        "sent_to": clean_phone,
+        "kind": bucket,
+        "attachments": dispatched_attachments,
+        "res": res,
+    }
+
+
+class RowWhatsAppRequest(BaseModel):
+    phone_override: Optional[str] = None
+    template_id: Optional[str] = None
+    custom_message: Optional[str] = None
+    attach_report: Optional[bool] = True
+    attach_sla: Optional[bool] = True
+    attach_qr: Optional[bool] = True
+    attach_resume: Optional[bool] = True
+
+
+@router.post("/row/{row_id}/whatsapp")
+async def whatsapp_row(row_id: str, req: RowWhatsAppRequest, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    row = await ROWS.find_one({"id": row_id})
+    if not row:
+        raise HTTPException(status_code=404, detail="Row not found")
+    p = row.get("parsed") or {}
+    phone = (req.phone_override or p.get("phone") or "").strip()
+    if not phone:
+        raise HTTPException(status_code=400, detail="This client has no phone number. Add one and try again.")
+    bucket = bucket_for_row(row)
+    if bucket != "needs_resume" and row.get("status") not in ("needs_ai", "error") and not row.get("pdf_file_id"):
+        raise HTTPException(status_code=400, detail="No generated report to send — generate the report first.")
+    now = datetime.now(timezone.utc)
+    try:
+        meta = await _send_row_whatsapp(
+            row,
+            phone,
+            template_id=req.template_id,
+            custom_text=req.custom_message,
+            attach_report=req.attach_report,
+            attach_sla=req.attach_sla,
+            attach_qr=req.attach_qr,
+            attach_resume=req.attach_resume,
+        )
+    except Exception as e:
+        await ROWS.update_one({"id": row_id}, {"$set": {"whatsapp_status": "failed", "whatsapp_error": str(e)[:400], "whatsapp_attempted_at": now}})
+        raise HTTPException(status_code=500, detail=str(e))
+    set_fields = {
+        "whatsapp_status": "sent",
+        "whatsapp_to": meta.get("sent_to"),
+        "whatsapp_sent_at": now,
+        "whatsapp_error": None,
+        "whatsapp_kind": meta.get("kind"),
+        "whatsapp_attachments": meta.get("attachments"),
+    }
+    if req.phone_override:
+        set_fields["parsed.phone"] = phone
+    await ROWS.update_one({"id": row_id}, {"$set": set_fields})
+    return {"ok": True, "sent_to": meta.get("sent_to"), "kind": meta.get("kind"), "attachments": meta.get("attachments")}
+
+
 class RowEligibilityRequest(BaseModel):
     kind: str  # 'auto' | 'improvable' | 'ineligible'
     reason: Optional[str] = None
@@ -2246,9 +3485,8 @@ async def email_all(batch_id: str, req: EmailAllRequest, current_user: dict = De
     return {"ok": True, "queued": len(sendable)}
 
 
-def _resume_upload_url(token: str) -> str:
-    base = (os.environ.get("FRONTEND_URL") or os.environ.get("PUBLIC_BASE_URL") or "").rstrip("/")
-    return f"{base}/upload-resume/{token}"
+def _resume_upload_url(token: str = "") -> str:
+    return "https://app.leamss.com/upload-resume"
 
 
 async def _email_not_eligible_row(row: Dict[str, Any], to: str, bcc_self: bool) -> Dict[str, Any]:
@@ -2666,3 +3904,349 @@ async def row_pdf(row_id: str, current_user: dict = Depends(get_current_user)):
     base = re.sub(r"[^A-Za-z0-9_-]", "_", row["parsed"]["name"])[:40] or "client"
     return StreamingResponse(io.BytesIO(data), media_type="application/pdf",
                              headers={"Content-Disposition": f'inline; filename="{base}.pdf"'})
+
+
+async def _run_whatsapp_all(
+    batch_id: str,
+    template_id: Optional[str] = None,
+    custom_message: Optional[str] = None,
+    attach_report: Optional[bool] = True,
+    attach_sla: Optional[bool] = True,
+    attach_qr: Optional[bool] = True,
+    attach_resume: Optional[bool] = True,
+):
+    rows = await ROWS.find({"batch_id": batch_id, "status": "generated"}, {"_id": 0}).sort("row_index", 1).to_list(100000)
+    sem = asyncio.Semaphore(10)
+    lock = asyncio.Lock()
+    done = 0
+    failed = 0
+    skipped = 0
+
+    async def _send_one(row):
+        nonlocal done, failed, skipped
+        p = row.get("parsed") or {}
+        phone = (p.get("phone") or "").strip()
+        if not row.get("pdf_file_id") or not phone:
+            async with lock:
+                skipped += 1
+            return
+        now = datetime.now(timezone.utc)
+        async with sem:
+            try:
+                meta = await _send_row_whatsapp(
+                    row,
+                    phone,
+                    template_id=template_id,
+                    custom_text=custom_message,
+                    attach_report=attach_report,
+                    attach_sla=attach_sla,
+                    attach_qr=attach_qr,
+                    attach_resume=attach_resume,
+                )
+                await ROWS.update_one({"id": row["id"]}, {"$set": {
+                    "whatsapp_status": "sent", "whatsapp_to": meta.get("sent_to"), "whatsapp_sent_at": now, "whatsapp_error": None,
+                    "whatsapp_kind": meta.get("kind"), "whatsapp_attachments": meta.get("attachments"),
+                }})
+                async with lock:
+                    done += 1
+            except Exception as e:
+                await ROWS.update_one({"id": row["id"]}, {"$set": {"whatsapp_status": "failed", "whatsapp_error": str(e)[:400], "whatsapp_attempted_at": now}})
+                async with lock:
+                    failed += 1
+            await BATCHES.update_one({"id": batch_id}, {"$set": {"whatsapp_done": done, "whatsapp_failed": failed}})
+
+    await asyncio.gather(*[_send_one(r) for r in rows], return_exceptions=True)
+    await BATCHES.update_one({"id": batch_id}, {"$set": {
+        "whatsapp_status": "done", "whatsapp_done": done, "whatsapp_failed": failed,
+        "whatsapp_skipped": skipped, "whatsapp_completed_at": datetime.now(timezone.utc),
+    }})
+
+
+async def _run_whatsapp_category(
+    batch_id: str,
+    kind: str,
+    template_id: Optional[str] = None,
+    custom_message: Optional[str] = None,
+    attach_report: Optional[bool] = True,
+    attach_sla: Optional[bool] = True,
+    attach_qr: Optional[bool] = True,
+    attach_resume: Optional[bool] = True,
+):
+    if kind == "not_eligible":
+        rows = await ROWS.find({"batch_id": batch_id, "status": "generated"}, {"_id": 0}).sort("row_index", 1).to_list(100000)
+        rows = [r for r in rows if bucket_for_row(r) in ("improvable", "ineligible")]
+    else:  # resume_request
+        rows = await ROWS.find({"batch_id": batch_id, "status": {"$in": ["needs_ai", "error"]}}, {"_id": 0}).sort("row_index", 1).to_list(100000)
+    
+    sem = asyncio.Semaphore(10)
+    lock = asyncio.Lock()
+    done = failed = skipped = 0
+
+    async def _send_one(row):
+        nonlocal done, failed, skipped
+        p = row.get("parsed") or {}
+        phone = (p.get("phone") or "").strip()
+        if not phone or (kind == "not_eligible" and not row.get("pdf_file_id")):
+            async with lock:
+                skipped += 1
+            return
+        now = datetime.now(timezone.utc)
+        async with sem:
+            try:
+                meta = await _send_row_whatsapp(
+                    row,
+                    phone,
+                    template_id=template_id,
+                    custom_text=custom_message,
+                    attach_report=attach_report,
+                    attach_sla=attach_sla,
+                    attach_qr=attach_qr,
+                    attach_resume=attach_resume,
+                )
+                await ROWS.update_one({"id": row["id"]}, {"$set": {
+                    "whatsapp_status": "sent", "whatsapp_to": meta.get("sent_to"), "whatsapp_sent_at": now, "whatsapp_error": None,
+                    "whatsapp_kind": kind, "whatsapp_attachments": meta.get("attachments"),
+                }})
+                async with lock:
+                    done += 1
+            except Exception as e:
+                await ROWS.update_one({"id": row["id"]}, {"$set": {"whatsapp_status": "failed", "whatsapp_error": str(e)[:400], "whatsapp_attempted_at": now}})
+                async with lock:
+                    failed += 1
+            await BATCHES.update_one({"id": batch_id}, {"$set": {"whatsapp_done": done, "whatsapp_failed": failed}})
+
+    await asyncio.gather(*[_send_one(r) for r in rows], return_exceptions=True)
+    await BATCHES.update_one({"id": batch_id}, {"$set": {
+        "whatsapp_status": "done", "whatsapp_done": done, "whatsapp_failed": failed,
+        "whatsapp_skipped": skipped, "whatsapp_completed_at": datetime.now(timezone.utc),
+    }})
+
+
+class CategoryWhatsAppRequest(BaseModel):
+    template_id: Optional[str] = None
+    custom_message: Optional[str] = None
+    attach_report: Optional[bool] = True
+    attach_sla: Optional[bool] = True
+    attach_qr: Optional[bool] = True
+    attach_resume: Optional[bool] = True
+
+
+@router.post("/{batch_id}/whatsapp-all")
+async def whatsapp_all(batch_id: str, req: CategoryWhatsAppRequest, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    batch = await BATCHES.find_one({"id": batch_id})
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    if batch.get("whatsapp_status") == "sending":
+        raise HTTPException(status_code=400, detail="WhatsApp messages are already being sent for this batch.")
+    rows = await ROWS.find({"batch_id": batch_id, "status": "generated"}, {"_id": 0, "pdf_file_id": 1, "parsed.phone": 1}).to_list(100000)
+    sendable = [r for r in rows if r.get("pdf_file_id") and ((r.get("parsed") or {}).get("phone") or "").strip()]
+    if not sendable:
+        raise HTTPException(status_code=400, detail="No generated reports with a valid phone number to send.")
+    await BATCHES.update_one({"id": batch_id}, {"$set": {
+        "whatsapp_status": "sending", "whatsapp_total": len(sendable), "whatsapp_done": 0,
+        "whatsapp_failed": 0, "whatsapp_skipped": 0, "whatsapp_started_at": datetime.now(timezone.utc),
+    }})
+    asyncio.create_task(_run_whatsapp_all(
+        batch_id,
+        template_id=req.template_id,
+        custom_message=req.custom_message,
+        attach_report=req.attach_report,
+        attach_sla=req.attach_sla,
+        attach_qr=req.attach_qr,
+        attach_resume=req.attach_resume,
+    ))
+    return {"ok": True, "queued": len(sendable)}
+
+
+@router.post("/{batch_id}/whatsapp-not-eligible")
+async def whatsapp_not_eligible(batch_id: str, req: CategoryWhatsAppRequest, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    batch = await BATCHES.find_one({"id": batch_id})
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    if batch.get("whatsapp_status") == "sending":
+        raise HTTPException(status_code=400, detail="WhatsApp messages are already being sent for this batch.")
+    rows = await ROWS.find({"batch_id": batch_id, "status": "generated"}, {"_id": 0}).to_list(100000)
+    sendable = [r for r in rows if bucket_for_row(r) in ("improvable", "ineligible") and _has_phone(r) and r.get("pdf_file_id")]
+    if not sendable:
+        raise HTTPException(status_code=400, detail="No Not-Eligible clients with a generated report and valid phone number to send.")
+    await BATCHES.update_one({"id": batch_id}, {"$set": {
+        "whatsapp_status": "sending", "whatsapp_total": len(sendable), "whatsapp_done": 0,
+        "whatsapp_failed": 0, "whatsapp_skipped": 0, "whatsapp_started_at": datetime.now(timezone.utc),
+    }})
+    asyncio.create_task(_run_whatsapp_category(
+        batch_id,
+        "not_eligible",
+        template_id=req.template_id,
+        custom_message=req.custom_message,
+        attach_report=req.attach_report,
+        attach_sla=req.attach_sla,
+        attach_qr=req.attach_qr,
+        attach_resume=req.attach_resume,
+    ))
+    return {"ok": True, "queued": len(sendable)}
+
+
+@router.post("/{batch_id}/whatsapp-resume-request")
+async def whatsapp_resume_request(batch_id: str, req: CategoryWhatsAppRequest, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    batch = await BATCHES.find_one({"id": batch_id})
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    if batch.get("whatsapp_status") == "sending":
+        raise HTTPException(status_code=400, detail="WhatsApp messages are already being sent for this batch.")
+    rows = await ROWS.find({"batch_id": batch_id, "status": {"$in": ["needs_ai", "error"]}}, {"_id": 0}).to_list(100000)
+    sendable = [r for r in rows if _has_phone(r)]
+    if not sendable:
+        raise HTTPException(status_code=400, detail="No resume-pending clients with a valid phone number to send.")
+    await BATCHES.update_one({"id": batch_id}, {"$set": {
+        "whatsapp_status": "sending", "whatsapp_total": len(sendable), "whatsapp_done": 0,
+        "whatsapp_failed": 0, "whatsapp_skipped": 0, "whatsapp_started_at": datetime.now(timezone.utc),
+    }})
+    asyncio.create_task(_run_whatsapp_category(
+        batch_id,
+        "resume_request",
+        template_id=req.template_id,
+        custom_message=req.custom_message,
+        attach_report=req.attach_report,
+        attach_sla=req.attach_sla,
+        attach_qr=req.attach_qr,
+        attach_resume=req.attach_resume,
+    ))
+    return {"ok": True, "queued": len(sendable)}
+
+
+@router.get("/{batch_id}/whatsapp-preview")
+async def whatsapp_preview(batch_id: str, current_user: dict = Depends(get_current_user)):
+    if not _can(current_user):
+        raise HTTPException(status_code=403, detail="Not authorised")
+    cfg = await get_whatsapp_config()
+    from routers.email_settings import get_settings
+    s = await get_settings()
+
+    rows = await ROWS.find({"batch_id": batch_id, "status": "generated"},
+                           {"_id": 0, "parsed.phone": 1, "parsed.name": 1, "parsed.resume_link": 1, "parsed.resume_file_id": 1, "resume_link": 1, "resume_file_id": 1, "pdf_file_id": 1}).to_list(100000)
+    sendable, missing = [], []
+    with_resume = 0
+    for r in rows:
+        p = r.get("parsed") or {}
+        phone = (p.get("phone") or "").strip()
+        if not r.get("pdf_file_id") or not phone:
+            missing.append(p.get("name") or "(unnamed)")
+            continue
+        sendable.append(r)
+        if p.get("resume_file_id") or r.get("resume_file_id") or p.get("resume_link") or r.get("resume_link"):
+            with_resume += 1
+
+    cursor = db["whatsapp_templates"].find({}, {"_id": 0}).sort("name", 1)
+    templates = await cursor.to_list(100)
+    if not templates:
+        templates = [
+            {
+                "id": "report_summary",
+                "name": "Full Assessment Outcome & Report",
+                "category": "eligible",
+                "description": "Sends congratulations, score breakdown, and attachments",
+                "attach_report": True,
+                "attach_sla": True,
+                "attach_qr": True,
+                "attach_resume": True,
+            },
+            {
+                "id": "sla_payment",
+                "name": "SLA & Payment Instructions",
+                "category": "eligible",
+                "description": "Sends payment details, service agreement, and onboarding info",
+                "attach_report": True,
+                "attach_sla": True,
+                "attach_qr": True,
+                "attach_resume": True,
+            },
+            {
+                "id": "consultation_followup",
+                "name": "Consultation Follow-up & Booking",
+                "category": "eligible",
+                "description": "Follow-up message with link to schedule free consultation",
+                "attach_report": True,
+                "attach_sla": True,
+                "attach_qr": True,
+                "attach_resume": True,
+            },
+        ]
+
+    return {
+        "configured": cfg.get("is_configured", False),
+        "provider": cfg.get("provider", "twilio"),
+        "total_generated": len(rows),
+        "sendable": len(sendable),
+        "missing_phone": len(missing),
+        "missing_sample": missing[:15],
+        "with_resume": with_resume,
+        "without_resume": len(sendable) - with_resume,
+        "templates": templates,
+        "has_sla_asset": bool(s.get("sla_file_id")),
+        "has_qr_asset": bool(s.get("qr_file_id")),
+    }
+
+
+@router.get("/public/row/{row_id}/report.pdf")
+async def public_row_pdf(row_id: str):
+    row = await ROWS.find_one({"id": row_id})
+    if not row or not row.get("pdf_file_id"):
+        raise HTTPException(status_code=404, detail="No PDF for this row")
+    stream = await _gridfs.open_download_stream(ObjectId(row["pdf_file_id"]))
+    data = await stream.read()
+    base = re.sub(r"[^A-Za-z0-9_-]", "_", (row.get("parsed") or {}).get("name") or "client")[:40]
+    return StreamingResponse(io.BytesIO(data), media_type="application/pdf",
+                             headers={"Content-Disposition": f'inline; filename="{base}.pdf"'})
+
+
+@router.get("/public/row/{row_id}/resume")
+async def public_row_resume(row_id: str):
+    row = await ROWS.find_one({"id": row_id})
+    if not row:
+        raise HTTPException(status_code=404, detail="Row not found")
+    p = row.get("parsed") or {}
+    from core.report_email import get_resume_attachment
+    resume_fid = p.get("resume_file_id") or row.get("resume_file_id")
+    resume_link = p.get("resume_link") or row.get("resume_link")
+    resume_fname = p.get("resume_filename") or row.get("resume_filename") or "Resume.pdf"
+    name = p.get("name") or "Applicant"
+    resume_att = await get_resume_attachment(file_id=resume_fid, link=resume_link, filename=resume_fname, client_name=name)
+    if not resume_att or not resume_att.get("bytes"):
+        raise HTTPException(status_code=404, detail="No resume available")
+    m_type = "application/pdf" if str(resume_fname).lower().endswith(".pdf") else "application/octet-stream"
+    return StreamingResponse(
+        io.BytesIO(resume_att["bytes"]),
+        media_type=m_type,
+        headers={"Content-Disposition": f'inline; filename="{resume_fname}"'}
+    )
+
+
+@router.get("/public/row/{row_id}/sla.pdf")
+async def public_row_sla_pdf(row_id: str):
+    row = await ROWS.find_one({"id": row_id})
+    name = "Valued Applicant"
+    if row:
+        p = row.get("parsed") or {}
+        name = p.get("name") or "Valued Applicant"
+    from core.official_assets import generate_official_sla_pdf
+    from routers.email_settings import get_settings, read_asset_bytes
+    s = await get_settings()
+    data = None
+    if s.get("sla_file_id"):
+        data = await read_asset_bytes(s["sla_file_id"])
+    if not data:
+        data = generate_official_sla_pdf(client_name=name)
+    fname = s.get("sla_filename") or f"LEAMSS_SLA_{re.sub(r'[^A-Za-z0-9_-]', '_', name)[:30]}.pdf"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{fname}"'}
+    )
+
+

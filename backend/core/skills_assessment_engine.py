@@ -95,6 +95,223 @@ def calculate_gsm_experience_points(claimable_years: float, in_australia: bool =
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# QUALIFICATION RELEVANCE EVALUATION ENGINE
+# ══════════════════════════════════════════════════════════════════════════
+def _has_keyword(text: str, keywords: List[str]) -> bool:
+    t = (text or "").lower()
+    for kw in keywords:
+        kw = kw.strip().lower()
+        if not kw:
+            continue
+        if len(kw) <= 3:
+            if re.search(r"\b" + re.escape(kw) + r"\b", t):
+                return True
+        else:
+            if re.search(r"\b" + re.escape(kw), t):
+                return True
+    return False
+
+
+def is_field_relevant_to_occupation(field_of_study: str, occ: Dict[str, Any]) -> Tuple[bool, str]:
+    """Determine whether candidate's field of study is highly relevant to nominated occupation."""
+    f = _normalize_str(field_of_study)
+    if not f:
+        return True, "No field of study specified; evaluated based on standard criteria."
+
+    code = str(occ.get("code") or "").strip()
+    title = _normalize_str(occ.get("title") or "")
+    group = _normalize_str((occ.get("hierarchy") or {}).get("unit_group_name") or occ.get("group") or "")
+
+    # 1. ICT / Computing (ANZSCO 1351, 261x, 262x, 2631, 2632, 313x)
+    is_ict_occ = (
+        code.startswith("261") or code.startswith("262") or code in ("263111", "263211", "263212", "263213", "263299")
+        or code.startswith("1351") or code.startswith("313") or "ict" in title or "software" in title or "computer" in title
+    )
+    ict_keywords = [
+        "computer", "computing", "software", "information technology", "information systems",
+        "cyber", "data science", "network", "mca", "bca", "msc it", "b.tech cse", "btech cse",
+        "btech it", "cloud", "artificial intelligence", "ai"
+    ]
+    if is_ict_occ:
+        is_rel = _has_keyword(f, ict_keywords)
+        return is_rel, "Field matches ICT discipline" if is_rel else f"Field '{field_of_study}' is non-ICT"
+
+    # 2. Engineering (ANZSCO 233x, 312x, 2633)
+    is_eng_occ = (
+        code.startswith("233") or code.startswith("312") or code.startswith("2633")
+        or "engineer" in title or "engineering" in group
+    )
+    eng_keywords = [
+        "engineering", "engineer", "mechanical", "civil", "electrical", "electronics",
+        "chemical", "mechatronics", "aerospace", "aeronautical", "structural", "mining",
+        "petroleum", "biomedical", "telecommunications engineering", "b.tech", "btech", "b.e."
+    ]
+    if is_eng_occ:
+        is_rel = _has_keyword(f, eng_keywords)
+        return is_rel, "Field matches engineering discipline" if is_rel else f"Field '{field_of_study}' is not an engineering discipline"
+
+    # 3. Accounting & Finance (ANZSCO 221x, 222x)
+    is_acc_occ = (
+        code.startswith("2211") or code.startswith("2212") or code.startswith("222")
+        or "accountant" in title or "auditor" in title or "financial" in title
+    )
+    acc_keywords = [
+        "account", "accounting", "finance", "commerce", "b.com", "bcom", "m.com", "mcom",
+        "audit", "taxation", "ca", "cpa", "cfa", "banking"
+    ]
+    if is_acc_occ:
+        is_rel = _has_keyword(f, acc_keywords)
+        return is_rel, "Field matches accounting/finance discipline" if is_rel else f"Field '{field_of_study}' is not accounting/finance"
+
+    # 3b. Actuarial, Mathematics, Statistics & Quantitative Data Science (ANZSCO 2241)
+    is_actuarial_occ = (
+        code.startswith("2241")
+        or any(k in title for k in ["actuary", "mathematician", "statistician"])
+    )
+    if is_actuarial_occ:
+        act_keywords = ["actuarial", "actuary", "mathematics", "mathematical", "statistics", "statistical", "data science", "quantitative"]
+        is_rel = _has_keyword(f, act_keywords)
+        return is_rel, "Field matches actuarial/mathematics/statistics discipline" if is_rel else f"Field '{field_of_study}' is not actuarial/mathematics/statistics"
+
+    # 3c. Design, Visual & Multimedia Arts (ANZSCO 2324, 2612)
+    is_design_occ = (
+        code.startswith("2324") or code.startswith("2323") or code.startswith("2325") or code.startswith("2612")
+        or any(k in title for k in ["graphic designer", "illustrator", "multimedia designer", "web designer", "ui/ux", "user interface", "visual designer"])
+    )
+    if is_design_occ:
+        design_keywords = ["design", "graphic design", "visual communication", "multimedia", "digital media", "ui", "ux", "fine arts", "animation", "web design"]
+        is_rel = _has_keyword(f, design_keywords)
+        return is_rel, "Field matches design/multimedia discipline" if is_rel else f"Field '{field_of_study}' is not design/multimedia"
+
+    # 4. Business, Management, Administration, Marketing, PR, HR, Project Administration, Sales
+    # (ANZSCO 111x, 131x, 132x, 133x, 141x, 142x, 149x, 223x, 224x, 225x, 511x)
+    is_biz_occ = (
+        code.startswith("111") or code.startswith("131") or code.startswith("132") or code.startswith("133")
+        or code.startswith("141") or code.startswith("142") or code.startswith("149")
+        or code.startswith("223") or code.startswith("224") or code.startswith("225") or code.startswith("511")
+        or any(k in title for k in ["manager", "management", "consultant", "administrator", "analyst", "organis", "marketing", "business", "policy", "project", "human resource", "recruitment", "sales", "adviser"])
+    )
+    biz_keywords = [
+        "business", "management", "administration", "commerce", "marketing", "finance",
+        "human resource", "hr", "operations", "economics", "international business",
+        "public administration", "project management", "corporate", "bba", "mba", "organisational",
+        "supply chain", "logistics", "strategy", "sales", "recruitment", "talent", "personnel",
+        "workplace relations", "industrial relations", "advertising", "public relations"
+    ]
+    if is_biz_occ:
+        is_rel = _has_keyword(f, biz_keywords)
+        return is_rel, "Field matches business/management discipline" if is_rel else f"Field '{field_of_study}' is not business/management"
+
+    # 5. Healthcare / Nursing / Medical (ANZSCO 251x, 252x, 253x, 254x, 411x)
+    is_health_occ = (
+        code.startswith("25") or code.startswith("411")
+        or any(k in title for k in ["nurse", "medical", "doctor", "health", "physio", "pharm"])
+    )
+    health_keywords = [
+        "medicine", "medical", "mbbs", "md", "nursing", "midwife", "health",
+        "pharmacy", "physiotherapy", "dental", "dentist", "optometry"
+    ]
+    if is_health_occ:
+        is_rel = _has_keyword(f, health_keywords)
+        return is_rel, "Field matches healthcare/medical discipline" if is_rel else f"Field '{field_of_study}' is not healthcare/medical"
+
+    # 6. Education & Teaching (ANZSCO 241x)
+    is_teach_occ = code.startswith("241") or "teacher" in title or "teaching" in title or "education" in title
+    teach_keywords = [
+        "education", "teaching", "teach", "b.ed", "bed", "m.ed", "med",
+        "early childhood", "primary", "secondary"
+    ]
+    if is_teach_occ:
+        is_rel = _has_keyword(f, teach_keywords)
+        return is_rel, "Field matches education/teaching discipline" if is_rel else f"Field '{field_of_study}' is not education/teaching"
+
+    # 7. Architecture & Building (ANZSCO 232x, 1331)
+    is_arch_occ = (
+        code.startswith("232") or code == "133111"
+        or any(k in title for k in ["architect", "landscape", "urban planner", "construction"])
+    )
+    arch_keywords = ["architecture", "architect", "urban planning", "town planning", "landscape", "construction", "building"]
+    if is_arch_occ:
+        is_rel = _has_keyword(f, arch_keywords)
+        return is_rel, "Field matches architecture/construction discipline" if is_rel else f"Field '{field_of_study}' is not architecture/construction"
+
+    # 8. Science & Environment (ANZSCO 234x)
+    is_sci_occ = code.startswith("234") or any(k in title for k in ["scientist", "chemist", "geologist", "biologist", "agronomist"])
+    sci_keywords = ["chemistry", "biology", "physics", "geology", "science", "biotechnology", "environment", "agriculture", "agronomy"]
+    if is_sci_occ:
+        is_rel = _has_keyword(f, sci_keywords)
+        return is_rel, "Field matches science discipline" if is_rel else f"Field '{field_of_study}' is not natural/physical science"
+
+    # 9. Legal & Social (ANZSCO 271x, 272x)
+    is_law_occ = (
+        code.startswith("271") or code.startswith("272")
+        or any(k in title for k in ["lawyer", "solicitor", "barrister", "social worker", "psychologist", "counsellor"])
+    )
+    law_keywords = ["law", "legal", "llb", "llm", "social work", "psychology", "counselling", "welfare"]
+    if is_law_occ:
+        is_rel = _has_keyword(f, law_keywords)
+        return is_rel, "Field matches legal/social discipline" if is_rel else f"Field '{field_of_study}' is not legal/social discipline"
+
+    # 10. Culinary Arts, Commercial Cookery & Hospitality Management (ANZSCO 351x, 141x)
+    is_culinary_occ = (
+        code.startswith("351") or code in ("141111", "141211", "141311", "141999")
+        or any(k in title for k in ["chef", "cook", "baker", "pastry", "culinary", "hospitality", "hotel manager", "restaurant manager", "cafe manager"])
+    )
+    culinary_keywords = [
+        "culinary", "cookery", "commercial cookery", "chef", "cook", "hospitality", "hotel management",
+        "catering", "food production", "food technology", "pastry", "baking", "patisserie", "bhm", "hotel", "food and beverage", "gastronomy"
+    ]
+    if is_culinary_occ:
+        is_rel = _has_keyword(f, culinary_keywords)
+        return is_rel, "Field matches culinary/hospitality discipline" if is_rel else f"Field '{field_of_study}' is not culinary/hospitality"
+
+    # 11. Automotive Trades (ANZSCO 321x)
+    is_auto_occ = (
+        code.startswith("321") or any(k in title for k in ["motor mechanic", "diesel mechanic", "motorcycle", "panelbeater", "automotive"])
+    )
+    auto_keywords = ["automotive", "automobile", "motor vehicle", "diesel", "motor mechanic", "autotronics", "vehicle", "mechanical"]
+    if is_auto_occ:
+        is_rel = _has_keyword(f, auto_keywords)
+        return is_rel, "Field matches automotive discipline" if is_rel else f"Field '{field_of_study}' is not automotive discipline"
+
+    # 12. Electrical & Electronics Trades (ANZSCO 341x, 342x)
+    is_elec_trade_occ = (
+        code.startswith("341") or code.startswith("342")
+        or any(k in title for k in ["electrician", "airconditioning", "refrigeration", "electrical linesworker"])
+    )
+    elec_trade_keywords = ["electrical", "electrician", "electronics", "air conditioning", "refrigeration", "hvac", "power"]
+    if is_elec_trade_occ:
+        is_rel = _has_keyword(f, elec_trade_keywords)
+        return is_rel, "Field matches electrical trade discipline" if is_rel else f"Field '{field_of_study}' is not electrical trade"
+
+    # 13. Construction, Carpentry & Plumbing Trades (ANZSCO 331x, 332x, 333x, 334x)
+    is_const_trade_occ = (
+        code.startswith("331") or code.startswith("332") or code.startswith("333") or code.startswith("334")
+        or any(k in title for k in ["carpenter", "joiner", "bricklayer", "stonemason", "painter", "glazier", "plasterer", "tiler", "plumber"])
+    )
+    const_trade_keywords = ["carpentry", "joinery", "construction", "building", "bricklaying", "painting", "plumbing", "plastering", "tiling", "glazing", "civil"]
+    if is_const_trade_occ:
+        is_rel = _has_keyword(f, const_trade_keywords)
+        return is_rel, "Field matches construction/carpentry/plumbing trade discipline" if is_rel else f"Field '{field_of_study}' is not construction/plumbing trade"
+
+    # 14. Fabrication, Engineering Trades & Metal (ANZSCO 322x, 323x)
+    is_fab_occ = (
+        code.startswith("322") or code.startswith("323")
+        or any(k in title for k in ["metal fabricator", "welder", "fitter", "machinist", "toolmaker", "sheetmetal"])
+    )
+    fab_keywords = ["fabrication", "welding", "welder", "fitter", "metal", "machining", "toolmaker", "mechanical", "boiler"]
+    if is_fab_occ:
+        is_rel = _has_keyword(f, fab_keywords)
+        return is_rel, "Field matches fabrication/engineering trade discipline" if is_rel else f"Field '{field_of_study}' is not fabrication/engineering trade"
+
+    # Fallback keyword overlap
+    f_words = {w for w in re.findall(r"\b[a-zA-Z]{3,}\b", f)}
+    t_words = {w for w in re.findall(r"\b[a-zA-Z]{3,}\b", title + " " + group)}
+    common = f_words.intersection(t_words)
+    return len(common) > 0, "Partial field overlap" if common else f"Field '{field_of_study}' has no overlap with {title}"
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # ACS EVALUATION ENGINE
 # ══════════════════════════════════════════════════════════════════════════
 def evaluate_acs(
@@ -336,7 +553,7 @@ def evaluate_vetassess_professional(
     field_of_study: str,
     total_exp: float,
     au_exp: float,
-    is_highly_relevant_major: bool = True,
+    is_highly_relevant_major: Optional[bool] = None,
     has_additional_relevant_qual: bool = False,
     exp_in_last_5_years: Optional[float] = None,
 ) -> Dict[str, Any]:
@@ -350,6 +567,9 @@ def evaluate_vetassess_professional(
     q_lower = _normalize_str(qual_level)
     f_lower = _normalize_str(field_of_study)
     
+    if is_highly_relevant_major is None:
+        is_highly_relevant_major, _ = is_field_relevant_to_occupation(field_of_study, occ)
+
     if exp_in_last_5_years is None:
         exp_in_last_5_years = min(total_exp, 5.0)
 
@@ -1037,6 +1257,192 @@ def evaluate_acwa_aasw(
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# ENGINEERS AUSTRALIA (EA) EVALUATION ENGINE
+# ══════════════════════════════════════════════════════════════════════════
+def evaluate_engineers_australia(
+    occ: Dict[str, Any],
+    profile: Dict[str, Any],
+    qual_level: str,
+    field_of_study: str,
+    total_exp: float,
+    au_exp: float,
+) -> Dict[str, Any]:
+    """Evaluate candidate profile against Engineers Australia (EA) criteria."""
+    code = occ.get("code") or "233512"
+    title = occ.get("title") or "Mechanical Engineer"
+
+    is_eng, eng_reason = is_field_relevant_to_occupation(field_of_study, occ)
+    q_lower = _normalize_str(qual_level)
+    is_degree = any(k in q_lower for k in ["bachelor", "master", "doctorate", "phd", "b.tech", "btech", "b.e.", "be ", "m.tech", "m.e."]) or not q_lower
+
+    if not is_eng:
+        return {
+            "authority_code": "EA",
+            "authority_name": "Engineers Australia",
+            "occupation_code": code,
+            "occupation_title": title,
+            "pathway_name": "Engineers Australia MSA (Accredited Accord or CDR Pathway)",
+            "assessment_outcome": "Ineligible / Non-Engineering Qualification",
+            "is_positive": False,
+            "rpl_required": False,
+            "rpl_details": {},
+            "total_experience_years": total_exp,
+            "deducted_years": 0.0,
+            "points_claimable_years": 0.0,
+            "points_claimable_points": 0,
+            "points_description": "Ineligible for points claim without a positive skills assessment",
+            "deemed_skilled_summary": "Ineligible for EA Skills Assessment (Non-Engineering Degree)",
+            "justification": (
+                f"Assessed by Engineers Australia for ANZSCO {code} ({title}). "
+                f"Engineers Australia strictly assesses professional engineers, technologists, and associates who hold recognized tertiary qualifications in engineering. "
+                f"Your qualification ({qual_level or 'Tertiary Award'} in '{field_of_study or 'Non-Engineering'}') does not meet the mandatory engineering degree requirement for this occupation. "
+                f"Non-engineering qualifications cannot be assessed by Engineers Australia even with substantial work experience."
+            ),
+            "required_documents": [
+                "Passport bio-data page",
+                "Degree Certificate and Academic Transcripts in Engineering",
+                "3 CDR Career Episodes + Summary Statement + CPD Record (if non-accredited)",
+                "Relevant Employment Reference Letters & Payment Evidence",
+            ],
+            "risk_warnings": [
+                "Engineers Australia strictly rejects non-engineering qualifications.",
+                "Work experience alone without a tertiary engineering degree cannot substitute for EA educational requirements."
+            ],
+            "screening_checklist_notes": f"Candidate holds non-engineering qualification ({field_of_study}). Cannot lodge with Engineers Australia.",
+        }
+
+    # Candidate holds a recognized engineering qualification
+    pts_years = total_exp
+    overseas_pts, overseas_desc = calculate_gsm_experience_points(pts_years, in_australia=False)
+    return {
+        "authority_code": "EA",
+        "authority_name": "Engineers Australia",
+        "occupation_code": code,
+        "occupation_title": title,
+        "pathway_name": "Engineers Australia MSA (Accredited Accord or CDR Pathway)",
+        "assessment_outcome": "Likely Positive Assessment",
+        "is_positive": True,
+        "rpl_required": False,
+        "rpl_details": {},
+        "total_experience_years": total_exp,
+        "deducted_years": 0.0,
+        "points_claimable_years": pts_years,
+        "points_claimable_points": overseas_pts,
+        "points_description": overseas_desc,
+        "deemed_skilled_summary": f"EA MSA · 0.0 yrs deducted · {pts_years:.1f} yrs claimable ({overseas_pts} pts)",
+        "justification": (
+            f"Assessed by Engineers Australia for ANZSCO {code} ({title}). "
+            f"Candidate holds an engineering qualification ({qual_level or 'Bachelor'} in {field_of_study or 'Engineering'}). "
+            "Applicants holding non-accredited engineering degrees must submit a Competency Demonstration Report (CDR) "
+            "comprising 3 Career Episodes, Continuing Professional Development (CPD), and a Summary Statement."
+        ),
+        "required_documents": [
+            "Passport bio-data page",
+            "Engineering Degree Certificate and Transcripts",
+            "3 CDR Career Episodes + Summary Statement + CPD Record (if non-accredited)",
+            "Relevant Employment Reference Letters & Payment Evidence (for Relevant Skilled Employment Advice)",
+            "English language test result (IELTS 6.0 each / PTE 50 each)",
+        ],
+        "risk_warnings": [
+            "Plagiarism in CDR career episodes results in a mandatory 12-to-36-month ban by Engineers Australia.",
+            "Ensure career episodes demonstrate personal engineering contributions (use 'I designed', 'I calculated').",
+        ],
+        "screening_checklist_notes": "Verify Washington Accord status of university/program or prepare CDR brief.",
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# INSTITUTE OF MANAGERS AND LEADERS (IML / AIM) EVALUATION ENGINE
+# ══════════════════════════════════════════════════════════════════════════
+def evaluate_iml(
+    occ: Dict[str, Any],
+    profile: Dict[str, Any],
+    qual_level: str,
+    field_of_study: str,
+    total_exp: float,
+    au_exp: float,
+) -> Dict[str, Any]:
+    """Evaluate candidate profile against Institute of Managers and Leaders (IML / AIM) criteria."""
+    code = occ.get("code") or "132111"
+    title = occ.get("title") or "Corporate Services Manager"
+
+    pri_app = profile.get("primary_applicant") or {}
+    prof_dict = pri_app.get("professional") or {}
+    cand_prof = (
+        prof_dict.get("current_profession")
+        or pri_app.get("current_profession")
+        or prof_dict.get("designation")
+        or profile.get("current_profession")
+        or profile.get("profession")
+        or ""
+    ).lower()
+    wh = pri_app.get("work_history") or profile.get("work_history") or []
+    all_titles = [cand_prof] + [(w.get("designation") or w.get("title") or "").lower() for w in wh]
+    has_mgr_role = any(any(k in t for k in ["manager", "director", "head of", "chief", "lead", "general manager", "executive"]) for t in all_titles if t)
+
+    required_exp = 3.0
+    if not has_mgr_role:
+        outcome = "Ineligible / Non-Managerial Career History"
+        is_pos = False
+        justification = (
+            f"Assessed by Institute of Managers and Leaders (IML) for ANZSCO {code} ({title}). "
+            f"IML assessment strictly requires candidate to have served in a designated Senior Managerial role (reporting directly to the CEO/Board and supervising subordinate managers). "
+            f"Candidate's work history indicates non-managerial employment ({', '.join([t for t in all_titles if t][:2]) or 'non-executive'})."
+        )
+    elif total_exp < required_exp:
+        shortfall = required_exp - total_exp
+        outcome = "Ineligible / Managerial Experience Shortfall"
+        is_pos = False
+        justification = (
+            f"Assessed by Institute of Managers and Leaders (IML) for ANZSCO {code} ({title}). "
+            f"IML criteria mandate at least 3 years of senior managerial experience with organizational hierarchy evidence (direct reporting line to Board/CEO and subordinate managers). "
+            f"Candidate currently has {total_exp:.1f} years total experience (shortfall of {shortfall:.1f} years)."
+        )
+    else:
+        outcome = "Likely Positive Assessment"
+        is_pos = True
+        justification = (
+            f"Assessed by Institute of Managers and Leaders (IML) for ANZSCO {code} ({title}). "
+            f"Meets the minimum 3 years managerial requirement. All {total_exp:.1f} years of post-qualification management experience are claimable for GSM points."
+        )
+
+    pts_years = total_exp if is_pos else 0.0
+    overseas_pts, overseas_desc = calculate_gsm_experience_points(pts_years, in_australia=False)
+
+    return {
+        "authority_code": "IML",
+        "authority_name": "Institute of Managers and Leaders",
+        "occupation_code": code,
+        "occupation_title": title,
+        "pathway_name": "IML Senior Management Skills Assessment",
+        "assessment_outcome": outcome,
+        "is_positive": is_pos,
+        "rpl_required": False,
+        "rpl_details": {},
+        "total_experience_years": total_exp,
+        "deducted_years": 0.0,
+        "points_claimable_years": pts_years,
+        "points_claimable_points": overseas_pts,
+        "points_description": overseas_desc,
+        "deemed_skilled_summary": f"IML Management · 0.0 yrs deducted · {pts_years:.1f} yrs claimable ({overseas_pts} pts)" if is_pos else "Ineligible (Managerial Experience Shortfall)",
+        "justification": justification,
+        "required_documents": [
+            "Passport bio-data page",
+            "Degree Certificate & Academic Transcripts",
+            "Certified Detailed Organisational Charts showing direct reporting line to Board/CEO and subordinate managers",
+            "Employment Reference Letters on company letterhead detailing financial, operational, and staff delegations",
+            "Proof of Paid Employment (payslips, tax assessments, bank statements)",
+            "Comprehensive Curriculum Vitae / Resume",
+        ],
+        "risk_warnings": [
+            "IML strictly requires verified organizational charts showing leadership authority over professional staff.",
+            "Operational / junior supervisors without budget or hiring delegation will be refused."
+        ],
+        "screening_checklist_notes": "Collect organizational charts and employer reference letters confirming senior management role.",
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # GENERIC DESIGNATED AUTHORITY HANDLER
 # ══════════════════════════════════════════════════════════════════════════
 def evaluate_generic_authority(
@@ -1102,7 +1508,11 @@ def evaluate_skills_assessment(
 
     primary = profile.get("primary_applicant") or profile or {}
     education = primary.get("education") or {}
+    if not isinstance(education, dict):
+        education = {"highest_qualification": str(education)}
     professional = primary.get("professional") or {}
+    if not isinstance(professional, dict):
+        professional = {"years_experience_total": professional}
 
     # Extract qualification & field of study
     qual_level = (
@@ -1133,9 +1543,14 @@ def evaluate_skills_assessment(
     )
 
     # Authority extraction
-    auth_dict = occ.get("assessing_authority") or {}
-    raw_code = str(auth_dict.get("code") or occ.get("assessing_authority_code") or occ.get("assessing_body") or "").strip().upper()
-    raw_name = str(auth_dict.get("name") or occ.get("assessing_body") or raw_code).strip().upper()
+    auth_val = occ.get("assessing_authority") or occ.get("assessing_body") or {}
+    auth_dict = auth_val if isinstance(auth_val, dict) else {}
+    if isinstance(auth_val, dict):
+        raw_code = str(auth_val.get("code") or auth_val.get("short_name") or occ.get("assessing_authority_code") or "").strip().upper()
+        raw_name = str(auth_val.get("name") or raw_code).strip().upper()
+    else:
+        raw_code = str(auth_val or occ.get("assessing_authority_code") or "").strip().upper()
+        raw_name = raw_code
     code = str(occ.get("code") or "").strip()
 
     # 1. ANMAC (Nursing & Midwifery)
@@ -1205,45 +1620,20 @@ def evaluate_skills_assessment(
         or (code.startswith("233") and raw_code != "TRA" and not occ.get("is_trade_occupation"))
         or code.startswith("3122")
         or code.startswith("3123")
+        or code.startswith("3125")
+        or code.startswith("2633")
     ):
-        pts_years = total_exp
-        overseas_pts, overseas_desc = calculate_gsm_experience_points(pts_years, in_australia=False)
-        return {
-            "authority_code": "EA",
-            "authority_name": "Engineers Australia",
-            "occupation_code": occ.get("code") or "",
-            "occupation_title": occ.get("title") or "",
-            "pathway_name": "Engineers Australia MSA (Accredited Accord or CDR Pathway)",
-            "assessment_outcome": "Likely Positive Assessment",
-            "is_positive": True,
-            "rpl_required": False,
-            "rpl_details": {},
-            "total_experience_years": total_exp,
-            "deducted_years": 0.0,
-            "points_claimable_years": pts_years,
-            "points_claimable_points": overseas_pts,
-            "points_description": overseas_desc,
-            "deemed_skilled_summary": f"EA MSA · 0.0 yrs deducted · {pts_years:.1f} yrs claimable ({overseas_pts} pts)",
-            "justification": (
-                f"Assessed by Engineers Australia for ANZSCO {occ.get('code')} ({occ.get('title')}). "
-                "Applicants holding non-accredited qualifications must submit a Competency Demonstration Report (CDR) "
-                "comprising 3 Career Episodes, Continuing Professional Development (CPD), and a Summary Statement."
-            ),
-            "required_documents": [
-                "Passport bio-data page",
-                "Degree Certificate and Transcripts",
-                "3 CDR Career Episodes + Summary Statement + CPD Record (if non-accredited)",
-                "Relevant Employment Reference Letters & Payment Evidence (for Relevant Skilled Employment Advice)",
-                "English language test result (IELTS 6.0 each / PTE 50 each)",
-            ],
-            "risk_warnings": [
-                "Plagiarism in CDR career episodes results in a mandatory 12-to-36-month ban by Engineers Australia.",
-                "Ensure career episodes demonstrate personal engineering contributions (use 'I designed', 'I calculated').",
-            ],
-            "screening_checklist_notes": "Verify Washington Accord status of university/program or prepare CDR brief.",
-        }
+        return evaluate_engineers_australia(occ, profile, qual_level, field_of_study, total_exp, au_exp)
 
-    # 8. TRA & Trade Occupations (Trades Recognition Australia)
+    # 8. Institute of Managers and Leaders (IML / AIM)
+    elif (
+        raw_code in ("IML", "AIM")
+        or "MANAGERS AND LEADERS" in raw_name
+        or code in ("111111", "111211", "131112", "131113", "132111", "132311", "132411", "133111")
+    ):
+        return evaluate_iml(occ, profile, qual_level, field_of_study, total_exp, au_exp)
+
+    # 9. TRA & Trade Occupations (Trades Recognition Australia)
     elif (
         raw_code == "TRA"
         or "TRADES RECOGNITION" in raw_name
@@ -1254,18 +1644,18 @@ def evaluate_skills_assessment(
         has_formal = any(k in _normalize_str(qual_level) for k in ["cert", "diploma", "apprenticeship", "trade", "bachelor", "degree"])
         return evaluate_tra_and_trade(occ, profile, qual_level, field_of_study, total_exp, au_exp, is_licensed_trade=is_licensed, has_formal_trade_training=has_formal)
 
-    # 9. VETASSESS Professional Occupations
+    # 10. VETASSESS Professional Occupations
     elif (
         raw_code in ("VETASSESS", "VET")
         or "VETASSESS" in raw_name
         or "VOCATIONAL EDUCATION" in raw_name
         or bool(occ.get("vetassess_group"))
     ):
-        is_hr_major = profile.get("is_highly_relevant_major", True)
+        is_hr_major = profile.get("is_highly_relevant_major")
         has_add_qual = profile.get("has_additional_relevant_qual", False)
         return evaluate_vetassess_professional(occ, profile, qual_level, field_of_study, total_exp, au_exp, is_highly_relevant_major=is_hr_major, has_additional_relevant_qual=has_add_qual)
 
-    # 10. All Other Authorities (IML, ASMIRT, NAATI, ADC, APC_Pharm, AACA, OCANZ, AIQS, AIMS, AVBC, ACECQA, SPA, APC, DA, Audiology)
+    # 11. All Other Authorities (ASMIRT, NAATI, ADC, APC_Pharm, AACA, OCANZ, AIQS, AIMS, AVBC, ACECQA, SPA, APC, DA, Audiology)
     else:
         authority_label = auth_dict.get("name") or occ.get("assessing_body") or raw_code or "Designated Assessing Authority"
         return evaluate_generic_authority(occ, profile, qual_level, field_of_study, total_exp, au_exp, raw_code or "AUTHORITY", authority_label)

@@ -16,6 +16,7 @@ from core.rbac.capability_packs_data import (
     FEATURE_CATALOG,
     DEPT_TO_PACKS,
     LEGACY_ROLE_TO_PACKS,
+    ALL_DEPARTMENT_PACKS,
     features_by_pack,
     packs_to_feature_ids,
 )
@@ -96,7 +97,9 @@ class CapabilityService:
     # ──────────────────────── Smart defaults ────────────────────────
 
     @staticmethod
-    def smart_default_packs(dept: str = None, legacy_role: str = None) -> List[str]:
+    def smart_default_packs(dept: str = None, legacy_role: str = None, all_departments: bool = False) -> List[str]:
+        if all_departments:
+            return list(ALL_DEPARTMENT_PACKS)
         if legacy_role and legacy_role in LEGACY_ROLE_TO_PACKS:
             return LEGACY_ROLE_TO_PACKS[legacy_role]
         if dept and dept.lower() in DEPT_TO_PACKS:

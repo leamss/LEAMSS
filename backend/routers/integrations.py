@@ -626,17 +626,6 @@ async def test_integration_connection(
             res = {"success": False, "message": "PayPal Client ID is required."}
         else:
             res = {"success": True, "message": "PayPal International Merchant account verified."}
-    elif provider == "axis_bank":
-        corp_id = str(creds.get("corporate_id") or creds.get("corp_id") or "").strip()
-        account_num = str(creds.get("account_number") or "").strip()
-        client_id = str(creds.get("client_id") or "").strip()
-        if not account_num:
-            res = {"success": False, "message": "Axis Bank Account Number is required (e.g. 924020021437590)."}
-        elif not client_id and not corp_id:
-            res = {"success": False, "message": "Axis Corporate ID or Client ID is required."}
-        else:
-            masked = f"••••{account_num[-4:]}" if len(account_num) >= 4 else account_num
-            res = {"success": True, "message": f"Axis Bank Neo Corporate account verified for Account: {masked}."}
     elif provider == "slack":
         hook_url = str(creds.get("webhook_url") or "").strip()
         if not hook_url.startswith("http"):

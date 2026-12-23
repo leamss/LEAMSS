@@ -10,7 +10,7 @@ import uuid
 
 router = APIRouter(prefix="/reports/export", tags=["Reports Export"])
 
-REPORTS_DIR = "/app/uploads/reports"
+REPORTS_DIR = os.environ.get("REPORTS_DIR") or ("/app/uploads/reports" if os.path.exists("/app") and os.access("/app", os.W_OK) else os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads", "reports"))
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 
@@ -39,7 +39,7 @@ def _generate_sales_pdf(sales_data, title, filename):
         elements.append(Paragraph("LEAMSS Immigration Services", title_style))
 
     elements.append(Paragraph(title, styles['Heading2']))
-    elements.append(Paragraph(f"Generated on: {datetime.now().strftime('%d %b %Y, %I:%M %p')}", subtitle_style))
+    elements.append(Paragraph(f"Generated on: {datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime('%d %b %Y, %I:%M %p')}", subtitle_style))
     elements.append(Spacer(1, 15))
 
     # Summary
@@ -282,11 +282,18 @@ async def admin_download_sale_receipt(sale_id: str, current_user: dict = Depends
 @router.get("/info-sheet/{case_id}")
 async def export_info_sheet_pdf(case_id: str, current_user: dict = Depends(get_current_user)):
     """Export information sheet as a branded PDF"""
-    case = await cases_col.find_one({"id": case_id}, {"_id": 0})
+    case = await cases_col.find_one(
+        {"$or": [{"id": case_id}, {"case_id": case_id}, {"client_id": case_id}]},
+        {"_id": 0},
+    )
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    sheet = await information_sheets_col.find_one({"case_id": case_id}, {"_id": 0})
+    effective_ids = [cid for cid in (case_id, case.get("id"), case.get("case_id"), case.get("client_id")) if cid]
+    sheet = await information_sheets_col.find_one(
+        {"$or": [{"case_id": {"$in": effective_ids}}, {"client_id": {"$in": effective_ids}}]},
+        {"_id": 0},
+    )
     if not sheet:
         raise HTTPException(status_code=404, detail="No information sheet found for this case")
 

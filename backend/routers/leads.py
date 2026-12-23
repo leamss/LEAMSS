@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Body, UploadFile, 
 from core.database import db, users_col, cases_col, sales_col
 from core.auth import get_current_user, get_current_user_optional, get_password_hash
 from core.services import log_activity, create_notification
+from core.website_sync import sync_from_production_atlas_api
 from datetime import datetime, timezone, timedelta, date
 import uuid
 import re
@@ -58,6 +59,159 @@ async def _next_lead_number():
     """Generate a sequential lead number like LD006672."""
     count = await leads_col.count_documents({})
     return f"LD{(count + 6620):06d}"
+
+
+COUNTRY_REPORT_META = {
+    "AU": {
+        "name": "Australia",
+        "flag": "🇦🇺",
+        "pass_mark": 65,
+        "max_score": 100,
+        "pathways": [
+            {
+                "name": "Subclass 189 (Skilled Independent PR)",
+                "desc": "Direct, independent Permanent Residency without employer or state sponsorship. Settle anywhere in Australia.",
+                "req": "65+ Points (Competitive cutoff varies by ANZSCO)",
+                "badge": "Highest Recommended Match",
+            },
+            {
+                "name": "Subclass 190 (Skilled Nominated PR)",
+                "desc": "State/Territory nominated Permanent Residency. Awards +5 bonus points with a 2-year state settlement commitment.",
+                "req": "60+ Points (+5 State Points = 65 PR Qualified)",
+            },
+            {
+                "name": "Subclass 491 (Skilled Work Regional)",
+                "desc": "5-year provisional regional pathway. Awards +15 bonus points, leading to direct Permanent Residency (Subclass 191) after 3 years.",
+                "req": "50+ Points (+15 Regional Points = 65 Qualified)",
+            },
+        ],
+    },
+    "CA": {
+        "name": "Canada",
+        "flag": "🇨🇦",
+        "pass_mark": 67,
+        "max_score": 100,
+        "pathways": [
+            {
+                "name": "Federal Skilled Worker Program (FSWP)",
+                "desc": "Primary Express Entry pathway for foreign skilled professionals scoring 67+ FSWP selection grid points.",
+                "req": "67+ FSWP Points + Competitive CRS Score",
+                "badge": "Highest Recommended Match",
+            },
+            {
+                "name": "Provincial Nominee Program (PNP)",
+                "desc": "Provincial nomination grants +600 CRS points, virtually guaranteeing an Invitation to Apply in the next Express Entry draw.",
+                "req": "67+ Points + Active Express Entry Profile",
+            },
+            {
+                "name": "Canadian Experience Class / Category-Based Draws",
+                "desc": "Targeted Express Entry draws for STEM, Healthcare, Trades, and French-language candidates.",
+                "req": "1+ Year Experience / Category Eligibility",
+            },
+        ],
+    },
+    "NZ": {
+        "name": "New Zealand",
+        "flag": "🇳🇿",
+        "pass_mark": 6,
+        "max_score": 6,
+        "pathways": [
+            {
+                "name": "Skilled Migrant Category (SMC 6-Point Visa)",
+                "desc": "Direct points pathway claiming 3–6 points for qualifications or occupational registration plus NZ skilled work.",
+                "req": "6 Points + Accredited Employer Job Offer",
+                "badge": "Highest Recommended Match",
+            },
+            {
+                "name": "Green List Tier 1 (Straight to Residence)",
+                "desc": "Direct permanent residence application from offshore or onshore for high-demand Tier 1 occupations.",
+                "req": "Green List Tier 1 Occupation + Job Offer",
+            },
+            {
+                "name": "Green List Tier 2 (Work to Residence)",
+                "desc": "24-month work-to-residence pathway via Accredited Employer Work Visa (AEWV) for Tier 2 occupations.",
+                "req": "24 Months Eligible NZ Work Experience",
+            },
+        ],
+    },
+}
+
+
+def _resolve_country_code(lead: dict, parsed_country: str = "") -> str:
+    coi = str(lead.get("country_of_interest") or lead.get("country") or "").strip().upper()
+    if coi in COUNTRY_REPORT_META:
+        return coi
+    combined = f"{coi} {parsed_country} {lead.get('service_interested') or ''} {lead.get('message') or ''}".lower()
+    if "new zealand" in combined or coi.lower() == "nz":
+        return "NZ"
+    if "canada" in combined or coi.lower() == "ca":
+        return "CA"
+    return "AU"
+
+
+def _enrich_lead_report(lead: dict) -> dict:
+    """Ensure leads originating from calculators or points reports have structured assessment_report."""
+    if not lead:
+        return lead
+    score_data = lead.get("score_data") or {}
+    msg = str(lead.get("message") or "")
+    service = str(lead.get("service_interested") or "")
+
+    existing_rep = lead.get("assessment_report")
+    if isinstance(existing_rep, dict) and existing_rep:
+        c_code = existing_rep.get("country") if existing_rep.get("country") in COUNTRY_REPORT_META else _resolve_country_code(lead, existing_rep.get("country_name") or "")
+        c_meta = COUNTRY_REPORT_META[c_code]
+        if not existing_rep.get("breakdown") and score_data.get("breakdown"):
+            existing_rep["breakdown"] = score_data["breakdown"]
+        if not existing_rep.get("pathways"):
+            existing_rep["pathways"] = c_meta["pathways"]
+        if not existing_rep.get("country_flag"):
+            existing_rep["country_flag"] = c_meta["flag"]
+        if not existing_rep.get("country_name"):
+            existing_rep["country_name"] = c_meta["name"]
+        return lead
+
+    if "Score:" in msg or "Points Assessment" in service or score_data.get("total") is not None:
+        m = re.search(r"Score:\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?(?:\s+for\s+([A-Za-z\s]+?))?(?:\.|$)", msg, re.IGNORECASE)
+        score_val = score_data.get("total")
+        unit_val = score_data.get("unit") or "Points"
+        parsed_country = ""
+        if m:
+            if score_val is None:
+                score_val = float(m.group(1)) if "." in m.group(1) else int(m.group(1))
+            unit_val = m.group(2) or unit_val
+            parsed_country = (m.group(3) or "").strip()
+        c_code = _resolve_country_code(lead, parsed_country)
+        c_meta = COUNTRY_REPORT_META[c_code]
+        pass_mark = score_data.get("passMark") or c_meta["pass_mark"]
+        max_score = score_data.get("maxScore") or c_meta["max_score"]
+        qualifies = score_val >= pass_mark if score_val is not None else False
+        created_date = datetime.now(timezone.utc).strftime("%d %b %Y")
+        if lead.get("created_at"):
+            try:
+                created_date = datetime.fromisoformat(str(lead["created_at"]).replace("Z", "+00:00")).strftime("%d %b %Y")
+            except Exception:
+                created_date = str(lead["created_at"])[:10]
+
+        lead["assessment_report"] = {
+            "country": c_code,
+            "country_name": c_meta["name"],
+            "country_flag": c_meta["flag"],
+            "headline": f"{c_meta['name']} Immigration Points Assessment Report",
+            "client_name": lead.get("name") or "Valued Applicant",
+            "client_email": lead.get("email"),
+            "client_phone": lead.get("phone"),
+            "date": created_date,
+            "score": score_val,
+            "max_score": max_score,
+            "pass_mark": pass_mark,
+            "unit": unit_val,
+            "qualifies": qualifies,
+            "summary": f"Dear {lead.get('name') or 'Applicant'}, your profile was evaluated for {c_meta['name']} skilled migration. Your profile scored a total of {score_val} {unit_val}. {'You meet the minimum statutory criteria for invitation rounds.' if qualifies else f'You require additional points to meet the statutory pass mark ({pass_mark} {unit_val}).'} Below is your complete parameter breakdown and verified visa pathways.",
+            "breakdown": score_data.get("breakdown") or [],
+            "pathways": c_meta["pathways"],
+        }
+    return lead
 
 
 def calculate_lead_score(lead: dict) -> tuple:
@@ -675,8 +829,17 @@ async def get_leads(
         if report_status == "paid_pending" and not (paid and not has_report):
             continue
 
-        enriched_leads.append(lead)
+        enriched_leads.append(_enrich_lead_report(lead))
     return enriched_leads
+
+
+@router.post("/sync-website")
+async def sync_website_atlas_leads(current_user: dict = Depends(get_current_user)):
+    """Pull latest eligibility calculator & public atlas leads from live website API."""
+    role = str(current_user.get("rbac_role") or current_user.get("role") or "").strip().lower()
+    if role not in ["admin", "admin_owner", "super_admin", "sales_manager", "sales_head"] and "*" not in (current_user.get("permissions") or []):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    return await sync_from_production_atlas_api(limit=100)
 
 
 @router.get("/pipeline-stats")
@@ -1654,6 +1817,93 @@ async def get_lead_detail(lead_id: str, current_user: dict = Depends(get_current
     return lead
 
 
+async def _provision_lead_client_credentials(
+    *,
+    lead: dict,
+    lead_id: str,
+    email: str,
+    name: str,
+    phone: str,
+    sp_id: str,
+    sp_name: str,
+    current_user: dict,
+    pa_id: Optional[str] = None,
+    send_welcome_email: bool = True,
+    extra_user_fields: Optional[Dict[str, Any]] = None,
+) -> tuple:
+    """Provision/sync client user + mini-portal credentials and email login details when email is valid."""
+    from services.client_credentials_service import provision_and_email_client_credentials
+
+    email_clean = (email or "").strip().lower()
+    has_real_email = bool(
+        email_clean
+        and "@" in email_clean
+        and not (email_clean.startswith("client_") and email_clean.endswith("@leamss.com"))
+    )
+    should_send = bool(send_welcome_email and has_real_email)
+
+    creds = await provision_and_email_client_credentials(
+        client_name=name or "Client",
+        client_email=email_clean,
+        client_phone=phone or "",
+        pa_id=pa_id,
+        service_type=lead.get("service_interested"),
+        country=lead.get("country_of_interest") or lead.get("country") or "India",
+        triggered_by_user=current_user,
+        send_welcome_email=should_send,
+    )
+    client_id = creds.get("user_id")
+    if client_id:
+        user_update = {
+            "assigned_sales_person_id": sp_id,
+            "assigned_sales_person_name": sp_name,
+            "original_lead_id": lead_id,
+            "original_lead_number": lead.get("lead_number"),
+            "client_portal_status": "activated",
+            "updated_at": datetime.now(timezone.utc),
+        }
+        if extra_user_fields:
+            user_update.update(extra_user_fields)
+        await users_col.update_one({"id": client_id}, {"$set": user_update})
+    return client_id, creds
+
+
+async def _sync_pa_client_credentials(
+    *,
+    lead: dict,
+    lead_id: str,
+    pa_doc: dict,
+    partner_id: str,
+    partner_name: str,
+    current_user: dict,
+    context_label: str,
+) -> None:
+    """Provision client portal login + password and link them onto a newly converted PA."""
+    client_email = (pa_doc.get("client_email") or "").strip()
+    if not client_email:
+        return
+    try:
+        c_id, c_creds = await _provision_lead_client_credentials(
+            lead=lead,
+            lead_id=lead_id,
+            email=client_email,
+            name=pa_doc.get("client_name", "Client"),
+            phone=pa_doc.get("client_mobile", ""),
+            sp_id=partner_id,
+            sp_name=partner_name,
+            current_user=current_user,
+            pa_id=pa_doc["id"],
+            send_welcome_email=True,
+        )
+        if c_id:
+            pa_sync = {"client_user_id": c_id, "client_login_email": client_email.lower()}
+            if c_creds.get("raw_password"):
+                pa_sync["client_temp_password"] = c_creds["raw_password"]
+            await db["pre_assessments"].update_one({"id": pa_doc["id"]}, {"$set": pa_sync})
+    except Exception as _exc:
+        logger.warning(f"Failed provisioning client credentials on {context_label} {pa_doc['id']}: {_exc}")
+
+
 @router.put("/{lead_id}")
 async def update_lead(lead_id: str, data: dict = Body(...), current_user: dict = Depends(get_current_user)):
     """Update lead details, stage, status or score"""
@@ -1755,43 +2005,17 @@ async def update_lead(lead_id: str, data: dict = Body(...), current_user: dict =
         if not c_email:
             c_email = f"client_{lead.get('phone', uuid.uuid4().hex[:6])}@leamss.com"
 
-        client_user = await users_col.find_one({"email": c_email})
-        if not client_user:
-            client_id = str(uuid.uuid4())
-            new_client_doc = {
-                "id": client_id,
-                "name": data.get("name") or lead.get("name", "Client"),
-                "email": c_email,
-                "phone": data.get("phone") or lead.get("phone", ""),
-                "password": get_password_hash("Client@123"),
-                "role": "client",
-                "rbac_role": "client",
-                "user_type": "client",
-                "country": lead.get("country_of_interest") or lead.get("country", "India"),
-                "service": lead.get("service_interested", "Immigration Consulting"),
-                "assigned_sales_person_id": sp_id,
-                "assigned_sales_person_name": sp_name,
-                "original_lead_id": lead_id,
-                "original_lead_number": lead.get("lead_number"),
-                "client_portal_status": "activated",
-                "status": "active",
-                "created_at": datetime.now(timezone.utc),
-                "updated_at": datetime.now(timezone.utc),
-            }
-            await users_col.insert_one(new_client_doc)
-        else:
-            client_id = client_user.get("id") or str(client_user["_id"])
-            await users_col.update_one(
-                {"id": client_id},
-                {"$set": {
-                    "role": "client",
-                    "assigned_sales_person_id": sp_id,
-                    "assigned_sales_person_name": sp_name,
-                    "original_lead_id": lead_id,
-                    "client_portal_status": "activated",
-                    "updated_at": datetime.now(timezone.utc),
-                }}
-            )
+        client_id, _creds = await _provision_lead_client_credentials(
+            lead=lead,
+            lead_id=lead_id,
+            email=c_email,
+            name=data.get("name") or lead.get("name", "Client"),
+            phone=data.get("phone") or lead.get("phone", ""),
+            sp_id=sp_id,
+            sp_name=sp_name,
+            current_user=current_user,
+            send_welcome_email=True,
+        )
         data["converted_client_id"] = client_id
 
         # Auto create/link deal if not already present
@@ -1871,18 +2095,13 @@ async def update_lead(lead_id: str, data: dict = Body(...), current_user: dict =
         pa_q = [{"lead_id": real_lead_id}]
         if lead.get("pa_id"):
             pa_q.append({"id": lead["pa_id"]})
-        if lead.get("lead_number"):
-            pa_q.append({"pa_number": lead["lead_number"]})
-            pa_q.append({"id": lead["lead_number"]})
         await db["pre_assessments"].update_many(
             {"$or": pa_q},
             {"$set": {
                 "assigned_to": data["assigned_to"],
                 "assigned_to_name": data.get("assigned_to_name"),
                 "assigned_sales_person_id": data["assigned_to"],
-                "assigned_sales_person_name": data.get("assigned_to_name"),
-                "partner_id": data["assigned_to"],
-                "partner_name": data.get("assigned_to_name")
+                "assigned_sales_person_name": data.get("assigned_to_name")
             }}
         )
         await crm_deals_col.update_many(
@@ -1900,38 +2119,6 @@ async def update_lead(lead_id: str, data: dict = Body(...), current_user: dict =
         ("status" in data and data["status"] != lead.get("status"))
     )
     if stage_changed and new_stage:
-        # Synchronize stage change to pre_assessments collection
-        try:
-            lead_email_for_pa = (lead.get("email") or data.get("email") or "").strip().lower()
-            pa_sync_q = [{"lead_id": real_lead_id}]
-            if lead.get("pa_id"):
-                pa_sync_q.append({"id": lead["pa_id"]})
-            if lead.get("lead_number"):
-                pa_sync_q.append({"pa_number": lead["lead_number"]})
-                pa_sync_q.append({"id": lead["lead_number"]})
-            if lead_email_for_pa and "@" in lead_email_for_pa:
-                pa_sync_q.append({"client_email": {"$regex": f"^{re.escape(lead_email_for_pa)}$", "$options": "i"}})
-
-            pa_stage_val = new_stage
-            if new_stage in ["closed_won", "won"]:
-                pa_stage_val = "converted"
-            elif new_stage in ["connected"]:
-                pa_stage_val = "contacted"
-            elif new_stage in ["proposal", "negotiation"]:
-                pa_stage_val = "proposal_sent"
-
-            await db["pre_assessments"].update_many(
-                {"$or": pa_sync_q},
-                {"$set": {
-                    "stage": pa_stage_val,
-                    "crm_stage": new_stage,
-                    "status": "converted" if new_stage in ["closed_won", "won", "converted"] else new_stage,
-                    "updated_at": datetime.now(timezone.utc)
-                }}
-            )
-        except Exception as pa_err:
-            logger.warning(f"Error syncing lead stage to pre_assessments: {pa_err}")
-
         await log_activity(
             user_id=current_user["id"],
             user_name=current_user.get("name", "User"),
@@ -2414,10 +2601,6 @@ async def convert_lead_to_client(lead_id: str, data: dict = Body(default={}), cu
     if not email:
         email = f"client_{lead.get('phone', uuid.uuid4().hex[:6])}@leamss.com"
 
-    # Check if user account exists or create new
-    client_user = await users_col.find_one({"email": email}, {"_id": 0, "id": 1})
-    client_id = client_user["id"] if client_user else str(uuid.uuid4())
-
     now = datetime.now(timezone.utc)
     package_price = float(data.get("package_price", 75000))
     discount = float(data.get("discount", 0))
@@ -2427,51 +2610,29 @@ async def convert_lead_to_client(lead_id: str, data: dict = Body(default={}), cu
     resume_fname = lead.get("resume_filename")
     resume_u = lead.get("resume_url") or lead.get("resume_path") or (f"/cockpit/resume/{resume_fid}" if resume_fid else None)
 
-    if not client_user:
-        new_client_doc = {
-            "id": client_id,
-            "name": data.get("name") or lead.get("name", "Client"),
-            "email": email,
-            "phone": data.get("phone") or lead.get("phone", ""),
-            "password": get_password_hash("Client@123"),
-            "role": "client",
-            "rbac_role": "client",
-            "country": lead.get("country", "India"),
-            "service": lead.get("service_interested", "Immigration Consulting"),
-            "assigned_sales_person_id": lead.get("assigned_to") or current_user["id"],
-            "assigned_sales_person_name": lead.get("assigned_to_name") or current_user.get("name", ""),
-            "original_lead_id": lead_id,
-            "original_lead_number": lead.get("lead_number"),
+    extra_fields = {}
+    if resume_fid or resume_u:
+        extra_fields = {
             "resume_file_id": resume_fid,
             "resume_filename": resume_fname,
             "resume_url": resume_u,
             "resume_path": resume_u,
-            "resume_uploaded": bool(resume_fid or resume_u),
-            "resume_uploaded_at": lead.get("resume_uploaded_at") or (now.isoformat() if (resume_fid or resume_u) else None),
-            "client_portal_status": "activated",
-            "created_at": now
+            "resume_uploaded": True,
+            "resume_uploaded_at": lead.get("resume_uploaded_at") or now.isoformat(),
         }
-        await users_col.insert_one(new_client_doc)
-    else:
-        client_update = {
-            "assigned_sales_person_id": lead.get("assigned_to") or current_user["id"],
-            "assigned_sales_person_name": lead.get("assigned_to_name") or current_user.get("name", ""),
-            "original_lead_id": lead_id,
-            "role": "client",
-            "client_portal_status": "activated",
-            "updated_at": now
-        }
-        if resume_fid or resume_u:
-            client_update["resume_file_id"] = resume_fid
-            client_update["resume_filename"] = resume_fname
-            client_update["resume_url"] = resume_u
-            client_update["resume_path"] = resume_u
-            client_update["resume_uploaded"] = True
-            client_update["resume_uploaded_at"] = lead.get("resume_uploaded_at") or now.isoformat()
-        await users_col.update_one(
-            {"id": client_id},
-            {"$set": client_update}
-        )
+
+    client_id, _creds = await _provision_lead_client_credentials(
+        lead=lead,
+        lead_id=lead_id,
+        email=email,
+        name=data.get("name") or lead.get("name", "Client"),
+        phone=data.get("phone") or lead.get("phone", ""),
+        sp_id=lead.get("assigned_to") or current_user["id"],
+        sp_name=lead.get("assigned_to_name") or current_user.get("name", ""),
+        current_user=current_user,
+        send_welcome_email=True,
+        extra_user_fields=extra_fields or None,
+    )
 
     # Create / Update Deal
     deal_id = str(uuid.uuid4())
@@ -2775,12 +2936,21 @@ async def convert_lead_to_pa(lead_id: str, payload: dict = None, current_user: d
     }
 
     await db["pre_assessments"].insert_one(pa_doc)
+    await _sync_pa_client_credentials(
+        lead=lead,
+        lead_id=lead_id,
+        pa_doc=pa_doc,
+        partner_id=partner_id,
+        partner_name=partner_name,
+        current_user=current_user,
+        context_label="convert_lead_to_pa",
+    )
 
     resume_url = pa_doc.get("resume_url")
     if resume_url:
         r_fname = pa_doc.get("resume_filename") or f"Resume - {lead.get('name', 'Lead')}.pdf"
         await db["pre_assessment_documents"].insert_one({
-            "id": doc_id,
+            "id": str(uuid.uuid4()),
             "pre_assessment_id": pa_id,
             "name": r_fname,
             "file_name": r_fname,
@@ -2879,6 +3049,15 @@ async def bulk_create_pa(payload: dict, current_user: dict = Depends(get_current
             "updated_at": datetime.now(timezone.utc),
         }
         await db["pre_assessments"].insert_one(pa_doc)
+        await _sync_pa_client_credentials(
+            lead=lead,
+            lead_id=lead_id,
+            pa_doc=pa_doc,
+            partner_id=partner_id,
+            partner_name=partner_name,
+            current_user=current_user,
+            context_label="bulk_create_pa",
+        )
 
         resume_url = pa_doc.get("resume_url")
         if resume_url:

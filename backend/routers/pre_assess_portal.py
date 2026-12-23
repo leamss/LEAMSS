@@ -21,7 +21,13 @@ from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field, EmailStr
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from core.auth import get_current_user, get_password_hash, create_access_token
+from core.auth import (
+    get_current_user,
+    get_password_hash,
+    create_access_token,
+    is_admin_case_viewer,
+    is_assignable_case_manager,
+)
 from core.database import db, users_col, notifications_col
 from core.integrity import compute_hash
 from passlib.context import CryptContext
@@ -46,7 +52,9 @@ _pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 class GenerateLinkRequest(BaseModel):
     pa_id: str
     expires_in_days: Optional[int] = 30  # 1, 7, 30, 90, or 0 = never
-    include_gst: bool = False  
+    include_gst: bool = False
+    send_email: bool = True
+    base_url: Optional[str] = None
 
 class PublicMockPayRequest(BaseModel):
     token: str
@@ -64,6 +72,10 @@ class ProposalVerifyPaymentRequest(BaseModel):
     order_id: str
     payment_id: str
     signature: str
+    promo_code: Optional[str] = None
+
+class ProposalCreateOrderRequest(BaseModel):
+    promo_code: Optional[str] = None
 
 class ProposalInternationalClaimRequest(BaseModel):
     reference_note: Optional[str] = "" 
@@ -95,8 +107,30 @@ def _now() -> datetime:
 
 
 def _frontend_url() -> str:
-    return (os.environ.get("FRONTEND_URL")
-            or os.environ.get("REACT_APP_BACKEND_URL") or "").rstrip("/")
+    env_url = (
+        os.environ.get("FRONTEND_URL")
+        or os.environ.get("REACT_APP_FRONTEND_URL")
+        or os.environ.get("REACT_APP_BACKEND_URL")
+        or ""
+    ).strip().rstrip("/")
+    if "api.leamss.com" in env_url:
+        return "https://app.leamss.com"
+    return env_url
+
+
+def _resolve_frontend_base(http_request: Optional[Request] = None, explicit_base: Optional[str] = None) -> str:
+    for candidate in (
+        explicit_base,
+        http_request.headers.get("origin") if http_request else None,
+        http_request.headers.get("referer") if http_request else None,
+    ):
+        val = (candidate or "").strip()
+        if val.startswith(("http://", "https://")):
+            from urllib.parse import urlparse
+            parsed = urlparse(val)
+            if parsed.scheme and parsed.netloc and "api.leamss.com" not in parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}"
+    return _frontend_url()
 
 
 async def _log(user_id: str, pa_id: Optional[str], action: str, metadata: Optional[Dict] = None):
@@ -146,9 +180,11 @@ async def _create_spouse_case(pa: dict, spouse_cm_id: Optional[str]) -> tuple:
 
     spouse_cm_name = "Pending assignment"
     if spouse_cm_id:
-        spouse_cm = await users_col.find_one({"id": spouse_cm_id, "role": "case_manager"}, {"_id": 0, "name": 1})
-        if spouse_cm:
+        spouse_cm = await users_col.find_one({"id": spouse_cm_id}, {"_id": 0})
+        if spouse_cm and is_assignable_case_manager(spouse_cm):
             spouse_cm_name = spouse_cm.get("name", "Case Manager")
+        else:
+            spouse_cm_id = None
 
     spouse_count = await cases_col.count_documents({})
     spouse_case_code = f"LEAMSS-{datetime.now(timezone.utc).year}-{(spouse_count + 1):04d}"
@@ -200,14 +236,55 @@ async def _create_spouse_case(pa: dict, spouse_cm_id: Optional[str]) -> tuple:
 
     return spouse_case_id, spouse_case_code
 
+def _format_inr(val: float) -> str:
+    v = round(float(val or 0), 2)
+    if v.is_integer():
+        return f"₹{int(v):,}"
+    return f"₹{v:,.2f}".rstrip("0").rstrip(".")
+
+
+async def _resolve_step1_base_fee(pa: dict) -> float:
+    """Resolve the active Step-1 pre-assessment base fee (INR) for a PA."""
+    is_paid = pa.get("fee_payment_status") == "paid"
+    if is_paid:
+        for k in ("fee_base_amount", "fee_amount_paid", "step1_base_amount", "pre_assessment_fee"):
+            if pa.get(k) is not None:
+                return float(pa[k])
+        return 5100.0
+
+    try:
+        from services.pre_assessment_fee_resolver import resolve_pre_assessment_fee
+        res = await resolve_pre_assessment_fee(
+            db,
+            product_id=pa.get("product_id"),
+            country_code=(pa.get("country") or "").upper()[:2] if pa.get("country") else None,
+            visa_category=(pa.get("service_type") or pa.get("visa_type") or "").upper() or None,
+        )
+        if res.get("source") != "hardcoded_safety_net" and res.get("amount") is not None:
+            return float(res["amount"])
+    except Exception as exc:
+        logger.warning(f"Fee resolver fallback in pre_assess_portal: {exc}")
+
+    if pa.get("pre_assessment_fee") is not None:
+        return float(pa["pre_assessment_fee"])
+    return 5100.0
+
+
 # ======================== PARTNER: GENERATE PUBLIC LINK ========================
 @router.post("/generate-public-link")
-async def generate_public_link(data: GenerateLinkRequest, current_user: dict = Depends(get_current_user)):
+async def generate_public_link(
+    data: GenerateLinkRequest,
+    http_request: Request,
+    current_user: dict = Depends(get_current_user),
+):
     """Smart link generator. Returns the right link for the PA's current stage:
 
-    • Fee NOT paid (new / payment_pending)         → public ₹5,100 payment link (share-token)
+    • Fee NOT paid (new / payment_pending)         → public pre-assessment payment link (share-token)
     • Fee paid + Proposal sent + not yet accepted  → magic link to client MiniPortal (pay proposal fee)
     • Already in case_created / refund states      → magic link to portal (read-only view)
+
+    When `send_email` is True (default), automatically emails `pa['client_email']`
+    with the payment link / portal access link and client portal login credentials.
 
     `expires_in_days`: 1, 7, 30, 90, or 0 = never expires.
     """
@@ -215,7 +292,7 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
 
-    # Phase 4A-aligned auth: admin OR (owner with pa.share.own permission).
+    # Phase 4A-aligned auth: admin OR (owner with share permission / sales-partner role).
     # Ownership = partner_id (legacy / sales-exec PAs use this) OR created_by_user_id (Phase 4A field).
     is_admin = (
         current_user.get("role") in ("admin", "admin_owner")
@@ -225,7 +302,13 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         pa.get("partner_id") == current_user["id"]
         or pa.get("created_by_user_id") == current_user["id"]
     )
-    has_share_perm = "pa.share.own" in (current_user.get("permissions") or [])
+    user_perms = current_user.get("permissions")
+    has_share_perm = (
+        user_perms is None
+        or "pa.share.own" in user_perms
+        or "*" in user_perms
+        or current_user.get("role") in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head")
+    )
     if not is_admin and not (is_owner and has_share_perm):
         creator_msg = ""
         if not is_owner:
@@ -246,27 +329,34 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         and (pa.get("express_mode") or "direct") == "token"
         and not pa.get("express_token_paid", False)
     )
+    fee_skipped_non_express = (
+        pa.get("direct_package_flow")
+        or (pa.get("fee_payment_status") == "skipped" and pa.get("sale_type") != "express")
+    )
     fee_paid = (not is_express_token_unpaid) and (
-        pa.get("fee_payment_status") == "paid" or pa.get("stage") in (
+        bool(fee_skipped_non_express)
+        or pa.get("fee_payment_status") == "paid"
+        or pa.get("stage") in (
             "payment_received", "documents_submitted", "partner_review", "under_review",
-            "approved", "proposal_sent", "proposal_paid", "awaiting_final_approval", "case_created",
+            "approved", "awaiting_package_selection", "package_selected",
+            "proposal_sent", "installment_pending_approval", "proposal_paid",
+            "awaiting_final_approval", "case_created",
         )
     )
     has_user = bool(pa.get("client_user_id"))
 
-    base = _frontend_url()
+    base = _resolve_frontend_base(http_request, data.base_url)
 
     # ----------- BRANCH A: Fee not yet paid → public share-token link -----------
     if not fee_paid:
         token = pa.get("share_token") or secrets.token_urlsafe(22)
         expires_at = None if days == 0 else _now() + timedelta(days=days)
 
-        # 👇 NEW — Step-1 fee GST calculation (only for standard ₹5,100 PA link,
-        # express token payments GST लावत नाहीये सध्या)
+        # Step-1 fee GST calculation (uses resolved product/policy fee instead of hardcoded 5100)
         is_express_check = pa.get("sale_type") == "express"
-        base_step1_amount = 5100.0
+        base_step1_amount = await _resolve_step1_base_fee(pa) if not is_express_check else 0.0
         gst_amount = round(base_step1_amount * 0.18, 2) if (data.include_gst and not is_express_check) else 0.0
-        total_step1_amount = base_step1_amount + gst_amount
+        total_step1_amount = round(base_step1_amount + gst_amount, 2)
 
         update_fields = {
             "share_token": token,
@@ -276,12 +366,12 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         }
         if not is_express_check:
             update_fields.update({
+                "pre_assessment_fee": base_step1_amount,
                 "step1_gst_included": bool(data.include_gst),
                 "step1_base_amount": base_step1_amount,
                 "step1_gst_amount": gst_amount,
                 "step1_total_amount": total_step1_amount,
             })
-        # await pre_assessments_col.update_one({"id": data.pa_id}, update_fields if False else {"$set": update_fields})
         await pre_assessments_col.update_one({"id": data.pa_id}, {"$set": update_fields})
         public_url = f"{base}/pre-assess/{token}" if base else f"/pre-assess/{token}"
         # Phase 4D — Express + Token mode link semantics
@@ -299,13 +389,42 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
             purpose = "express_direct_preview"
         else:
             link_type = "public_pa_fee"
-            amount = total_step1_amount   # 👈 आधी `5100` hardcoded होतं, आता dynamic
-            amount_label = f"₹{total_step1_amount:,.0f}" + (f" (incl. 18% GST)" if gst_amount > 0 else "")
+            amount = total_step1_amount
+            amount_label = _format_inr(total_step1_amount) + (" (incl. 18% GST)" if gst_amount > 0 else "")
             purpose = "pre_assessment_fee"
         await _log(current_user["id"], data.pa_id, "share_link_generated", {
             "type": link_type, "expires_in_days": days,
         })
+
+        email_sent = False
+        email_sent_to = None
+        email_status = None
+        email_error = None
+        if data.send_email and (pa.get("client_email") or "").strip():
+            try:
+                from services.client_credentials_service import send_payment_link_and_login_details_email
+                email_res = await send_payment_link_and_login_details_email(
+                    pa_id=data.pa_id,
+                    payment_url=public_url,
+                    amount_label=amount_label,
+                    amount=amount,
+                    gst_included=gst_amount > 0,
+                    triggered_by_user=current_user,
+                    frontend_base_url=base,
+                    is_portal_access_only=(is_express and mode == "direct"),
+                )
+                email_sent = bool(email_res.get("ok"))
+                email_sent_to = email_res.get("client_email") or (pa.get("client_email") or "").strip().lower()
+                email_status = email_res.get("email_status")
+                email_error = email_res.get("email_error")
+            except Exception as email_exc:
+                logger.error(f"Failed sending payment link + credentials email for PA {data.pa_id}: {email_exc}")
+                email_sent_to = (pa.get("client_email") or "").strip().lower()
+                email_status = "failed"
+                email_error = str(email_exc)
+
         return {
+            "ok": True,
             "token": token,
             "public_url": public_url,
             "link_type": link_type,
@@ -320,10 +439,36 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
             "client_name": pa.get("client_name"),
             "client_email": pa.get("client_email"),
             "client_mobile": pa.get("client_mobile"),
+            "email_sent": email_sent,
+            "email_sent_to": email_sent_to,
+            "email_status": email_status,
+            "email_error": email_error,
         }
 
-    # ----------- BRANCH B: Fee paid → magic link to MiniPortal -----------
-    if not has_user:
+    # ----------- BRANCH B: Fee paid / Direct Package Flow → magic link to MiniPortal -----------
+    client_user_id = pa.get("client_user_id")
+    if not client_user_id and fee_skipped_non_express and (pa.get("client_email") or "").strip():
+        from services.client_credentials_service import provision_and_email_client_credentials
+        creds_res = await provision_and_email_client_credentials(
+            client_name=pa.get("client_name") or "Valued Client",
+            client_email=pa["client_email"],
+            client_phone=pa.get("client_mobile"),
+            pa_id=data.pa_id,
+            service_type=pa.get("service_type"),
+            country=pa.get("country"),
+            triggered_by_user=current_user,
+            send_welcome_email=False,
+            frontend_base_url=base,
+        )
+        client_user_id = creds_res.get("user_id")
+        if client_user_id:
+            await pre_assessments_col.update_one(
+                {"id": data.pa_id},
+                {"$set": {"client_user_id": client_user_id, "updated_at": _now()}},
+            )
+            pa["client_user_id"] = client_user_id
+
+    if not client_user_id:
         raise HTTPException(status_code=400, detail="Client account not linked yet — wait for client to complete payment")
 
     minutes = 60 * 24 * days if days > 0 else 60 * 24 * 365 * 5  # "never" = 5 years
@@ -331,7 +476,7 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
     await magic_col.insert_one({
         "id": str(uuid.uuid4()),
         "token": magic_token,
-        "user_id": pa["client_user_id"],
+        "user_id": client_user_id,
         "expires_at": _now() + timedelta(minutes=minutes),
         "used": False,
         "is_preview": False,  # real client login, not preview
@@ -342,7 +487,11 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
     portal_url = f"{base}/magic/{magic_token}" if base else f"/magic/{magic_token}"
 
     proposal_pending = pa.get("stage") == "proposal_sent" and pa.get("proposal_status") in (None, "sent", "accepted")
-    purpose = "proposal_fee_payment" if proposal_pending else "view_portal"
+    purpose = (
+        "proposal_fee_payment" if proposal_pending
+        else "package_selection" if pa.get("stage") == "awaiting_package_selection"
+        else "view_portal"
+    )
     amount = int(pa.get("proposal_fee") or 0) if proposal_pending else 0
     amount_label = (
         f"₹{amount:,.0f}" if proposal_pending and amount > 0 else "—"
@@ -351,7 +500,36 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
     await _log(current_user["id"], data.pa_id, "share_link_generated", {
         "type": "magic_portal", "purpose": purpose, "expires_in_days": days,
     })
+
+    email_sent = False
+    email_sent_to = None
+    email_status = None
+    email_error = None
+    if data.send_email and (pa.get("client_email") or "").strip():
+        try:
+            from services.client_credentials_service import send_payment_link_and_login_details_email
+            email_res = await send_payment_link_and_login_details_email(
+                pa_id=data.pa_id,
+                payment_url=portal_url,
+                amount_label=amount_label,
+                amount=amount,
+                gst_included=False,
+                triggered_by_user=current_user,
+                frontend_base_url=base,
+                is_portal_access_only=(not proposal_pending),
+            )
+            email_sent = bool(email_res.get("ok"))
+            email_sent_to = email_res.get("client_email") or (pa.get("client_email") or "").strip().lower()
+            email_status = email_res.get("email_status")
+            email_error = email_res.get("email_error")
+        except Exception as email_exc:
+            logger.error(f"Failed sending portal/payment email for PA {data.pa_id}: {email_exc}")
+            email_sent_to = (pa.get("client_email") or "").strip().lower()
+            email_status = "failed"
+            email_error = str(email_exc)
+
     return {
+        "ok": True,
         "token": magic_token,
         "public_url": portal_url,
         "link_type": "magic_portal",
@@ -364,6 +542,10 @@ async def generate_public_link(data: GenerateLinkRequest, current_user: dict = D
         "client_email": pa.get("client_email"),
         "client_mobile": pa.get("client_mobile"),
         "proposal_fee": pa.get("proposal_fee"),
+        "email_sent": email_sent,
+        "email_sent_to": email_sent_to,
+        "email_status": email_status,
+        "email_error": email_error,
     }
 
 
@@ -444,6 +626,16 @@ async def public_view(token: str, request: Request):
         },
     )
 
+    if pa.get("sale_type") != "express" and pa.get("fee_payment_status") != "paid":
+        resolved_base = await _resolve_step1_base_fee(pa)
+        gst_incl = bool(pa.get("step1_gst_included"))
+        gst_amt = round(resolved_base * 0.18, 2) if gst_incl else 0.0
+        total_amt = round(resolved_base + gst_amt, 2)
+        pa["pre_assessment_fee"] = resolved_base
+        pa["step1_base_amount"] = resolved_base
+        pa["step1_gst_amount"] = gst_amt
+        pa["step1_total_amount"] = total_amt
+
     for k in ("created_at", "updated_at", "share_expires_at"):
         if isinstance(pa.get(k), datetime):
             pa[k] = pa[k].isoformat()
@@ -492,6 +684,9 @@ async def public_mock_pay(data: PublicMockPayRequest):
         await _mock_send("email", user["email"], "Your LEAMSS client portal",
             f"Welcome {user['name']}! Your account is ready.")
 
+    resolved_base_amt = await _resolve_step1_base_fee(pa) if not is_express_token else float(pa.get("express_token_amount") or 0)
+    logged_paid_amt = resolved_base_amt
+
     if not already_paid:
         # Phase 4D — Express + Token mode payment flow
         if is_express_token:
@@ -504,22 +699,24 @@ async def public_mock_pay(data: PublicMockPayRequest):
                 "updated_at": _now(),
             }
         else:
+            step1_base = float(pa["step1_base_amount"] if pa.get("step1_base_amount") is not None else resolved_base_amt)
+            gst_included = bool(pa.get("step1_gst_included"))
+            gst_amt = float(pa["step1_gst_amount"] if pa.get("step1_gst_amount") is not None else (round(step1_base * 0.18, 2) if gst_included else 0.0))
+            total_amt = float(pa["step1_total_amount"] if pa.get("step1_total_amount") is not None else round(step1_base + gst_amt, 2))
+            logged_paid_amt = total_amt
             update = {
                 "stage": "payment_received",
                 "fee_payment_status": "paid",
                 "fee_paid_at": _now(),
                 "fee_payment_ref": f"MOCK-{secrets.token_hex(8)}",
                 "client_user_id": user["id"],
+                "pre_assessment_fee": step1_base,
+                "fee_base_amount": step1_base,
+                "fee_amount_paid": total_amt,
+                "fee_gst_included": gst_included,
+                "fee_gst_amount": gst_amt if gst_included else 0.0,
                 "updated_at": _now(),
             }
-            if pa.get("step1_gst_included"):
-                update["fee_amount_paid"] = pa.get("step1_total_amount", 5100)
-                update["fee_gst_included"] = True
-                update["fee_gst_amount"] = pa.get("step1_gst_amount", 0)
-                update["fee_base_amount"] = pa.get("step1_base_amount", 5100)
-            else:
-                update["fee_amount_paid"] = 5100
-                update["fee_gst_included"] = False
         await pre_assessments_col.update_one(
             {"share_token": data.token},
             {"$set": update},
@@ -557,7 +754,7 @@ async def public_mock_pay(data: PublicMockPayRequest):
     await _mock_send("email", user["email"], "Upload your pre-assessment documents",
         f"Click to access your portal (valid 72h): {portal_link}")
 
-    await _log(user["id"], pa["id"], "pre_assess_paid", {"amount": 5100})
+    await _log(user["id"], pa["id"], "pre_assess_paid", {"amount": logged_paid_amt})
 
     return {
         "ok": True,
@@ -684,7 +881,10 @@ async def create_order(data: PublicCreateOrderRequest):
     if is_express and mode == "token":
         amount_rupees = float(pa.get("express_token_amount") or 0)
     else:
-        amount_rupees = float(pa.get("step1_total_amount") or 5100.0)
+        resolved_base = await _resolve_step1_base_fee(pa)
+        gst_incl = bool(pa.get("step1_gst_included"))
+        gst_amt = round(resolved_base * 0.18, 2) if gst_incl else 0.0
+        amount_rupees = round(resolved_base + gst_amt, 2)
 
     if amount_rupees <= 0:
         raise HTTPException(status_code=400, detail="Invalid payment amount for this link")
@@ -692,7 +892,7 @@ async def create_order(data: PublicCreateOrderRequest):
     if not razorpay_client:
         raise HTTPException(status_code=500, detail="Razorpay is not configured on this server")
 
-    amount_paise = int(amount_rupees * 100)  # Razorpay paise madhe ghet
+    amount_paise = int(round(amount_rupees * 100))  # Razorpay paise madhe ghet
 
     order = razorpay_client.order.create({
         "amount": amount_paise,
@@ -907,12 +1107,13 @@ async def otp_verify(data: OTPVerify):
 # ======================== CLIENT PORTAL VIEWS ========================
 @router.get("/client/my-assessments")
 async def client_my_assessments(current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
+    user_email = (current_user.get("email") or "").lower()
+    user_id = current_user.get("id")
+
     # Match by either email OR explicit client_user_id
     q = {"$or": [
-        {"client_email": current_user.get("email", "").lower()},
-        {"client_user_id": current_user["id"]},
+        {"client_email": user_email},
+        {"client_user_id": user_id},
     ]}
     items = await pre_assessments_col.find(q, {"_id": 0, "partner_id": 0}).sort("created_at", -1).to_list(50)
     for it in items:
@@ -922,29 +1123,44 @@ async def client_my_assessments(current_user: dict = Depends(get_current_user)):
     return {"assessments": items, "total": len(items)}
 
 
+def _can_access_pa_portal(pa: dict, current_user: dict) -> bool:
+    if not pa:
+        return False
+    role = current_user.get("role")
+    if role in ("admin", "super_admin"):
+        return True
+    if role in ("partner", "sales_executive", "sr_sales_executive"):
+        return True
+    user_id = current_user.get("id")
+    user_email = (current_user.get("email") or "").lower()
+    if pa.get("client_user_id") == user_id or (pa.get("client_email") or "").lower() == user_email:
+        return True
+    return False
+
+
 @router.post("/client/submit/{pa_id}")
 async def client_submit_for_review(pa_id: str, current_user: dict = Depends(get_current_user)):
     """Client marks their uploaded documents as ready for partner review.
     Transitions stage: payment_received -> documents_submitted.
     """
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
+
+    real_pa_id = pa.get("id") or pa_id
 
     if pa.get("stage") not in ("payment_received", "international_payment_pending"):
         raise HTTPException(status_code=400, detail=f"Cannot submit at stage: {pa.get('stage')}")
 
     # Verify at least 1 doc uploaded
-    docs_count = await db["pre_assessment_documents"].count_documents({"pre_assessment_id": pa_id})
+    docs_count = await db["pre_assessment_documents"].count_documents({
+        "$or": [{"pre_assessment_id": real_pa_id}, {"pre_assessment_id": pa_id}]
+    })
     if docs_count == 0:
         raise HTTPException(status_code=400, detail="Please upload at least one document before submitting")
 
     # NEW FLOW: Client submits → Partner reviews → Partner forwards → Admin reviews
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {
         "stage": "partner_review",
         "client_submitted_at": _now(),
         "updated_at": _now(),
@@ -1161,13 +1377,11 @@ async def partner_resend_approval(
 @router.get("/client/portal-access/{pa_id}")
 async def client_portal_access(pa_id: str, current_user: dict = Depends(get_current_user)):
     """Returns current portal access level for a pre-assessment (mini/expanded/full)."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0, "partner_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
 
+    real_pa_id = pa.get("id") or pa_id
     stage = pa.get("stage", "new")
     access_level = "none"
     if stage in ("payment_received", "partner_review", "documents_submitted", "under_review",
@@ -1179,7 +1393,7 @@ async def client_portal_access(pa_id: str, current_user: dict = Depends(get_curr
         access_level = "full"
 
     return {
-        "pa_id": pa_id,
+        "pa_id": real_pa_id,
         "stage": stage,
         "access_level": access_level,
         "can_upload_docs": stage in ("payment_received", "international_payment_pending"),
@@ -1195,12 +1409,11 @@ class SelectPackageRequest(BaseModel):
 @router.post("/client/select-package/{pa_id}")
 async def client_select_package(pa_id: str, data: SelectPackageRequest, current_user: dict = Depends(get_current_user)):
     """Client picks a package from the ones admin configured on the product."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
+
+    real_pa_id = pa.get("id") or pa_id
     if pa.get("stage") != "awaiting_package_selection":
         raise HTTPException(status_code=400, detail=f"Cannot select package at stage: {pa.get('stage')}")
 
@@ -1209,7 +1422,7 @@ async def client_select_package(pa_id: str, data: SelectPackageRequest, current_
     if not selected:
         raise HTTPException(status_code=400, detail="Invalid package_id")
 
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {
         "stage": "package_selected",
         "selected_package_id": data.package_id,
         "selected_package_snapshot": selected,
@@ -1232,25 +1445,129 @@ async def client_select_package(pa_id: str, data: SelectPackageRequest, current_
 
     return {"ok": True, "stage": "package_selected", "selected_package": selected}
 
+
+class ClientOccupationDecisionPortalRequest(BaseModel):
+    decision: str  # "accepted" | "rejected"
+    suggested_code: Optional[str] = ""
+    suggested_title: Optional[str] = ""
+    suggested_assessing_body: Optional[str] = ""
+    notes: Optional[str] = ""
+
+
+@router.post("/client/occupation-decision/{pa_id}")
+@router.post("/client/{pa_id}/occupation-decision")
+async def client_portal_occupation_decision(
+    pa_id: str,
+    data: ClientOccupationDecisionPortalRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """Client accepts or suggests alternate occupation code from the portal."""
+    pa = await pre_assessments_col.find_one(
+        {"$or": [
+            {"id": pa_id},
+            {"pa_number": pa_id},
+            {"pre_assessment_number": pa_id},
+            {"custom_id": pa_id}
+        ]},
+        {"_id": 0}
+    )
+    if not pa or not _can_access_pa_portal(pa, current_user):
+        raise HTTPException(status_code=404, detail="Not found")
+
+    real_pa_id = pa.get("id") or pa_id
+    now = _now()
+    if data.decision == "accepted":
+        update_doc = {
+            "client_occupation_review_status": "accepted",
+            "client_occupation_accepted_at": now,
+            "updated_at": now,
+        }
+        await pre_assessments_col.update_one({"id": real_pa_id}, {"$set": update_doc})
+
+        if pa.get("case_id"):
+            await cases_col.update_one(
+                {"id": pa["case_id"]},
+                {"$set": {"client_occupation_review_status": "accepted", "client_occupation_accepted_at": now, "updated_at": now}}
+            )
+
+        occ_desc = f"{pa.get('occupation_code')} - {pa.get('occupation_title')} ({pa.get('assessing_authority_code')})"
+        if pa.get("partner_id"):
+            try:
+                await notifications_col.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "user_id": pa["partner_id"],
+                    "title": "Client Accepted Occupation Code",
+                    "message": f"{pa.get('client_name')} confirmed and accepted occupation profile: {occ_desc}.",
+                    "type": "client_accepted_occupation",
+                    "read": False,
+                    "created_at": now,
+                })
+            except Exception:
+                pass
+
+        await _log(current_user["id"], real_pa_id, "client_accepted_occupation", {"occupation": occ_desc})
+        return {"ok": True, "status": "accepted", "message": "Occupation code accepted successfully"}
+
+    elif data.decision == "rejected":
+        update_doc = {
+            "client_occupation_review_status": "rejected_by_client",
+            "client_suggested_occupation_code": data.suggested_code or "",
+            "client_suggested_occupation_title": data.suggested_title or "",
+            "client_suggested_assessing_body": data.suggested_assessing_body or "",
+            "client_suggested_occupation_notes": data.notes or "",
+            "client_occupation_rejected_at": now,
+            "updated_at": now,
+        }
+        await pre_assessments_col.update_one({"id": real_pa_id}, {"$set": update_doc})
+
+        if pa.get("case_id"):
+            await cases_col.update_one(
+                {"id": pa["case_id"]},
+                {"$set": {
+                    "client_occupation_review_status": "rejected_by_client",
+                    "client_suggested_occupation_code": data.suggested_code or "",
+                    "client_suggested_occupation_title": data.suggested_title or "",
+                    "client_suggested_occupation_notes": data.notes or "",
+                    "client_occupation_rejected_at": now,
+                    "updated_at": now,
+                }}
+            )
+
+        if pa.get("partner_id"):
+            try:
+                await notifications_col.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "user_id": pa["partner_id"],
+                    "title": "Client Requested Occupation Code Change",
+                    "message": f"{pa.get('client_name')} requested alternate occupation: {data.suggested_code} - {data.suggested_title}. Notes: {data.notes}",
+                    "type": "client_rejected_occupation",
+                    "read": False,
+                    "created_at": now,
+                })
+            except Exception:
+                pass
+
+        await _log(current_user["id"], real_pa_id, "client_suggested_occupation", {"code": data.suggested_code, "notes": data.notes})
+        return {"ok": True, "status": "rejected_by_client", "message": "Occupation suggestion submitted successfully"}
+
 # ======================== CLIENT: PROPOSAL ACCEPT + MAIN FEE MOCK PAY ========================
 @router.post("/client/accept-proposal/{pa_id}")
 async def client_accept_proposal(pa_id: str, current_user: dict = Depends(get_current_user)):
     """Client accepts the sales proposal. Marks proposal as accepted (ready for main payment)."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
+
+    real_pa_id = pa.get("id") or pa_id
     if pa.get("stage") != "proposal_sent":
         raise HTTPException(status_code=400, detail=f"Cannot accept at stage: {pa.get('stage')}")
 
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {
         "proposal_status": "accepted",
         "proposal_accepted_at": _now(),
         "updated_at": _now(),
     }})
-    await _log(current_user["id"], pa_id, "proposal_accepted", {})
+    await _log(current_user["id"], real_pa_id, "proposal_accepted", {})
     return {"ok": True, "proposal_status": "accepted"}
 
 
@@ -1258,25 +1575,24 @@ async def client_accept_proposal(pa_id: str, current_user: dict = Depends(get_cu
 async def client_proposal_consent(pa_id: str, current_user: dict = Depends(get_current_user)):
     """Client confirms they've reviewed the proposal + T&C before payment. Records timestamp
     AND triggers a (MOCK) consent-summary email with a legal Reference ID for paper-trail."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
+
+    real_pa_id = pa.get("id") or pa_id
     if pa.get("stage") != "proposal_sent":
         raise HTTPException(status_code=400, detail=f"Cannot give consent at stage: {pa.get('stage')}")
 
     now = _now()
-    reference_id = f"CON-{(pa.get('pa_number') or pa_id[:8]).upper()}-{now.strftime('%y%m%d%H%M')}"
+    reference_id = f"CON-{(pa.get('pa_number') or real_pa_id[:8]).upper()}-{now.strftime('%y%m%d%H%M')}"
 
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {
         "proposal_consent_given": True,
         "proposal_consent_at": now,
         "proposal_consent_reference_id": reference_id,
         "updated_at": now,
     }})
-    await _log(current_user["id"], pa_id, "proposal_consent_given", {"reference_id": reference_id})
+    await _log(current_user["id"], real_pa_id, "proposal_consent_given", {"reference_id": reference_id})
 
     # Build consent summary payload (MOCK email persisted for records)
     upsells = pa.get("proposal_upsells") or []
@@ -1334,19 +1650,15 @@ async def client_proposal_consent(pa_id: str, current_user: dict = Depends(get_c
 @router.get("/client/consent-summary/{pa_id}")
 async def get_consent_summary(pa_id: str, current_user: dict = Depends(get_current_user)):
     """Fetch the archived consent summary (for both client + partner + admin)."""
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
     if not pa:
         raise HTTPException(status_code=404, detail="Not found")
-    role = current_user.get("role")
-    if role == "client":
-        if (pa.get("client_email") or "").lower() != (current_user.get("email") or "").lower() and pa.get("client_user_id") != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized")
-    elif role in ("partner", "sales_executive", "sr_sales_executive"):
-        if pa.get("partner_id") != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized")
-    elif role not in ("admin", "case_manager"):
+    if not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
-    rec = await db["proposal_consent_emails"].find_one({"pre_assessment_id": pa_id}, {"_id": 0}, sort=[("created_at", -1)])
+    real_pa_id = pa.get("id") or pa_id
+    rec = await db["proposal_consent_emails"].find_one({
+        "$or": [{"pre_assessment_id": real_pa_id}, {"pre_assessment_id": pa_id}, {"pa_number": pa.get("pa_number")}]
+    }, {"_id": 0}, sort=[("created_at", -1)])
     if not rec:
         return {"exists": False}
     if hasattr(rec.get("created_at"), "isoformat"):
@@ -1364,14 +1676,17 @@ def _get_next_proposal_part(pa: dict):
 
 
 @router.post("/client/proposal/create-order/{pa_id}")
-async def proposal_create_order(pa_id: str, current_user: dict = Depends(get_current_user)):
+async def proposal_create_order(
+    pa_id: str, 
+    data: Optional[ProposalCreateOrderRequest] = None, 
+    current_user: dict = Depends(get_current_user)
+):
     """Creates a real Razorpay order for the NEXT pending proposal installment (domestic tab)."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
+
+    real_pa_id = pa.get("id") or pa_id
     if pa.get("stage") != "proposal_sent":
         raise HTTPException(status_code=400, detail=f"Cannot pay at stage: {pa.get('stage')}")
     if not pa.get("proposal_consent_given"):
@@ -1387,22 +1702,48 @@ async def proposal_create_order(pa_id: str, current_user: dict = Depends(get_cur
     amount_rupees = float(next_part["amount"])
     amount_paise = int(amount_rupees * 100)
 
-    order = razorpay_client.order.create({
-        "amount": amount_paise,
-        "currency": "INR",
-        "payment_capture": 1,
-        "notes": {"pa_id": pa_id, "part_index": str(next_part["index"]), "purpose": "proposal_installment"},
-    })
+    key_id = os.environ.get("RAZORPAY_KEY_ID") or ""
+    order_amount_paise = amount_paise
 
-    await _log(current_user["id"], pa_id, "razorpay_proposal_order_created",
+    # Razorpay test mode has a strict limit of ₹5,00,000 (50,000,000 paise).
+    # If the installment amount exceeds this limit, cap the test order amount
+    # so that Razorpay Checkout popup opens and can be tested cleanly.
+    if key_id.startswith("rzp_test_") and order_amount_paise > 50000000:
+        logger.warning(
+            f"Proposal installment ₹{amount_rupees:,.2f} exceeds Razorpay test limit (₹5,00,000). "
+            f"Capping test order to ₹50,000 for Razorpay test checkout."
+        )
+        order_amount_paise = 5000000  # ₹50,000 in paise for test checkout
+
+    try:
+        order = razorpay_client.order.create({
+            "amount": order_amount_paise,
+            "currency": "INR",
+            "payment_capture": 1,
+            "notes": {"pa_id": real_pa_id, "part_index": str(next_part["index"]), "purpose": "proposal_installment"},
+        })
+    except Exception as e:
+        logger.error(f"Razorpay order creation error: {e}")
+        if "Amount exceeds maximum amount allowed" in str(e) and key_id.startswith("rzp_test_"):
+            order_amount_paise = 5000000
+            order = razorpay_client.order.create({
+                "amount": order_amount_paise,
+                "currency": "INR",
+                "payment_capture": 1,
+                "notes": {"pa_id": real_pa_id, "part_index": str(next_part["index"]), "purpose": "proposal_installment"},
+            })
+        else:
+            raise HTTPException(status_code=400, detail=f"Razorpay order error: {str(e)}")
+
+    await _log(current_user["id"], real_pa_id, "razorpay_proposal_order_created",
                {"order_id": order["id"], "amount": amount_rupees, "part": next_part["label"]})
 
     return {
         "order_id": order["id"],
-        "amount": amount_paise,
-        "amount_rupees": amount_rupees,
+        "amount": order_amount_paise,
+        "amount_rupees": order_amount_paise / 100,
         "currency": "INR",
-        "key_id": os.environ.get("RAZORPAY_KEY_ID"),
+        "key_id": key_id,
         "part_label": next_part["label"],
         "client_name": pa.get("client_name"),
         "client_email": pa.get("client_email"),
@@ -1414,9 +1755,11 @@ async def proposal_create_order(pa_id: str, current_user: dict = Depends(get_cur
 async def proposal_verify_payment(pa_id: str, data: ProposalVerifyPaymentRequest, current_user: dict = Depends(get_current_user)):
     """Verifies Razorpay signature, then reuses the SAME logic as client_mock_pay_proposal
     to mark the installment paid (avoids duplicating the part-tracking/sales-sync logic)."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
+        raise HTTPException(status_code=404, detail="Not found")
 
+    real_pa_id = pa.get("id") or pa_id
     if not razorpay_client or not razorpay:
         raise HTTPException(status_code=500, detail="Razorpay is not configured on this server")
 
@@ -1429,7 +1772,7 @@ async def proposal_verify_payment(pa_id: str, data: ProposalVerifyPaymentRequest
     except getattr(getattr(razorpay, "errors", None), "SignatureVerificationError", Exception):
         raise HTTPException(status_code=400, detail="Payment verification failed — signature mismatch")
 
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {
         "proposal_last_razorpay_order_id": data.order_id,
         "proposal_last_razorpay_payment_id": data.payment_id,
         "proposal_payment_method": "razorpay_live",
@@ -1437,19 +1780,18 @@ async def proposal_verify_payment(pa_id: str, data: ProposalVerifyPaymentRequest
     }})
 
     # Reuse the existing part-marking logic (this returns the same response shape frontend expects)
-    return await client_mock_pay_proposal(pa_id, current_user)
+    return await client_mock_pay_proposal(real_pa_id, current_user)
 
 
 @router.post("/client/proposal/international-claim/{pa_id}")
 async def proposal_international_claim(pa_id: str, data: ProposalInternationalClaimRequest, current_user: dict = Depends(get_current_user)):
     """International wire transfer claim for a proposal installment. Marks the part as
     'pending_verification' (not fully paid) — partner must confirm before it counts as paid."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
+
+    real_pa_id = pa.get("id") or pa_id
     if pa.get("stage") != "proposal_sent":
         raise HTTPException(status_code=400, detail=f"Cannot pay at stage: {pa.get('stage')}")
     if not pa.get("proposal_consent_given"):
@@ -1465,7 +1807,7 @@ async def proposal_international_claim(pa_id: str, data: ProposalInternationalCl
             p["claimed_at"] = _now().isoformat()
             p["reference_note"] = data.reference_note or ""
 
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {
         "proposal_payment_parts": parts,
         "proposal_payment_method": "international_wire_transfer",
         "updated_at": _now(),
@@ -1482,7 +1824,7 @@ async def proposal_international_claim(pa_id: str, data: ProposalInternationalCl
             "created_at": _now(),
         })
 
-    await _log(current_user["id"], pa_id, "proposal_international_claimed",
+    await _log(current_user["id"], real_pa_id, "proposal_international_claimed",
                {"part": next_part["label"], "reference_note": data.reference_note or ""})
 
     return {"ok": True, "part_claimed": next_part["label"], "status": "pending_verification"}
@@ -1545,6 +1887,12 @@ async def partner_confirm_proposal_installment(pa_id: str, current_user: dict = 
         })
     await pre_assessments_col.update_one({"id": pa_id}, {"$set": update})
 
+    try:
+        from core.allocations_logic import refresh_allocations_for_pa_id
+        await refresh_allocations_for_pa_id(pa_id)
+    except Exception as e:
+        logger.warning("Allocation refresh failed after installment confirm for PA %s: %s", pa_id, e)
+
     # Sync sales_col (same as domestic mock-pay logic)
     if pa.get("sale_id"):
         sale = await db["sales"].find_one({"id": pa["sale_id"]}, {"_id": 0})
@@ -1591,11 +1939,8 @@ async def partner_confirm_proposal_installment(pa_id: str, current_user: dict = 
 @router.get("/client/proposal/bank-details/{pa_id}")
 async def proposal_bank_details(pa_id: str, current_user: dict = Depends(get_current_user), country: Optional[str] = None):
     """Bank details for proposal-installment international payments (reuses same collection)."""
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
 
     bank_col = db["international_bank_accounts"]
@@ -1612,12 +1957,10 @@ async def client_mock_pay_proposal(pa_id: str, current_user: dict = Depends(get_
     """MOCK main-fee payment — pays the NEXT pending payment part (full / 50-50 / installment).
     Only moves to 'proposal_paid' once ALL parts are paid.
     """
-    if current_user.get("role") != "client":
-        raise HTTPException(status_code=403, detail="Client only")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa or (pa.get("client_email", "").lower() != current_user.get("email", "").lower()
-                and pa.get("client_user_id") != current_user["id"]):
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    if not pa or not _can_access_pa_portal(pa, current_user):
         raise HTTPException(status_code=404, detail="Not found")
+    real_pa_id = pa.get("id") or pa_id
     if pa.get("stage") != "proposal_sent":
         raise HTTPException(status_code=400, detail=f"Cannot pay at stage: {pa.get('stage')}")
     if not pa.get("proposal_consent_given"):
@@ -1674,13 +2017,9 @@ async def client_mock_pay_proposal(pa_id: str, current_user: dict = Depends(get_
             "proposal_payment_ref": f"MOCK-{secrets.token_hex(8)}",
         })
 
-    # 👇 THIS LINE WAS MISSING — actually save the update to the database
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": update})
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": update})
 
-
-    
-
-# ── Sync sales_col so the Client "Payments" dashboard reflects this too ──
+    # ── Sync sales_col so the Client "Payments" dashboard reflects this too ──
     if pa.get("sale_id"):
         sale = await db["sales"].find_one({"id": pa["sale_id"]}, {"_id": 0})
         if sale:
@@ -1715,16 +2054,22 @@ async def client_mock_pay_proposal(pa_id: str, current_user: dict = Depends(get_
                 "$push": {"payment_history": payment_entry},
             })
 
+    try:
+        from core.allocations_logic import refresh_allocations_for_pa_id
+        await refresh_allocations_for_pa_id(real_pa_id)
+    except Exception as e:
+        logger.warning("Allocation refresh failed after mock-pay-proposal for PA %s: %s", real_pa_id, e)
+
     if all_paid:
         # Phase 7.3.5 — Auto-upgrade attached report snapshots from teaser → full
         try:
             from core.report_tier_hook import auto_upgrade_report_tiers_for_pa
             upgrade_result = await auto_upgrade_report_tiers_for_pa(
-                pa_id, "proposal_paid", payment_ref=f"MAIN_FEE_{pa_id}",
+                real_pa_id, "proposal_paid", payment_ref=f"MAIN_FEE_{real_pa_id}",
             )
-            await _log(current_user["id"], pa_id, "report_tier_auto_upgrade", upgrade_result)
+            await _log(current_user["id"], real_pa_id, "report_tier_auto_upgrade", upgrade_result)
         except Exception as e:
-            logger.exception("Tier auto-upgrade failed for PA %s: %s", pa_id, e)
+            logger.exception("Tier auto-upgrade failed for PA %s: %s", real_pa_id, e)
 
         # Notify partner — PARTNER ACTION NEEDED (upload receipt + agreement)
         if pa.get("partner_id"):
@@ -1750,7 +2095,7 @@ async def client_mock_pay_proposal(pa_id: str, current_user: dict = Depends(get_
                 "created_at": now,
             })
 
-    await _log(current_user["id"], pa_id, "installment_paid" if not all_paid else "main_fee_paid",
+    await _log(current_user["id"], real_pa_id, "installment_paid" if not all_paid else "main_fee_paid",
             {"amount": amount_just_paid, "part": next_part["label"], "all_paid": all_paid})
 
     return {
@@ -1776,9 +2121,10 @@ async def partner_submit_final(pa_id: str, data: PartnerSubmitFinalRequest, curr
     if not is_admin and current_user.get("role") not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head"):
         raise HTTPException(status_code=403, detail="Sales / partners / admins only")
 
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
+    real_pa_id = pa.get("id") or pa_id
     if not is_admin:
         owns = pa.get("partner_id") == current_user["id"] or pa.get("created_by_user_id") == current_user["id"]
         if not owns:
@@ -1786,13 +2132,42 @@ async def partner_submit_final(pa_id: str, data: PartnerSubmitFinalRequest, curr
     if pa.get("stage") != "proposal_paid":
         raise HTTPException(status_code=400, detail=f"Cannot submit-final at stage: {pa.get('stage')}")
 
-    # Require at least 1 doc (receipt / agreement)
-    final_docs_count = await db["pre_assessment_documents"].count_documents({"pre_assessment_id": pa_id})
-    # Count includes earlier client docs — that's OK. We just ensure something exists.
-    if final_docs_count == 0:
+    # Require at least 1 uploaded doc OR an already signed agreement / online payment proof
+    pa_doc_match = {"$or": [{"pre_assessment_id": real_pa_id}, {"pre_assessment_id": pa_id}]}
+    if pa.get("pa_number"):
+        pa_doc_match["$or"].append({"pa_number": pa["pa_number"]})
+
+    final_docs_count = await db["pre_assessment_documents"].count_documents(pa_doc_match)
+    has_signed_agreement = bool(pa.get("agreement_signed"))
+    if not has_signed_agreement and final_docs_count == 0:
+        has_signed_agreement = (
+            await db["pa_signatures"].count_documents(pa_doc_match) > 0
+            or (
+                bool(pa.get("active_agreement_id"))
+                and await db["generated_agreements"].count_documents({
+                    "id": pa["active_agreement_id"],
+                    "status": {"$in": ["signed", "client_signed", "completed"]},
+                }) > 0
+            )
+        )
+
+    has_digital_payment_proof = bool(
+        pa.get("proposal_razorpay_payment_id")
+        or pa.get("razorpay_payment_id")
+        or pa.get("proposal_session_id")
+    )
+    if not has_digital_payment_proof and final_docs_count == 0 and not has_signed_agreement:
+        has_digital_payment_proof = (
+            await db["pa_invoices"].count_documents(pa_doc_match) > 0
+            or await db["payment_records"].count_documents({
+                "$or": [{"pre_assessment_id": real_pa_id}, {"pa_id": real_pa_id}]
+            }) > 0
+        )
+
+    if final_docs_count == 0 and not has_signed_agreement and not has_digital_payment_proof:
         raise HTTPException(status_code=400, detail="Upload receipt/agreement before submitting")
 
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+    await pre_assessments_col.update_one({"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]}, {"$set": {
         "stage": "awaiting_final_approval",
         "partner_final_notes": data.notes or "",
         "partner_final_submitted_at": _now(),
@@ -1824,20 +2199,25 @@ class AdminApproveFinalRequest(BaseModel):
 
 @router.get("/admin/case-managers")
 async def admin_list_case_managers(current_user: dict = Depends(get_current_user)):
-    """List active case managers for the Assign CM dropdown on 2nd admin approval."""
-    if current_user.get("role") != "admin":
+    """List active case managers (including Compliance/Legal staff with Case Manager Portal access)."""
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
-    cms = await users_col.find(
-        {"role": "case_manager", "status": "active"},
-        {"_id": 0, "id": 1, "name": 1, "email": 1},
-    ).sort("name", 1).to_list(100)
+    candidate_users = await users_col.find(
+        {"role": {"$nin": ["client", "partner"]}, "user_type": {"$nin": ["client", "external"]}},
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "rbac_role": 1, "user_type": 1, "department": 1, "designation": 1, "ui_modules": 1, "status": 1},
+    ).sort("name", 1).to_list(200)
+    cms = [
+        {"id": u["id"], "name": u.get("name", ""), "email": u.get("email", "")}
+        for u in candidate_users
+        if is_assignable_case_manager(u) and u.get("id")
+    ]
     return {"case_managers": cms}
 
 
 @router.post("/admin/approve-final/{pa_id}")
 async def admin_approve_final(pa_id: str, data: Optional[AdminApproveFinalRequest] = None, current_user: dict = Depends(get_current_user)):
     """Admin's 2nd approval after main fee is paid. Creates the actual Case and links the client."""
-    if current_user.get("role") != "admin":
+    if not is_admin_case_viewer(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
 
     pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
@@ -1913,8 +2293,8 @@ async def admin_approve_final(pa_id: str, data: Optional[AdminApproveFinalReques
     cm_id = (data.case_manager_id if data else None)
     cm_name = "Pending assignment"
     if cm_id:
-        cm = await users_col.find_one({"id": cm_id, "role": "case_manager"}, {"_id": 0, "name": 1})
-        if not cm:
+        cm = await users_col.find_one({"id": cm_id}, {"_id": 0})
+        if not cm or not is_assignable_case_manager(cm):
             raise HTTPException(status_code=400, detail="Invalid case_manager_id")
         cm_name = cm.get("name", "Case Manager")
 

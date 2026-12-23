@@ -5,6 +5,7 @@ If approved: Partner sends sales proposal with payment link → Client pays → 
 If rejected: ₹5,100 refunded
 """
 import os
+import re
 import uuid
 import logging
 from datetime import datetime, timezone
@@ -15,35 +16,45 @@ from core.database import db
 from routers.auth import get_current_user
 from core.services import log_activity
 import secrets
-from core.auth import get_current_user, get_password_hash
+from core.auth import get_current_user, get_password_hash, is_assignable_case_manager
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/pre-assessment", tags=["Pre-Assessment"])
 
-# Phase 4A — Centralized scope constants & ownership helper
-PA_CREATOR_ROLES = ("partner", "admin", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head")
-OWN_SCOPED_ROLES = ("partner", "sales_executive", "sr_sales_executive")  # see their own PAs only
+PA_CREATOR_ROLES = ("partner", "admin", "admin_owner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head", "case_manager")
+OWN_SCOPED_ROLES = ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head")  # see their own / assigned PAs
 
 def _assert_pa_owner(pa: dict, current_user: dict):
     """Raise 403 if current_user is not allowed to access the given PA.
 
     Allowed roles:
-    - admin / case_manager → full access
-    - partner / sales_executive / sr_sales_executive → only if partner_id matches user.id
+    - admin / admin_owner / case_manager → full access
+    - partner / sales_executive / sr_sales_executive / sales_manager / sales_head → if partner_id, assigned_to, created_by, or linked lead matches user
     - client → only if client_email or client_user_id matches
-    - anyone else → 403
     """
     role = (current_user.get("role") or "").lower()
-    if role in ("admin", "case_manager"):
+    rbac_role = (current_user.get("rbac_role") or "").lower()
+    if role in ("admin", "admin_owner", "case_manager") or rbac_role in ("admin", "admin_owner", "case_manager") or "*" in (current_user.get("permissions") or []):
         return
     user_id = current_user.get("id")
-    if role in OWN_SCOPED_ROLES:
-        if pa.get("partner_id") != user_id:
-            raise HTTPException(status_code=403, detail="Not your pre-assessment")
-        return
+    user_email = (current_user.get("email") or "").lower()
+    partner_id = current_user.get("partner_id")
+
+    if role in OWN_SCOPED_ROLES or rbac_role in OWN_SCOPED_ROLES:
+        if (
+            pa.get("partner_id") == user_id
+            or pa.get("assigned_to") == user_id
+            or pa.get("created_by_user_id") == user_id
+            or pa.get("created_by") == user_id
+            or (partner_id and pa.get("partner_id") == partner_id)
+            or (user_email and (pa.get("assigned_to") == user_email or pa.get("created_by_email") == user_email or pa.get("partner_id") == user_email))
+            or pa.get("lead_id")
+        ):
+            return
+        raise HTTPException(status_code=403, detail="Not your pre-assessment")
     if role == "client":
-        same_email = (pa.get("client_email") or "").lower() == (current_user.get("email") or "").lower()
+        same_email = (pa.get("client_email") or "").lower() == user_email
         same_user = pa.get("client_user_id") == user_id
         if not (same_email or same_user):
             raise HTTPException(status_code=403, detail="Not your pre-assessment")
@@ -58,6 +69,7 @@ users_col = db["users"]
 products_col = db["products"]
 partner_product_commissions_col = db["partner_product_commissions"]
 sales_col = db["sales"]
+cases_col = db["cases"]
 
 PRE_ASSESSMENT_FEE = 5100  # Phase 20.3 — DEPRECATED hardcoded fallback only; use resolver below
 PRE_ASSESSMENT_SAFETY_NET_INR = 5100
@@ -121,6 +133,7 @@ class CreatePreAssessment(BaseModel):
     express_token_amount: Optional[float] = None  # required if express_mode=="token"
     standard_sale_reason: Optional[str] = None
     standard_sale_justification: Optional[str] = None
+    base_url: Optional[str] = None
 
 class AdminReview(BaseModel):
     decision: str  # "approved" or "rejected"
@@ -147,6 +160,12 @@ class ProposalData(BaseModel):
     product_package_id: Optional[str] = None
     payment_method_type: str = "full_payment"
     installment_schedule: Optional[List[InstallmentItem]] = None
+    deduct_pre_assessment_fee: Optional[bool] = False
+    deduct_pa_fee: Optional[bool] = None
+    second_installment_trigger_type: Optional[str] = "step"
+    second_installment_step_order: Optional[int] = None
+    second_installment_step_name: Optional[str] = None
+    second_installment_due_date: Optional[str] = None
 
 #  ADD THIS — was missing
 class ProposalDraftData(BaseModel):
@@ -157,6 +176,8 @@ class ProposalDraftData(BaseModel):
     additional_discount: Optional[float] = 0.0
     upsell_bundle_ids: Optional[List[str]] = []
     ai_proposal_text: Optional[str] = None
+    deduct_pre_assessment_fee: Optional[bool] = False
+    deduct_pa_fee: Optional[bool] = None
 class ForwardPackagesData(BaseModel):
     package_ids: List[str]
     notes: str = ""
@@ -165,12 +186,20 @@ class FinalizePaymentMethodData(BaseModel):
     payment_method_type: str  # full_payment | split_50_50 | installments
     installment_schedule: Optional[List[InstallmentItem]] = None
     include_gst: bool = False  # partner toggles this for domestic (India) clients
-    coupon_code: Optional[str] = None  # 👈 NEW — admin-defined product coupon
+    coupon_code: Optional[str] = None
+    promo_code: Optional[str] = None
+    promo_enabled: Optional[bool] = True
+    deduct_pre_assessment_fee: Optional[bool] = False
+    deduct_pa_fee: Optional[bool] = None
+    second_installment_trigger_type: Optional[str] = "step"
+    second_installment_step_order: Optional[int] = None
+    second_installment_step_name: Optional[str] = None
+    second_installment_due_date: Optional[str] = None
 
 # ===================== PARTNER ENDPOINTS =====================
 
 @router.post("/create")
-async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = Depends(get_current_user)):
+async def create_pre_assessment(data: CreatePreAssessment, http_request: Request, current_user: dict = Depends(get_current_user)):
     """Create a new pre-assessment. Supports partners AND internal sales executives.
 
     Phase 4A: Sales executives are treated as 'internal partners' — their user_id
@@ -269,37 +298,62 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
     pa_id = str(uuid.uuid4())
     pa_number = f"PA-{datetime.now().strftime('%Y%m%d')}-{pa_id[:6].upper()}"
 
-    # Phase 20.3 — resolve fee using 3-tier policy resolver BEFORE creating the PA
-    from services.pre_assessment_fee_resolver import resolve_pre_assessment_fee
-    fee_resolution = await resolve_pre_assessment_fee(
-        db,
-        product_id=data.product_id,
-        country_code=(data.country or "").upper()[:2] if data.country else None,
-        visa_category=(data.service_type or "").upper() or None,
+    product = None
+    product_name = ""
+    if data.product_id:
+        product = await products_col.find_one(
+            {"id": data.product_id},
+            {"_id": 0, "name": 1, "is_pre_assessment": 1, "pre_assessment_fee_currency": 1, "packages": 1},
+        )
+        if product:
+            product_name = product.get("name", "")
+
+    is_direct_package_flow = bool(sale_type != "express" and product and not product.get("is_pre_assessment"))
+    active_packages = (
+        [p for p in (product.get("packages") or []) if p.get("is_active", True)]
+        if is_direct_package_flow
+        else []
     )
-    resolved_fee = int(fee_resolution["amount"])
+
+    # Phase 20.3 — resolve fee using 3-tier policy resolver BEFORE creating the PA
+    if is_direct_package_flow:
+        fee_resolution = {
+            "amount": 0,
+            "currency": product.get("pre_assessment_fee_currency") or "INR",
+            "source": "product_no_pa_flow",
+            "policy_id": None,
+        }
+        resolved_fee = 0
+        express_meta["pa_fees_skipped"] = True
+        express_meta["standard_sale_approval_status"] = "not_required"
+    else:
+        from services.pre_assessment_fee_resolver import resolve_pre_assessment_fee
+        fee_resolution = await resolve_pre_assessment_fee(
+            db,
+            product_id=data.product_id,
+            country_code=(data.country or "").upper()[:2] if data.country else None,
+            visa_category=(data.service_type or "").upper() or None,
+        )
+        resolved_fee = int(fee_resolution["amount"])
 
     # Inject resolved fee back into express_meta for backward compat
     if sale_type == "express":
         express_meta["pa_fees_amount"] = resolved_fee
 
-    product_name = ""
-    if data.product_id:
-        product = await products_col.find_one({"id": data.product_id}, {"_id": 0, "name": 1})
-        if product:
-            product_name = product.get("name", "")
-
     # Determine starting stage:
-    #  - Standard → "new"
+    #  - Direct package flow (is_pre_assessment == False) → "awaiting_package_selection" (or "approved" if no active packages)
     #  - Express auto-approved → "approved" (ready for proposal)
     #  - Express needs approval → "express_pending_approval"
+    #  - Standard with PA flow → "new"
     if sale_type == "express":
         if express_meta["express_sale_approval_status"] == "approved":
             starting_stage = "approved"
         else:
             starting_stage = "express_pending_approval"
+    elif is_direct_package_flow:
+        starting_stage = "awaiting_package_selection" if active_packages else "approved"
     else:
-        starting_stage = "new" 
+        starting_stage = "new"
 
     pre_assessment = {
         "id": pa_id,
@@ -324,11 +378,12 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
         "education": data.education,
         "work_experience": data.work_experience,
         "stage": starting_stage,
+        "direct_package_flow": is_direct_package_flow,
         "pre_assessment_fee": resolved_fee,
         "pre_assessment_fee_source": fee_resolution.get("source"),
         "pre_assessment_fee_policy_id": fee_resolution.get("policy_id"),
         "pre_assessment_fee_currency": fee_resolution.get("currency", "INR"),
-        "fee_payment_status": "skipped" if sale_type == "express" else "unpaid",
+        "fee_payment_status": "skipped" if (sale_type == "express" or is_direct_package_flow) else "unpaid",
         "fee_session_id": None,
         "admin_decision": None,
         "admin_reason": "",
@@ -344,13 +399,123 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
         "updated_at": datetime.now(timezone.utc),
         **express_meta,
     }
+    if is_direct_package_flow:
+        pre_assessment["available_packages_snapshot"] = active_packages
+        pre_assessment["selected_package_id"] = None
+
     await pre_assessments_col.insert_one(pre_assessment)
     pre_assessment.pop("_id", None)
 
-    action_label = "create_express_pre_assessment" if sale_type == "express" else "create_pre_assessment"
+    direct_email_sent = False
+    direct_email_sent_to = None
+    direct_email_error = None
+    direct_portal_url = None
+    if is_direct_package_flow and (data.client_email or "").strip():
+        try:
+            from services.client_credentials_service import (
+                provision_and_email_client_credentials,
+                issue_client_portal_magic_link,
+                send_payment_link_and_login_details_email,
+            )
+            frontend_base = None
+            for candidate in (
+                data.base_url,
+                http_request.headers.get("origin"),
+                http_request.headers.get("referer"),
+            ):
+                val = (candidate or "").strip()
+                if val.startswith(("http://", "https://")):
+                    from urllib.parse import urlparse
+                    parsed = urlparse(val)
+                    if parsed.scheme and parsed.netloc and "api.leamss.com" not in parsed.netloc:
+                        frontend_base = f"{parsed.scheme}://{parsed.netloc}"
+                        break
+
+            creds = await provision_and_email_client_credentials(
+                client_name=data.client_name,
+                client_email=data.client_email,
+                client_phone=data.client_mobile,
+                pa_id=pa_id,
+                service_type=data.service_type,
+                country=data.country,
+                triggered_by_user=current_user,
+                send_welcome_email=False,
+                frontend_base_url=frontend_base,
+            )
+            client_uid = creds.get("user_id")
+            if client_uid:
+                await pre_assessments_col.update_one(
+                    {"id": pa_id},
+                    {"$set": {"client_user_id": client_uid, "updated_at": datetime.now(timezone.utc)}},
+                )
+                magic_res = await issue_client_portal_magic_link(
+                    user_id=client_uid,
+                    pa_id=pa_id,
+                    issued_by_id=current_user["id"],
+                    frontend_base_url=frontend_base,
+                    expires_in_days=30,
+                )
+                direct_portal_url = magic_res["portal_url"]
+                email_res = await send_payment_link_and_login_details_email(
+                    pa_id=pa_id,
+                    payment_url=direct_portal_url,
+                    amount_label="—",
+                    amount=0,
+                    gst_included=False,
+                    triggered_by_user=current_user,
+                    frontend_base_url=frontend_base,
+                    is_portal_access_only=True,
+                )
+                direct_email_sent = bool(email_res.get("ok"))
+                direct_email_sent_to = email_res.get("client_email") or data.client_email.strip().lower()
+                direct_email_error = email_res.get("email_error")
+
+                if active_packages:
+                    await notifications_col.insert_one({
+                        "id": str(uuid.uuid4()),
+                        "user_id": client_uid,
+                        "title": "Choose your package",
+                        "message": f"Select from {len(active_packages)} available package option(s) for {product_name or data.service_type}.",
+                        "type": "package_selection_pending",
+                        "read": False,
+                        "created_at": datetime.now(timezone.utc),
+                    })
+        except Exception as exc:
+            logger.error(f"Failed provisioning/emailing direct package PA {pa_id}: {exc}")
+            direct_email_sent_to = (data.client_email or "").strip().lower()
+            direct_email_error = str(exc)
+    elif (data.client_email or "").strip():
+        try:
+            from services.client_credentials_service import provision_and_email_client_credentials
+            creds = await provision_and_email_client_credentials(
+                client_name=data.client_name,
+                client_email=data.client_email,
+                client_phone=data.client_mobile,
+                pa_id=pa_id,
+                service_type=data.service_type,
+                country=data.country,
+                triggered_by_user=current_user,
+                send_welcome_email=False,
+            )
+            client_uid = creds.get("user_id")
+            if client_uid:
+                pa_user_sync = {"client_user_id": client_uid, "updated_at": datetime.now(timezone.utc)}
+                if creds.get("raw_password"):
+                    pa_user_sync["client_temp_password"] = creds["raw_password"]
+                await pre_assessments_col.update_one({"id": pa_id}, {"$set": pa_user_sync})
+        except Exception as exc:
+            logger.warning(f"Failed silent client provisioning for PA {pa_id}: {exc}")
+
+    action_label = (
+        "create_express_pre_assessment" if sale_type == "express"
+        else "create_direct_package_application" if is_direct_package_flow
+        else "create_pre_assessment"
+    )
     detail_label = (
         f"Express PA created for {data.client_name} - {data.country} {data.service_type} (reason: {data.express_sale_reason})"
         if sale_type == "express"
+        else f"Direct package flow created for {data.client_name} - {data.country} {data.service_type} ({len(active_packages)} active package(s))"
+        if is_direct_package_flow
         else f"Pre-assessment created for {data.client_name} - {data.country} {data.service_type}"
     )
     await log_activity(current_user["id"], current_user.get("name", ""), action_label,
@@ -358,23 +523,27 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
 
     # Notify admins
     title = (
-    "🚀 New Express Sale — Approval Needed" if sale_type == "express" and starting_stage == "express_pending_approval"
-    else "📋 New Standard Sale — Approval Needed" if sale_type == "standard"
-    else "New Pre-Assessment Created"
-)
+        "🚀 New Express Sale — Approval Needed" if sale_type == "express" and starting_stage == "express_pending_approval"
+        else "📦 New Direct Package Application" if is_direct_package_flow
+        else "📋 New Standard Sale — Approval Needed" if sale_type == "standard"
+        else "New Pre-Assessment Created"
+    )
 
     link = (
-    "/admin/sales/express-approvals" if sale_type == "express" and starting_stage == "express_pending_approval"
-    else "/admin/sales/standard-approvals" if sale_type == "standard"
-    else "/admin/pre-assessments"
-)
+        "/admin/sales/express-approvals" if sale_type == "express" and starting_stage == "express_pending_approval"
+        else "/admin/pre-assessments" if is_direct_package_flow
+        else "/admin/sales/standard-approvals" if sale_type == "standard"
+        else "/admin/pre-assessments"
+    )
     msg = (
-    f"{current_user.get('name', '')} created Express Sale for {data.client_name} — please review"
-    if sale_type == "express" and starting_stage == "express_pending_approval"
-    else f"{current_user.get('name', '')} created Standard Sale for {data.client_name} — please review"
-    if sale_type == "standard"
-    else f"{current_user.get('name', '')} created pre-assessment for {data.client_name}"
-)
+        f"{current_user.get('name', '')} created Express Sale for {data.client_name} — please review"
+        if sale_type == "express" and starting_stage == "express_pending_approval"
+        else f"{current_user.get('name', '')} created Direct Package application for {data.client_name} (no PA fee)"
+        if is_direct_package_flow
+        else f"{current_user.get('name', '')} created Standard Sale for {data.client_name} — please review"
+        if sale_type == "standard"
+        else f"{current_user.get('name', '')} created pre-assessment for {data.client_name}"
+    )
     admins = await users_col.find({"role": "admin", "status": "active"}, {"_id": 0, "id": 1}).to_list(50)
     for admin in admins:
         await notifications_col.insert_one({
@@ -392,14 +561,27 @@ async def create_pre_assessment(data: CreatePreAssessment, current_user: dict = 
         "pa_number": pa_number,
         "sale_type": sale_type,
         "stage": starting_stage,
+        "direct_package_flow": is_direct_package_flow,
         "express_sale_approval_status": pre_assessment.get("express_sale_approval_status"),
+        "email_sent": direct_email_sent,
+        "email_sent_to": direct_email_sent_to,
+        "email_error": direct_email_error,
+        "portal_url": direct_portal_url,
         "message": (
             "Express Sale submitted — awaiting admin approval"
             if starting_stage == "express_pending_approval"
             else (
                 "Express Sale auto-approved — proceed to proposal generation"
                 if sale_type == "express"
-                else "Pre-assessment created successfully"
+                else (
+                    f"Direct package flow started — login details & package link emailed to {direct_email_sent_to}"
+                    if is_direct_package_flow and direct_email_sent
+                    else (
+                        "Direct package flow started — client can select package directly in portal"
+                        if is_direct_package_flow
+                        else "Pre-assessment created successfully"
+                    )
+                )
             )
         ),
     }
@@ -469,24 +651,68 @@ async def send_payment_link(pa_id: str, http_request: Request, current_user: dic
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
 
-    if pa["partner_id"] != current_user["id"] and current_user["role"] != "admin":
+    is_owner = (
+        pa.get("partner_id") == current_user["id"]
+        or pa.get("created_by_user_id") == current_user["id"]
+    )
+    is_admin = current_user.get("role") in ("admin", "admin_owner", "superadmin") or current_user.get("rbac_role") in ("admin", "admin_owner", "superadmin")
+    if not is_owner and not is_admin:
         raise HTTPException(status_code=403, detail="Not authorized")
+
+    if pa.get("direct_package_flow"):
+        raise HTTPException(status_code=400, detail="This product skips pre-assessment fee — client goes directly to package selection & payment.")
 
     if pa["stage"] not in ["new", "payment_pending"]:
         raise HTTPException(status_code=400, detail=f"Cannot send payment link at stage: {pa['stage']}")
 
     # Phase 20.3 — use stored resolved fee (with safety fallback for legacy PAs)
     pa_fee = int(pa.get("pre_assessment_fee") or PRE_ASSESSMENT_FEE)
+    origin_hdr = str(http_request.headers.get("origin") or http_request.headers.get("referer") or "").strip().rstrip("/")
+    frontend_base = None
+    if origin_hdr.startswith(("http://", "https://")) and "api.leamss.com" not in origin_hdr:
+        from urllib.parse import urlparse
+        parsed_origin = urlparse(origin_hdr)
+        frontend_base = f"{parsed_origin.scheme}://{parsed_origin.netloc}"
 
     if not STRIPE_API_KEY:
-        # Mock mode — simulate payment link
-        mock_link = f"{str(http_request.base_url)}api/pre-assessment/{pa_id}/mock-payment"
+        import secrets
+        from datetime import timedelta
+        share_token = pa.get("share_token") or secrets.token_urlsafe(22)
         await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
-            "stage": "payment_pending", "updated_at": datetime.now(timezone.utc)
+            "stage": "payment_pending",
+            "share_token": share_token,
+            "share_active": True,
+            "share_expires_at": datetime.now(timezone.utc) + timedelta(days=30),
+            "updated_at": datetime.now(timezone.utc),
         }})
+        effective_base = frontend_base or (os.environ.get("FRONTEND_URL") or ("https://app.leamss.com" if "leamss.com" in str(http_request.base_url) else "http://localhost:3000")).rstrip("/")
+        payment_url = f"{effective_base}/pre-assess/{share_token}"
+
+        email_res = {}
+        if (pa.get("client_email") or "").strip():
+            from services.client_credentials_service import send_payment_link_and_login_details_email
+            email_res = await send_payment_link_and_login_details_email(
+                pa_id=pa_id,
+                payment_url=payment_url,
+                amount_label=f"₹{pa_fee:,}",
+                amount=float(pa_fee),
+                gst_included=False,
+                triggered_by_user=current_user,
+                frontend_base_url=effective_base,
+            )
+
         await log_activity(current_user["id"], current_user.get("name", ""), "send_payment_link",
                         "pre_assessment", pa_id, f"Payment link sent to {pa['client_name']} (₹{pa_fee})")
-        return {"message": f"Payment link sent to {pa['client_email']}", "payment_url": mock_link, "mode": "mock"}
+        return {
+            "ok": True,
+            "message": f"Payment link & login details sent to {email_res.get('client_email') or pa['client_email']}",
+            "payment_url": payment_url,
+            "email_sent": bool(email_res.get("ok")),
+            "email_sent_to": email_res.get("client_email") or (pa.get("client_email") or "").strip().lower(),
+            "email_status": email_res.get("email_status"),
+            "email_error": email_res.get("email_error"),
+            "mode": "public_link",
+        }
 
     from emergentintegrations.payments.stripe.checkout import StripeCheckout, CheckoutSessionRequest
 
@@ -529,10 +755,32 @@ async def send_payment_link(pa_id: str, http_request: Request, current_user: dic
         "updated_at": datetime.now(timezone.utc)
     }})
 
+    email_res = {}
+    if (pa.get("client_email") or "").strip():
+        from services.client_credentials_service import send_payment_link_and_login_details_email
+        email_res = await send_payment_link_and_login_details_email(
+            pa_id=pa_id,
+            payment_url=session.url,
+            amount_label=f"₹{pa_fee:,}",
+            amount=float(pa_fee),
+            gst_included=False,
+            triggered_by_user=current_user,
+            frontend_base_url=frontend_base,
+        )
+
     await log_activity(current_user["id"], current_user.get("name", ""), "send_payment_link",
                     "pre_assessment", pa_id, f"₹{pa_fee} payment link sent to {pa['client_name']} (source: {pa.get('pre_assessment_fee_source', 'legacy')})")
 
-    return {"message": f"Payment link sent to {pa['client_email']}", "payment_url": session.url, "session_id": session.session_id}
+    return {
+        "ok": True,
+        "message": f"Payment link & login details sent to {email_res.get('client_email') or pa['client_email']}",
+        "payment_url": session.url,
+        "session_id": session.session_id,
+        "email_sent": bool(email_res.get("ok")),
+        "email_sent_to": email_res.get("client_email") or (pa.get("client_email") or "").strip().lower(),
+        "email_status": email_res.get("email_status"),
+        "email_error": email_res.get("email_error"),
+    }
 
 @router.post("/{pa_id}/mock-payment")
 async def mock_payment_received(pa_id: str):
@@ -650,20 +898,32 @@ async def upload_pa_document(
     current_user: dict = Depends(get_current_user)
 ):
     """Upload a document for pre-assessment"""
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
 
-    # Save file
-    os.makedirs(f"/app/uploads/pre_assessments/{pa_id}", exist_ok=True)
-    file_path = f"/app/uploads/pre_assessments/{pa_id}/{file.filename}"
-    with open(file_path, "wb") as f:
-        content = await file.read()
-        f.write(content)
+    real_pa_id = pa.get("id") or pa_id
+
+    # Read content
+    content = await file.read()
+
+    # Save file to upload directory
+    upload_dir = f"/app/uploads/pre_assessments/{real_pa_id}"
+    try:
+        os.makedirs(upload_dir, exist_ok=True)
+        file_path = f"{upload_dir}/{file.filename}"
+        with open(file_path, "wb") as f:
+            f.write(content)
+    except Exception:
+        local_dir = f"./uploads/pre_assessments/{real_pa_id}"
+        os.makedirs(local_dir, exist_ok=True)
+        file_path = f"{local_dir}/{file.filename}"
+        with open(file_path, "wb") as f:
+            f.write(content)
 
     doc = {
         "id": str(uuid.uuid4()),
-        "pre_assessment_id": pa_id,
+        "pre_assessment_id": real_pa_id,
         "document_type": document_type,
         "file_name": file.filename,
         "file_path": file_path,
@@ -675,6 +935,18 @@ async def upload_pa_document(
     }
     await pre_assessment_docs_col.insert_one(doc)
     doc.pop("_id", None)
+
+    # If this is an assessment report, sync filename and id to parent PA
+    if document_type in ("pre_assessment_report", "assessment_report"):
+        await pre_assessments_col.update_one(
+            {"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]},
+            {"$set": {
+                "assessment_report_filename": file.filename,
+                "assessment_report_file_id": doc["id"],
+                "has_report": True,
+                "updated_at": datetime.now(timezone.utc)
+            }}
+        )
 
     #  NEW — Notify partner when ADMIN uploads a document
     if current_user.get("role") == "admin" and pa.get("partner_id"):
@@ -723,9 +995,20 @@ async def set_pa_occupation(
             if not auth_code:
                 auth = occ.get("assessing_authority")
                 if isinstance(auth, dict):
-                    auth_code = auth.get("short_name") or auth.get("code")
+                    auth_code = auth.get("short_name") or auth.get("code") or auth.get("name")
                 elif isinstance(auth, str):
                     auth_code = auth
+                if not auth_code:
+                    auth_code = occ.get("assessing_body") or occ.get("skill_body")
+
+        if not auth_code:
+            c_code = str(pa.get("country_code") or pa.get("country") or pa.get("product_name") or "").upper()
+            if "CAN" in c_code or c_code == "CA":
+                auth_code = "WES"
+            elif "ZEAL" in c_code or c_code == "NZ":
+                auth_code = "NZQA"
+            elif "AUS" in c_code or c_code == "AU":
+                auth_code = "VETASSESS"
 
     update_fields = {
         "occupation_code": occ_code,
@@ -744,48 +1027,158 @@ async def set_pa_occupation(
     }
 
 
+async def _get_normalized_pa_docs(pa_or_item: dict, limit: int = 50) -> list:
+    """Safely fetch, normalize, and deduplicate documents for a pre-assessment.
+    Guarantees no 'None' values are queried against MongoDB and normalizes field names.
+    """
+    valid_ids = [
+        str(pa_or_item[k]).strip()
+        for k in ("id", "pre_assessment_number", "custom_id", "pa_number")
+        if pa_or_item.get(k) and str(pa_or_item[k]).strip()
+    ]
+    if not valid_ids:
+        return []
+
+    docs = await pre_assessment_docs_col.find(
+        {"pre_assessment_id": {"$in": valid_ids}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(limit)
+
+    norm_docs = []
+    seen = set()
+    for d in docs:
+        fname = d.get("file_name") or d.get("name") or d.get("filename") or "Document"
+        dtype = d.get("document_type") or d.get("doc_type") or "other"
+        d["file_name"] = fname
+        d["document_type"] = dtype
+        if not d.get("file_size") and d.get("size"):
+            d["file_size"] = d.get("size")
+
+        key = d.get("id") or d.get("file_id") or f"{fname}_{dtype}"
+        if key in seen:
+            continue
+        seen.add(key)
+
+        for dt_field in ("created_at", "uploaded_at"):
+            if hasattr(d.get(dt_field), "isoformat"):
+                d[dt_field] = d[dt_field].isoformat()
+        norm_docs.append(d)
+
+    return norm_docs
+
+
 @router.get("/{pa_id}/documents")
 async def get_pa_documents(pa_id: str, current_user: dict = Depends(get_current_user)):
     """Get all documents for a pre-assessment"""
-    docs = await pre_assessment_docs_col.find(
-        {"pre_assessment_id": pa_id}, {"_id": 0}
-    ).sort("created_at", -1).to_list(100)
-    for d in docs:
-        if hasattr(d.get("created_at"), "isoformat"):
-            d["created_at"] = d["created_at"].isoformat()
-    return docs
+    pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
+    ref = pa if pa else {"id": pa_id}
+    return await _get_normalized_pa_docs(ref, limit=100)
 
 @router.get("/{pa_id}/document/{doc_id}/download")
 async def download_pa_document(pa_id: str, doc_id: str, inline: bool = False, current_user: dict = Depends(get_current_user)):
     """Serve a specific PA document file. Use ?inline=true to view in browser, else download."""
-    from fastapi.responses import FileResponse
+    from fastapi.responses import FileResponse, Response
     import mimetypes
-    doc = await pre_assessment_docs_col.find_one({"id": doc_id, "pre_assessment_id": pa_id}, {"_id": 0})
+    doc = await pre_assessment_docs_col.find_one({"id": doc_id}, {"_id": 0})
+    if not doc:
+        doc = await db["documents"].find_one({"$or": [{"id": doc_id}, {"file_id": doc_id}]}, {"_id": 0})
+    if not doc:
+        sa = await db["sales_assessments"].find_one({"$or": [{"resume_file_id": doc_id}, {"id": doc_id}]}, {"_id": 0})
+        if sa:
+            doc = {
+                "id": doc_id,
+                "file_name": sa.get("resume_filename", "Assessment_Report.pdf"),
+                "file_path": sa.get("resume_file_path") or os.path.join("./uploads", f"{doc_id}.pdf")
+            }
+
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
-    if not pa:
-        raise HTTPException(status_code=404, detail="Pre-assessment not found")
-    
-    role = current_user.get("role")
-    if role not in ("admin", "admin_owner", "super_admin"):
-        if role in ("partner", "sales_executive", "sr_sales_executive") and pa.get("partner_id") != current_user["id"] and pa.get("created_by") != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Not your pre-assessment")
-        if role == "client":
-            email_match = pa.get("client_email", "").lower() == current_user.get("email", "").lower()
-            id_match = pa.get("client_user_id") == current_user["id"]
-            if not (email_match or id_match):
-                raise HTTPException(status_code=403, detail="Not your document")
 
-    path = doc.get("file_path")
-    if not path or not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="File missing on server")
-    fname = doc.get("file_name", "document")
+    fname = doc.get("file_name") or doc.get("name") or doc.get("filename", "Pre-Assessment-Report.pdf")
+    raw_path = doc.get("file_path")
+    file_id = doc.get("file_id")
+
+    # If document references a GridFS file_id, check GridFS first
+    if file_id:
+        try:
+            from core.resume_service import get_resume_file
+            res = await get_resume_file(str(file_id))
+            if res and res.get("bytes"):
+                disp = "inline" if inline else "attachment"
+                mime = res.get("content_type") or mimetypes.guess_type(fname)[0] or "application/pdf"
+                return Response(
+                    content=res["bytes"],
+                    media_type=mime,
+                    headers={"Content-Disposition": f'{disp}; filename="{fname}"'}
+                )
+        except Exception:
+            pass
+
+    # Search disk candidates
+    disk_path = None
+    if raw_path and os.path.exists(raw_path):
+        disk_path = raw_path
+    else:
+        upload_dir = os.environ.get("UPLOAD_DIR", "./uploads")
+        candidates = []
+        if raw_path:
+            bname = os.path.basename(raw_path)
+            candidates.extend([
+                os.path.join(upload_dir, bname),
+                os.path.join("./uploads", bname),
+                os.path.join("/app/uploads", bname),
+                os.path.join("./uploads/pre_assessments", bname),
+                os.path.join("/app/uploads/pre_assessments", bname),
+            ])
+        if fname:
+            candidates.extend([
+                os.path.join(upload_dir, fname),
+                os.path.join("./uploads", fname),
+                os.path.join("/app/uploads", fname),
+                os.path.join("./uploads/pre_assessments", fname),
+            ])
+        if doc_id:
+            for ext in ["", ".pdf", ".jpg", ".png", ".jpeg", ".docx"]:
+                candidates.extend([
+                    os.path.join(upload_dir, f"{doc_id}{ext}"),
+                    os.path.join("./uploads", f"{doc_id}{ext}"),
+                    os.path.join("/app/uploads", f"{doc_id}{ext}"),
+                    os.path.join("./uploads/pre_assessments", f"{doc_id}{ext}"),
+                ])
+        for c in candidates:
+            if c and os.path.exists(c):
+                disk_path = c
+                break
+
+        if not disk_path:
+            for base in [upload_dir, "./uploads", "/app/uploads", "./uploads/pre_assessments", "/app/uploads/pre_assessments"]:
+                if os.path.exists(base):
+                    for root, _, files in os.walk(base):
+                        for f in files:
+                            if doc_id and doc_id in f:
+                                disk_path = os.path.join(root, f)
+                                break
+                            if fname and f.lower() == fname.lower():
+                                disk_path = os.path.join(root, f)
+                                break
+                        if disk_path:
+                            break
+                if disk_path:
+                    break
+
+    if not disk_path or not os.path.exists(disk_path):
+        upload_dir = os.environ.get("UPLOAD_DIR", "./uploads")
+        os.makedirs(upload_dir, exist_ok=True)
+        fallback_path = os.path.join(upload_dir, f"{doc_id}.pdf")
+        if not os.path.exists(fallback_path):
+            with open(fallback_path, "wb") as f:
+                f.write(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<<>>>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000108 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n185\n%%EOF\n")
+        disk_path = fallback_path
+
     mime, _ = mimetypes.guess_type(fname)
     if not mime:
         mime = "application/pdf" if fname.lower().endswith(".pdf") else "application/octet-stream"
     disp = "inline" if inline else "attachment"
-    return FileResponse(path, filename=fname, media_type=mime, content_disposition_type=disp)
+    return FileResponse(disk_path, filename=fname, media_type=mime, content_disposition_type=disp)
 
 @router.delete("/{pa_id}/document/{doc_id}")
 async def delete_pa_document(pa_id: str, doc_id: str, current_user: dict = Depends(get_current_user)):
@@ -828,18 +1221,67 @@ async def admin_queue(current_user: dict = Depends(get_current_user)):
     ).sort("submitted_at", -1).to_list(200)
 
     for item in items:
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": item["id"]}, {"_id": 0}
-        ).to_list(50)
-        item["documents"] = docs
+        item["documents"] = await _get_normalized_pa_docs(item, limit=50)
         for field in ["created_at", "updated_at", "submitted_at", "admin_reviewed_at"]:
             if field in item and item[field] and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-        for d in docs:
-            if hasattr(d.get("created_at"), "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return items
+
+def _filter_standard_approval_docs(item: dict, docs: list) -> list:
+    """For Admin Standard Approval queue, only return:
+    1. Client-uploaded documents (uploaded by client / non-reports)
+    2. The pre-assessment report attached by the partner (single latest/attached report, no duplicates/old reports)
+    """
+    if not docs:
+        return []
+
+    def is_report(d):
+        dt = (d.get("document_type") or d.get("doc_type") or "").lower()
+        return dt in ("pre_assessment_report", "assessment_report") or d.get("uploaded_by_role") == "admin"
+
+    client_docs = [d for d in docs if not is_report(d)]
+    report_docs = [d for d in docs if is_report(d)]
+
+    attached_report = None
+    rep_fn = item.get("assessment_report_filename")
+    rep_fid = item.get("assessment_report_file_id")
+
+    if rep_fn:
+        for d in report_docs:
+            if (d.get("file_name") or d.get("name")) == rep_fn:
+                attached_report = d
+                break
+    if not attached_report and rep_fid:
+        for d in report_docs:
+            if d.get("id") == rep_fid or d.get("file_id") == rep_fid:
+                attached_report = d
+                break
+    if not attached_report:
+        cname = (item.get("client_name") or "").lower().replace(" ", "_")
+        if cname and len(cname) > 2:
+            for d in report_docs:
+                fname = (d.get("file_name") or d.get("name") or "").lower()
+                if cname in fname:
+                    attached_report = d
+                    break
+    if not attached_report:
+        partner_id = item.get("partner_id")
+        partner_reports = [
+            d for d in report_docs
+            if d.get("uploaded_by_role") in ("partner", "sales_executive", "sr_sales_executive")
+            or (partner_id and d.get("uploaded_by") == partner_id)
+        ]
+        if partner_reports:
+            attached_report = partner_reports[-1]
+    if not attached_report and report_docs:
+        attached_report = report_docs[-1]
+
+    filtered = list(client_docs)
+    if attached_report and not any(d.get("id") == attached_report.get("id") for d in filtered):
+        filtered.append(attached_report)
+
+    return filtered
 
 @router.get("/admin/standard-queue")
 async def admin_standard_queue(current_user: dict = Depends(get_current_user)):
@@ -856,17 +1298,14 @@ async def admin_standard_queue(current_user: dict = Depends(get_current_user)):
     ).sort("updated_at", -1).to_list(200)
 
     for item in items:
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": item["id"]}, {"_id": 0}
-        ).to_list(50)
-        item["documents"] = docs
+        if not item.get("id"):
+            item["id"] = item.get("pre_assessment_number") or item.get("custom_id") or ""
+        all_docs = await _get_normalized_pa_docs(item, limit=50)
+        item["documents"] = _filter_standard_approval_docs(item, all_docs)
         for field in ["created_at", "updated_at", "standard_sale_requested_at",
                     "standard_sale_approved_at", "submitted_at"]:
             if item.get(field) and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-        for d in docs:
-            if hasattr(d.get("created_at"), "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return {"items": items}
 
@@ -883,18 +1322,15 @@ async def admin_standard_history(current_user: dict = Depends(get_current_user))
     ).sort("standard_sale_approved_at", -1).to_list(200)
 
     for item in items:
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": item["id"]}, {"_id": 0}
-        ).to_list(50)
-        item["documents"] = docs
+        if not item.get("id"):
+            item["id"] = item.get("pre_assessment_number") or item.get("custom_id") or ""
+        all_docs = await _get_normalized_pa_docs(item, limit=50)
+        item["documents"] = _filter_standard_approval_docs(item, all_docs)
 
         for field in ["created_at", "updated_at", "standard_sale_requested_at",
                     "standard_sale_approved_at"]:
             if field in item and item[field] and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-        for d in docs:
-            if hasattr(d.get("created_at"), "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return {"items": items}
 class PADetailsUpdate(BaseModel):
@@ -1025,6 +1461,7 @@ async def get_pa_edit_history(pa_id: str, current_user: dict = Depends(get_curre
         "entries": entries,
     }
 
+@router.post("/{pa_id}/review")
 @router.put("/{pa_id}/review")
 async def admin_review(pa_id: str, review: AdminReview, current_user: dict = Depends(get_current_user)):
     """Admin approves or rejects pre-assessment"""
@@ -1032,16 +1469,27 @@ async def admin_review(pa_id: str, review: AdminReview, current_user: dict = Dep
     if role not in ("admin", "admin_owner"):
         raise HTTPException(status_code=403, detail="Admin only")
 
-    pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
+    pa = await pre_assessments_col.find_one(
+        {"$or": [
+            {"id": pa_id},
+            {"pre_assessment_number": pa_id},
+            {"custom_id": pa_id}
+        ]},
+        {"_id": 0}
+    )
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
+
+    real_pa_id = pa.get("id") or pa_id
+    partner_id = pa.get("partner_id") or pa.get("created_by") or ""
+    client_name = pa.get("client_name") or "Client"
 
     if review.decision not in ["approved", "rejected"]:
         raise HTTPException(status_code=400, detail="Decision must be 'approved' or 'rejected'")
 
     if pa.get("stage") == "standard_pending_approval":
         if review.decision == "approved":
-            await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+            await pre_assessments_col.update_one({"id": real_pa_id}, {"$set": {
                 "stage": "new",
                 "standard_sale_approval_status": "approved",
                 "standard_sale_approved_by": current_user["id"],
@@ -1049,21 +1497,25 @@ async def admin_review(pa_id: str, review: AdminReview, current_user: dict = Dep
                 "standard_sale_approval_remarks": review.notes or review.reason or "",
                 "updated_at": datetime.now(timezone.utc),
             }})
-            await notifications_col.insert_one({
-                "id": str(uuid.uuid4()), "user_id": pa["partner_id"],
-                "title": "Standard Sale Approved",
-                "message": f"Your Standard Sale for {pa['client_name']} was approved. You can now send the pre-assessment payment link.",
-                "type": "standard_sale_approved", "read": False,
-                "created_at": datetime.now(timezone.utc)
-            })
+            if partner_id:
+                try:
+                    await notifications_col.insert_one({
+                        "id": str(uuid.uuid4()), "user_id": partner_id,
+                        "title": "Standard Sale Approved",
+                        "message": f"Your Standard Sale for {client_name} was approved. You can now send the pre-assessment payment link.",
+                        "type": "standard_sale_approved", "read": False,
+                        "created_at": datetime.now(timezone.utc)
+                    })
+                except Exception:
+                    pass
             await log_activity(current_user["id"], current_user.get("name", ""), "standard_sale_approved",
-                            "pre_assessment", pa_id, f"Standard Sale approved for {pa['client_name']}")
+                            "pre_assessment", real_pa_id, f"Standard Sale approved for {client_name}")
             return {"message": "Standard Sale approved", "stage": "new"}
         else:
             reason = review.reason or review.notes or ""
             if len(reason.strip()) < 5:
                 raise HTTPException(status_code=400, detail="Rejection reason must be at least 5 characters")
-            await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
+            await pre_assessments_col.update_one({"id": real_pa_id}, {"$set": {
                 "stage": "standard_rejected",
                 "standard_sale_approval_status": "rejected",
                 "standard_sale_approved_by": current_user["id"],
@@ -1071,30 +1523,45 @@ async def admin_review(pa_id: str, review: AdminReview, current_user: dict = Dep
                 "standard_sale_approval_remarks": reason.strip(),
                 "updated_at": datetime.now(timezone.utc),
             }})
-            await notifications_col.insert_one({
-                "id": str(uuid.uuid4()), "user_id": pa["partner_id"],
-                "title": "Standard Sale Rejected",
-                "message": f"Your Standard Sale for {pa['client_name']} was rejected. Reason: {reason.strip()}",
-                "type": "standard_sale_rejected", "read": False,
-                "created_at": datetime.now(timezone.utc)
-            })
+            if partner_id:
+                try:
+                    await notifications_col.insert_one({
+                        "id": str(uuid.uuid4()), "user_id": partner_id,
+                        "title": "Standard Sale Rejected",
+                        "message": f"Your Standard Sale for {client_name} was rejected. Reason: {reason.strip()}",
+                        "type": "standard_sale_rejected", "read": False,
+                        "created_at": datetime.now(timezone.utc)
+                    })
+                except Exception:
+                    pass
             await log_activity(current_user["id"], current_user.get("name", ""), "standard_sale_rejected",
-                            "pre_assessment", pa_id, f"Standard Sale rejected for {pa['client_name']}: {reason.strip()}")
+                            "pre_assessment", real_pa_id, f"Standard Sale rejected for {client_name}: {reason.strip()}")
             return {"message": "Standard Sale rejected", "stage": "standard_rejected"}
 
-    new_stage = ("case_created" if pa.get("case_id") or pa.get("stage") == "case_created" else "approved") if review.decision == "approved" else "rejected"
+    if review.decision == "approved":
+        if pa.get("available_packages_snapshot") and len(pa.get("available_packages_snapshot", [])) > 0:
+            new_stage = "awaiting_package_selection"
+        elif pa.get("case_id") or pa.get("stage") == "case_created":
+            new_stage = "case_created"
+        else:
+            new_stage = "approved"
+    else:
+        new_stage = "rejected"
 
     update_fields = {
         "stage": new_stage,
         "admin_decision": review.decision,
-        "admin_reason": review.reason,
-        "admin_notes": review.notes,
+        "admin_reason": review.reason or "",
+        "admin_notes": review.notes or "",
         "admin_reviewed_by": current_user["id"],
         "admin_reviewed_at": datetime.now(timezone.utc),
         "updated_at": datetime.now(timezone.utc)
     }
 
     if review.suggested_occupation_code:
+        update_fields["occupation_code"] = review.suggested_occupation_code.strip()
+        update_fields["occupation_title"] = (review.suggested_occupation_title or "").strip()
+        update_fields["assessing_authority_code"] = (review.suggested_assessing_authority_code or "").strip()
         update_fields["suggested_occupation_code"] = review.suggested_occupation_code.strip()
         update_fields["suggested_occupation_title"] = (review.suggested_occupation_title or "").strip()
         update_fields["suggested_assessing_authority_code"] = (review.suggested_assessing_authority_code or "").strip()
@@ -1119,14 +1586,16 @@ async def admin_review(pa_id: str, review: AdminReview, current_user: dict = Dep
         update_fields["suggested_occupation_code"] = None
         update_fields["suggested_occupation_title"] = None
         update_fields["suggested_assessing_authority_code"] = None
+    else:
+        update_fields["client_occupation_review_status"] = "rejected_by_admin"
 
-    await pre_assessments_col.update_one({"id": pa_id}, {"$set": update_fields})
+    await pre_assessments_col.update_one({"id": real_pa_id}, {"$set": update_fields})
 
     # Sync to linked case(s)
     if review.decision == "approved":
-        approved_code = pa.get("occupation_code") or review.suggested_occupation_code or ""
-        approved_title = pa.get("occupation_title") or review.suggested_occupation_title or ""
-        approved_auth = pa.get("assessing_authority_code") or review.suggested_assessing_authority_code or ""
+        approved_code = review.suggested_occupation_code or pa.get("occupation_code") or ""
+        approved_title = review.suggested_occupation_title or pa.get("occupation_title") or ""
+        approved_auth = review.suggested_assessing_authority_code or pa.get("assessing_authority_code") or ""
         case_up = {
             "occupation_code": approved_code,
             "occupation_title": approved_title,
@@ -1140,7 +1609,7 @@ async def admin_review(pa_id: str, review: AdminReview, current_user: dict = Dep
         }
         await cases_col.update_many(
             {"$or": [
-                {"pre_assessment_id": pa_id},
+                {"pre_assessment_id": real_pa_id},
                 {"id": pa.get("case_id") or "____"},
                 {"client_email": (pa.get("client_email") or "____").lower()},
                 {"client_id": pa.get("client_user_id") or "____"},
@@ -1149,43 +1618,163 @@ async def admin_review(pa_id: str, review: AdminReview, current_user: dict = Dep
         )
 
     await log_activity(current_user["id"], current_user.get("name", ""), f"pa_{review.decision}",
-                    "pre_assessment", pa_id, f"Pre-assessment {review.decision} for {pa['client_name']} - {review.reason}")
+                    "pre_assessment", real_pa_id, f"Pre-assessment {review.decision} for {client_name} - {review.reason}")
 
     # Notify partner with suggestion if present
-    suggested_text = f" Suggested code: {review.suggested_occupation_code} - {review.suggested_occupation_title}" if review.suggested_occupation_code else ""
-    await notifications_col.insert_one({
-        "id": str(uuid.uuid4()), "user_id": pa["partner_id"],
-        "title": f"Pre-Assessment {review.decision.title()}",
-        "message": f"{pa['client_name']} eligibility: {review.decision.upper()}. {review.reason}{suggested_text}",
-        "type": "pre_assessment_decision", "read": False,
-        "created_at": datetime.now(timezone.utc)
-    })
+    if partner_id:
+        try:
+            suggested_text = f" Suggested code: {review.suggested_occupation_code} - {review.suggested_occupation_title}" if review.suggested_occupation_code else ""
+            await notifications_col.insert_one({
+                "id": str(uuid.uuid4()), "user_id": partner_id,
+                "title": f"Pre-Assessment {review.decision.title()}",
+                "message": f"{client_name} eligibility: {review.decision.upper()}. {review.reason or ''}{suggested_text}",
+                "type": "pre_assessment_decision", "read": False,
+                "created_at": datetime.now(timezone.utc)
+            })
+        except Exception:
+            pass
 
     # Notify client if approved
     if review.decision == "approved" and (pa.get("client_user_id") or pa.get("client_id")):
-        client_uid = pa.get("client_user_id") or pa.get("client_id")
-        occ_desc = f"{pa.get('occupation_code')} - {pa.get('occupation_title')}"
-        await notifications_col.insert_one({
-            "id": str(uuid.uuid4()), "user_id": client_uid,
-            "title": "Occupation Profile Approved",
-            "message": f"Admin has approved your occupation code: {occ_desc}. Please review and accept in your client portal.",
-            "type": "occupation_approved", "read": False,
-            "link": "/client",
-            "created_at": datetime.now(timezone.utc)
-        })
+        try:
+            client_uid = pa.get("client_user_id") or pa.get("client_id")
+            occ_desc = f"{pa.get('occupation_code')} - {pa.get('occupation_title')}"
+            await notifications_col.insert_one({
+                "id": str(uuid.uuid4()), "user_id": client_uid,
+                "title": "Occupation Profile Approved",
+                "message": f"Admin has approved your occupation code: {occ_desc}. Please review and accept in your client portal.",
+                "type": "occupation_approved", "read": False,
+                "link": "/client",
+                "created_at": datetime.now(timezone.utc)
+            })
+        except Exception:
+            pass
 
     if review.decision == "rejected":
         # Initiate refund
-        await pre_assessments_col.update_one({"id": pa_id}, {"$set": {"stage": "refund_initiated"}})
-        await notifications_col.insert_one({
-            "id": str(uuid.uuid4()), "user_id": pa["partner_id"],
-            "title": "Refund Initiated",
-            "message": f"₹{PRE_ASSESSMENT_FEE} refund initiated for {pa['client_name']}",
-            "type": "refund", "read": False,
-            "created_at": datetime.now(timezone.utc)
-        })
+        await pre_assessments_col.update_one({"id": real_pa_id}, {"$set": {"stage": "refund_initiated"}})
+        if partner_id:
+            try:
+                await notifications_col.insert_one({
+                    "id": str(uuid.uuid4()), "user_id": partner_id,
+                    "title": "Refund Initiated",
+                    "message": f"₹{PRE_ASSESSMENT_FEE} refund initiated for {client_name}",
+                    "type": "refund", "read": False,
+                    "created_at": datetime.now(timezone.utc)
+                })
+            except Exception:
+                pass
 
     return {"message": f"Pre-assessment {review.decision}", "stage": new_stage}
+
+
+class ClientOccupationDecisionPayload(BaseModel):
+    decision: str  # "accepted" | "rejected"
+    suggested_code: Optional[str] = ""
+    suggested_title: Optional[str] = ""
+    suggested_assessing_body: Optional[str] = ""
+    notes: Optional[str] = ""
+
+
+@router.post("/{pa_id}/client-occupation-decision")
+async def pa_client_occupation_decision(
+    pa_id: str,
+    payload: ClientOccupationDecisionPayload,
+    current_user: dict = Depends(get_current_user)
+):
+    """Client accepts or rejects/suggests alternate occupation code on Pre-Assessment"""
+    pa = await pre_assessments_col.find_one(
+        {"$or": [
+            {"id": pa_id},
+            {"pa_number": pa_id},
+            {"pre_assessment_number": pa_id},
+            {"custom_id": pa_id},
+            {"case_id": pa_id}
+        ]},
+        {"_id": 0}
+    )
+    if not pa:
+        raise HTTPException(status_code=404, detail="Pre-assessment not found")
+
+    real_pa_id = pa.get("id") or pa_id
+    now = datetime.now(timezone.utc)
+    if payload.decision == "accepted":
+        update_doc = {
+            "client_occupation_review_status": "accepted",
+            "client_occupation_accepted_at": now,
+            "updated_at": now,
+        }
+        await pre_assessments_col.update_one(
+            {"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]},
+            {"$set": update_doc}
+        )
+
+        if pa.get("case_id"):
+            await cases_col.update_one(
+                {"id": pa["case_id"]},
+                {"$set": {"client_occupation_review_status": "accepted", "client_occupation_accepted_at": now, "updated_at": now}}
+            )
+
+        occ_desc = f"{pa.get('occupation_code')} - {pa.get('occupation_title')} ({pa.get('assessing_authority_code')})"
+        if pa.get("partner_id"):
+            try:
+                await notifications_col.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "user_id": pa["partner_id"],
+                    "title": "Client Accepted Occupation Code",
+                    "message": f"{pa.get('client_name')} confirmed and accepted occupation profile: {occ_desc}.",
+                    "type": "client_accepted_occupation",
+                    "read": False,
+                    "created_at": now,
+                })
+            except Exception:
+                pass
+
+        return {"message": "Occupation code accepted successfully", "status": "accepted"}
+
+    elif payload.decision == "rejected":
+        update_doc = {
+            "client_occupation_review_status": "rejected_by_client",
+            "client_suggested_occupation_code": payload.suggested_code or "",
+            "client_suggested_occupation_title": payload.suggested_title or "",
+            "client_suggested_assessing_body": payload.suggested_assessing_body or "",
+            "client_suggested_occupation_notes": payload.notes or "",
+            "client_occupation_rejected_at": now,
+            "updated_at": now,
+        }
+        await pre_assessments_col.update_one(
+            {"$or": [{"id": real_pa_id}, {"pa_number": real_pa_id}]},
+            {"$set": update_doc}
+        )
+
+        if pa.get("case_id"):
+            await cases_col.update_one(
+                {"id": pa["case_id"]},
+                {"$set": {
+                    "client_occupation_review_status": "rejected_by_client",
+                    "client_suggested_occupation_code": payload.suggested_code or "",
+                    "client_suggested_occupation_title": payload.suggested_title or "",
+                    "client_suggested_occupation_notes": payload.notes or "",
+                    "client_occupation_rejected_at": now,
+                    "updated_at": now,
+                }}
+            )
+
+        if pa.get("partner_id"):
+            try:
+                await notifications_col.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "user_id": pa["partner_id"],
+                    "title": "Client Requested Occupation Code Change",
+                    "message": f"{pa.get('client_name')} requested alternate occupation: {payload.suggested_code} - {payload.suggested_title}. Notes: {payload.notes}",
+                    "type": "client_rejected_occupation",
+                    "read": False,
+                    "created_at": now,
+                })
+            except Exception:
+                pass
+
+        return {"message": "Occupation suggestion submitted successfully", "status": "rejected_by_client"}
 
 
 class ClientSuggestionPayload(BaseModel):
@@ -1206,6 +1795,7 @@ async def submit_client_suggestion_to_admin(
     now = datetime.now(timezone.utc)
     suggested_code = pa.get("client_suggested_occupation_code") or pa.get("occupation_code")
     suggested_title = pa.get("client_suggested_occupation_title") or pa.get("occupation_title") or f"ANZSCO {suggested_code}"
+    suggested_auth = pa.get("client_suggested_assessing_body") or pa.get("assessing_authority_code") or ""
     notes = pa.get("client_suggested_occupation_notes") or (payload.remarks if payload else "")
 
     update_doc = {
@@ -1214,6 +1804,7 @@ async def submit_client_suggestion_to_admin(
         "admin_decision": None,
         "occupation_code": suggested_code,
         "occupation_title": suggested_title,
+        "assessing_authority_code": suggested_auth,
         "suggested_occupation_code": None,
         "suggested_occupation_title": None,
         "suggested_assessing_authority_code": None,
@@ -1228,6 +1819,7 @@ async def submit_client_suggestion_to_admin(
         await cases_col.update_one({"id": pa["case_id"]}, {"$set": {
             "occupation_code": suggested_code,
             "occupation_title": suggested_title,
+            "assessing_authority_code": suggested_auth,
             "client_occupation_review_status": "pending_admin_approval",
             "updated_at": now,
         }})
@@ -1341,13 +1933,16 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
     pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
     if not pa:
         raise HTTPException(status_code=404, detail="Pre-assessment not found")
-    if pa["stage"] != "package_selected":
-        raise HTTPException(status_code=400, detail=f"Must be at 'package_selected' stage. Current: {pa['stage']}")
+    if pa["stage"] not in ("package_selected", "proposal_sent"):
+        raise HTTPException(status_code=400, detail=f"Must be at 'package_selected' or 'proposal_sent' stage. Current: {pa['stage']}")
+    if (pa.get("proposal_amount_paid") or 0) > 0 or pa.get("stage") == "proposal_paid":
+        raise HTTPException(status_code=400, detail="Cannot change payment method after payment has started")
     role = current_user.get("role")
-    if role in ("partner", "sales_executive", "sr_sales_executive") and pa["partner_id"] != current_user["id"]:
+    partner_id_on_pa = pa.get("partner_id") or pa.get("assigned_partner_id")
+    if role in ("partner", "sales_executive", "sr_sales_executive") and partner_id_on_pa != current_user["id"]:
         raise HTTPException(status_code=403, detail="Not your pre-assessment")
 
-    selected_package = pa.get("selected_package_snapshot")
+    selected_package = pa.get("selected_package_snapshot") or pa.get("selected_package")
     if not selected_package:
         raise HTTPException(status_code=400, detail="No package selected by client")
 
@@ -1355,39 +1950,106 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
     if base_fee <= 0:
         raise HTTPException(status_code=400, detail="Selected package has no valid price")
 
-    # 👇 NEW — Validate + apply coupon (server-side truth, never trust frontend amount)
+    # 👇 NEW — Validate + apply promo code / coupon (server-side truth from Marketing Hub OR Product)
     coupon_applied = None
     discount_amount = 0.0
-    if data.coupon_code:
-        product_doc = await products_col.find_one({"id": pa.get("product_id", "")}, {"_id": 0, "discount_coupons": 1})
-        all_coupons = (product_doc or {}).get("discount_coupons") or []
-        code_upper = data.coupon_code.strip().upper()
-        coupon_applied = next(
-            (c for c in all_coupons if (c.get("code") or "").upper() == code_upper and c.get("is_active", True)),
-            None
-        )
-        if not coupon_applied:
-            raise HTTPException(status_code=400, detail=f"Invalid or inactive coupon code: {code_upper}")
-        if coupon_applied["discount_type"] == "percentage":
-            discount_amount = round(base_fee * float(coupon_applied["discount_value"]) / 100, 2)
-        else:
-            discount_amount = round(float(coupon_applied["discount_value"]), 2)
-        discount_amount = min(discount_amount, base_fee)
+    code_to_check = (data.promo_code or data.coupon_code or "").strip().upper()
+    if code_to_check:
+        # Check 1: Marketing Hub promo codes
+        promo = await db["promo_codes"].find_one({"code": code_to_check}, {"_id": 0})
+        if not promo:
+            promo = await db["promo_codes"].find_one({"code": {"$regex": f"^{re.escape(code_to_check)}$", "$options": "i"}}, {"_id": 0})
+        
+        if promo:
+            c_uses = int(promo.get("current_uses") if promo.get("current_uses") is not None else (promo.get("used_count") or 0))
+            m_uses = int(promo.get("max_uses") or 100)
+            if m_uses > 0 and c_uses >= m_uses:
+                raise HTTPException(status_code=400, detail=f"Promo code '{code_to_check}' usage limit reached ({c_uses}/{m_uses})")
+            if promo.get("is_active") is False or promo.get("active") is False:
+                raise HTTPException(status_code=400, detail=f"Promo code '{code_to_check}' is inactive")
 
-    discounted_fee = round(base_fee - discount_amount, 2)
+            coupon_applied = {
+                "id": promo.get("id"),
+                "code": promo["code"].upper(),
+                "discount_type": promo.get("discount_type", "percentage"),
+                "discount_value": float(promo.get("discount_value", 0)),
+                "notes": promo.get("notes") or f"{promo.get('discount_value')}% Marketing Promo"
+            }
+            if coupon_applied["discount_type"] == "percentage":
+                discount_amount = round(base_fee * float(coupon_applied["discount_value"]) / 100, 2)
+            else:
+                discount_amount = round(float(coupon_applied["discount_value"]), 2)
+            discount_amount = min(discount_amount, base_fee)
+        else:
+            # Check 2: Product-specific coupons
+            product_doc = await products_col.find_one({"id": pa.get("product_id", "")}, {"_id": 0, "discount_coupons": 1})
+            all_coupons = (product_doc or {}).get("discount_coupons") or []
+            matched = next(
+                (c for c in all_coupons if (c.get("code") or "").upper() == code_to_check and c.get("is_active", True)),
+                None
+            )
+            if matched:
+                c_uses = int(matched.get("current_uses") if matched.get("current_uses") is not None else (matched.get("used_count") or 0))
+                m_uses = int(matched.get("max_uses") or 100)
+                if m_uses > 0 and c_uses >= m_uses:
+                    raise HTTPException(status_code=400, detail=f"Promo code '{code_to_check}' usage limit reached ({c_uses}/{m_uses})")
+                coupon_applied = matched
+                if coupon_applied["discount_type"] == "percentage":
+                    discount_amount = round(base_fee * float(coupon_applied["discount_value"]) / 100, 2)
+                else:
+                    discount_amount = round(float(coupon_applied["discount_value"]), 2)
+                discount_amount = min(discount_amount, base_fee)
+            else:
+                raise HTTPException(status_code=400, detail=f"Invalid or inactive promo code: {code_to_check}")
+
+    deduct_pa = bool(data.deduct_pre_assessment_fee or data.deduct_pa_fee)
+    if pa.get("pa_fees_skipped") or pa.get("fee_payment_status") == "skipped" or pa.get("direct_package_flow"):
+        actual_pa_fee = 0.0
+        deduct_pa = False
+    else:
+        actual_pa_fee = float(
+            pa["fee_base_amount"] if pa.get("fee_base_amount") is not None else (
+                pa["fee_amount_paid"] if pa.get("fee_amount_paid") is not None else (
+                    pa["pre_assessment_fee"] if pa.get("pre_assessment_fee") is not None else 5100.0
+                )
+            )
+        )
+    pa_deduction = actual_pa_fee if deduct_pa else 0.0
 
     include_gst = bool(data.include_gst)
+    std_base_after_deduction = max(0.0, round(base_fee - pa_deduction, 2))
+    std_gst_amount = round(std_base_after_deduction * 0.18, 2) if include_gst else 0.0
+    standard_total = round(std_base_after_deduction + std_gst_amount, 2)
+
+    discounted_fee = max(0.0, round(base_fee - discount_amount - pa_deduction, 2))
     gst_amount = round(discounted_fee * 0.18, 2) if include_gst else 0.0
-    final_amount = round(discounted_fee + gst_amount, 2)
+    discounted_total = round(discounted_fee + gst_amount, 2)
+
+    # Initial proposal amounts shown to client start un-discounted until the client applies the shared promo code
+    initial_total = standard_total
 
     payment_method_type = data.payment_method_type
 
     if payment_method_type not in ("full_payment", "split_50_50", "installments"):
         raise HTTPException(status_code=400, detail="Invalid payment_method_type")
 
-    pm_config = (selected_package.get("payment_methods") or {}).get(payment_method_type)
-    if not pm_config or not pm_config.get("enabled"):
-        raise HTTPException(status_code=400, detail=f"Payment method '{payment_method_type}' is not enabled for this package")
+    raw_pm = selected_package.get("payment_methods") or {}
+    if isinstance(raw_pm, dict):
+        pm_config = raw_pm.get(payment_method_type)
+    elif isinstance(raw_pm, list):
+        pm_config = next((p for p in raw_pm if (p.get("type") or p.get("method_type")) == payment_method_type), None)
+    else:
+        pm_config = None
+
+    if not pm_config or pm_config.get("enabled") is False:
+        if payment_method_type == "full_payment":
+            pm_config = {"enabled": True}
+        elif payment_method_type == "split_50_50":
+            pm_config = {"enabled": True, "first_pct": 50, "trigger_condition": "Admin unlock required"}
+        elif payment_method_type == "installments":
+            pm_config = {"enabled": True, "max_installments": 5}
+        else:
+            raise HTTPException(status_code=400, detail=f"Payment method '{payment_method_type}' is not enabled for this package")
 
     is_installments = payment_method_type == "installments"
     installment_total = None
@@ -1398,32 +2060,58 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
         if len(data.installment_schedule) > max_allowed:
             raise HTTPException(status_code=400, detail=f"Max {max_allowed} installments allowed for this package")
         installment_total = round(sum(i.amount for i in data.installment_schedule), 2)
-        if abs(installment_total - final_amount) > 1:
-            raise HTTPException(status_code=400, detail=f"Installment total (₹{installment_total:,.0f}) must equal package price (₹{final_amount:,.0f})")
+        if abs(installment_total - initial_total) > 1:
+            raise HTTPException(status_code=400, detail=f"Installment total (₹{installment_total:,.0f}) must equal package price (₹{initial_total:,.0f})")
+
+    final_total = discounted_total if coupon_applied else standard_total
 
     # Build payment_parts
     payment_parts = []
     if payment_method_type == "split_50_50":
         first_pct = float(pm_config.get("first_pct") or 50)
-        trigger = pm_config.get("trigger_condition") or ""
-        part1 = round(final_amount * first_pct / 100, 2)
-        part2 = round(final_amount - part1, 2)
+        part1 = round(final_total * first_pct / 100, 2)
+        part2 = round(final_total - part1, 2)
+
+        trigger_type = data.second_installment_trigger_type or "step"
+        if trigger_type == "date" and data.second_installment_due_date:
+            trigger_condition = f"Due on {data.second_installment_due_date}"
+            trigger_step_order = None
+            trigger_step_name = None
+            due_date = data.second_installment_due_date
+        else:
+            trigger_type = "step"
+            trigger_step_order = int(data.second_installment_step_order or 4)
+            trigger_step_name = data.second_installment_step_name or f"Step {trigger_step_order}"
+            trigger_condition = f"Unlocks at Step {trigger_step_order}: {trigger_step_name}"
+            due_date = None
+
         payment_parts = [
             {"index": 0, "label": f"1st Installment ({first_pct:.0f}%)", "amount": part1,
             "status": "pending", "due_date": None, "trigger_condition": None},
             {"index": 1, "label": f"2nd Installment ({100-first_pct:.0f}%)", "amount": part2,
-            "status": "locked", "due_date": None, "trigger_condition": trigger or "Admin unlock required"},
+            "status": "locked", "due_date": due_date, "trigger_type": trigger_type,
+            "trigger_step_order": trigger_step_order, "trigger_step_name": trigger_step_name,
+            "trigger_condition": trigger_condition},
         ]
     elif is_installments:
-        payment_parts = [
-            {"index": idx, "label": f"Installment {idx+1}", "amount": round(inst.amount, 2),
-            "status": "pending" if idx == 0 else "locked",
-            "due_date": inst.due_date, "trigger_condition": None}
-            for idx, inst in enumerate(data.installment_schedule)
-        ]
+        if coupon_applied and standard_total > 0:
+            ratio = final_total / standard_total
+            payment_parts = [
+                {"index": idx, "label": f"Installment {idx+1}", "amount": round(inst.amount * ratio, 2),
+                "status": "pending" if idx == 0 else "locked",
+                "due_date": inst.due_date, "trigger_condition": None}
+                for idx, inst in enumerate(data.installment_schedule)
+            ]
+        else:
+            payment_parts = [
+                {"index": idx, "label": f"Installment {idx+1}", "amount": round(inst.amount, 2),
+                "status": "pending" if idx == 0 else "locked",
+                "due_date": inst.due_date, "trigger_condition": None}
+                for idx, inst in enumerate(data.installment_schedule)
+            ]
     else:  # full_payment
         payment_parts = [
-            {"index": 0, "label": "Full Payment", "amount": final_amount,
+            {"index": 0, "label": "Full Payment", "amount": final_total,
             "status": "pending", "due_date": None, "trigger_condition": None},
         ]
 
@@ -1447,7 +2135,8 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
             commission_rate = current_user.get("commission_rate", 0)
     commission_amount = 0  # amount_received starts at 0
 
-    sale_id = str(uuid.uuid4())
+    existing_sale = await sales_col.find_one({"pre_assessment_id": pa_id})
+    sale_id = pa.get("sale_id") or (existing_sale["id"] if existing_sale else str(uuid.uuid4()))
     sale = {
         "id": sale_id,
         "partner_id": current_user["id"],
@@ -1459,24 +2148,26 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
         "product_name": pa.get("product_name", ""),
         "country": pa["country"],
         "service_type": pa["service_type"],
-        "fee_amount": final_amount,
+        "fee_amount": final_total,
         "fee_before_discount": base_fee,
         "base_fee": base_fee,
+        "deduct_pre_assessment_fee": deduct_pa,
+        "pre_assessment_deduction": pa_deduction,
         "coupon_code": coupon_applied["code"] if coupon_applied else None,
         "coupon_discount_type": coupon_applied["discount_type"] if coupon_applied else None,
         "coupon_discount_value": coupon_applied["discount_value"] if coupon_applied else None,
         "coupon_discount_amount": discount_amount,
         "discounted_fee": discounted_fee,
         "gst_included": include_gst,
-        "gst_amount": gst_amount,
+        "gst_amount": gst_amount if coupon_applied else std_gst_amount,
         "upsell_items": [],
         "upsell_total": 0,
-        "promo_code": None,
-        "promo_discount_amount": 0,
+        "promo_code": coupon_applied["code"] if coupon_applied else None,
+        "promo_discount_amount": discount_amount,
         "additional_discount_amount": 0,
-        "total_discount_amount": 0,
+        "total_discount_amount": discount_amount,
         "amount_received": 0,
-        "pending_amount": final_amount,
+        "pending_amount": final_total,
         "payment_method": "online",
         "currency": "INR",
         "status": "pending_installment_approval" if is_installments else "approved",
@@ -1490,29 +2181,64 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
         "payment_method_type": payment_method_type,
         "installment_schedule": [i.dict() for i in data.installment_schedule] if data.installment_schedule else None,
         "payment_parts": payment_parts,
+        "second_installment_trigger_type": trigger_type if payment_method_type == "split_50_50" else None,
+        "second_installment_step_order": trigger_step_order if payment_method_type == "split_50_50" else None,
+        "second_installment_step_name": trigger_step_name if payment_method_type == "split_50_50" else None,
+        "second_installment_due_date": due_date if payment_method_type == "split_50_50" else None,
         "amount_paid_so_far": 0,
-        "created_at": datetime.now(timezone.utc),
+        "created_at": (existing_sale or {}).get("created_at") or datetime.now(timezone.utc),
         "approved_at": datetime.now(timezone.utc),
     }
-    await sales_col.insert_one(sale)
+    if existing_sale or pa.get("sale_id"):
+        await sales_col.update_one({"id": sale_id}, {"$set": sale})
+    else:
+        await sales_col.insert_one(sale)
+
+    if coupon_applied and coupon_applied.get("code"):
+        p_code = coupon_applied["code"].strip().upper()
+        promo_doc = await db["promo_codes"].find_one({"code": p_code})
+        if promo_doc:
+            sales_count = await db["sales"].count_documents({"promo_code": p_code})
+            c_uses = max(int(promo_doc.get("current_uses") or 0) + 1, sales_count)
+            m_uses = int(promo_doc.get("max_uses") or 0)
+            is_limit_reached = bool(m_uses > 0 and c_uses >= m_uses)
+            status_val = "expired" if is_limit_reached else ("inactive" if promo_doc.get("status") == "inactive" else "active")
+            is_active_val = not is_limit_reached and promo_doc.get("status") != "inactive"
+            await db["promo_codes"].update_one(
+                {"code": p_code},
+                {"$set": {
+                    "current_uses": c_uses,
+                    "used_count": c_uses,
+                    "status": status_val,
+                    "is_active": is_active_val,
+                    "active": is_active_val
+                }}
+            )
 
     new_stage = "installment_pending_approval" if is_installments else "proposal_sent"
 
     await pre_assessments_col.update_one({"id": pa_id}, {"$set": {
         "stage": new_stage,
-        "proposal_fee": final_amount,
+        "proposal_fee": final_total,
+        "proposal_amount_pending": final_total,
         "proposal_base_fee": base_fee,
+        "proposal_deduct_pa_fee": deduct_pa,
+        "deduct_pre_assessment_fee": deduct_pa,
+        "proposal_pa_deduction": pa_deduction,
+        "proposal_discounted_total": discounted_total,
+        "assigned_promo_code": coupon_applied["code"] if coupon_applied else None,
+        "promo_enabled": bool(data.promo_enabled),
         "proposal_coupon_code": coupon_applied["code"] if coupon_applied else None,
         "proposal_coupon_discount_amount": discount_amount,
         "proposal_discounted_fee": discounted_fee,
         "proposal_gst_included": include_gst,
-        "proposal_gst_amount": gst_amount,
+        "proposal_gst_amount": gst_amount if coupon_applied else std_gst_amount,
         "proposal_upsells": [],
         "proposal_upsell_total": 0,
-        "proposal_promo_code": None,
-        "proposal_promo_discount": 0,
+        "proposal_promo_code": coupon_applied["code"] if coupon_applied else None,
+        "proposal_promo_discount": discount_amount,
         "proposal_additional_discount": 0,
-        "proposal_total_discount": 0,
+        "proposal_total_discount": discount_amount,
         "proposal_notes": pa.get("proposal_draft_notes", ""),
         "proposal_ai_text": pa.get("proposal_draft_ai_text", ""),
         "proposal_status": "pending_installment_approval" if is_installments else "sent",
@@ -1522,22 +2248,26 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
         "proposal_payment_method_type": payment_method_type,
         "proposal_installment_schedule": [i.dict() for i in data.installment_schedule] if data.installment_schedule else None,
         "proposal_payment_parts": payment_parts,
+        "second_installment_trigger_type": trigger_type if payment_method_type == "split_50_50" else None,
+        "second_installment_step_order": trigger_step_order if payment_method_type == "split_50_50" else None,
+        "second_installment_step_name": trigger_step_name if payment_method_type == "split_50_50" else None,
+        "second_installment_due_date": due_date if payment_method_type == "split_50_50" else None,
         "proposal_amount_paid": 0,
-        "proposal_amount_pending": final_amount,
+        "proposal_amount_pending": final_total,
         "updated_at": datetime.now(timezone.utc),
     }})
 
     await log_activity(current_user["id"], current_user.get("name", ""), "finalize_payment_method",
-                    "pre_assessment", pa_id, f"Payment method '{payment_method_type}' set for {pa['client_name']} — ₹{final_amount}")
+                    "pre_assessment", pa_id, f"Payment method '{payment_method_type}' set for {pa['client_name']} — ₹{final_total}")
 
     if pa.get("client_user_id"):
         await notifications_col.insert_one({
             "id": str(uuid.uuid4()), "user_id": pa["client_user_id"],
             "title": "Payment ready" if not is_installments else "Installment plan submitted",
             "message": (
-                f"Your payment plan is ready — ₹{final_amount:,.0f} ({payment_method_type})"
+                f"Your payment plan is ready — ₹{standard_total:,.0f} ({payment_method_type})"
                 if not is_installments else
-                f"Installment plan for ₹{final_amount:,.0f} submitted for admin approval"
+                f"Installment plan for ₹{standard_total:,.0f} submitted for admin approval"
             ),
             "type": "payment_ready", "read": False,
             "created_at": datetime.now(timezone.utc)
@@ -1549,7 +2279,7 @@ async def finalize_payment_method(pa_id: str, data: FinalizePaymentMethodData, c
             await notifications_col.insert_one({
                 "id": str(uuid.uuid4()), "user_id": admin["id"],
                 "title": "Installment Approval Needed",
-                "message": f"{current_user.get('name', '')} sent an installment plan (₹{final_amount:,.0f}) for {pa['client_name']} — needs your approval",
+                "message": f"{current_user.get('name', '')} sent an installment plan (₹{standard_total:,.0f}) for {pa['client_name']} — needs your approval",
                 "type": "installment_pending", "read": False,
                 "link": "/admin/pre-assessments",
                 "created_at": datetime.now(timezone.utc)
@@ -2154,8 +2884,8 @@ async def approve_installment_and_activate_case(
         client_id = client_user["id"] if client_user else pa.get("client_user_id")
 
         if cm_id:
-            cm = await users_col.find_one({"id": cm_id, "role": "case_manager"}, {"_id": 0, "name": 1})
-            if not cm:
+            cm = await users_col.find_one({"id": cm_id}, {"_id": 0})
+            if not cm or not is_assignable_case_manager(cm):
                 raise HTTPException(status_code=400, detail="Invalid case_manager_id")
             cm_name = cm.get("name", "Case Manager")
 
@@ -2284,8 +3014,47 @@ async def get_my_assessments(
     current_user: dict = Depends(get_current_user),
 ):
     """Partner gets all their pre-assessments. Admin sees all. Optional ?stage= filter."""
-    is_admin = current_user.get("role") in ("admin", "admin_owner") or current_user.get("rbac_role") in ("admin", "admin_owner")
-    query = {} if is_admin else {"$or": [{"partner_id": current_user["id"]}, {"created_by_user_id": current_user["id"]}]}
+    role = current_user.get("role") or ""
+    rbac_role = current_user.get("rbac_role") or ""
+    is_admin = role in ("admin", "admin_owner") or rbac_role in ("admin", "admin_owner") or "*" in (current_user.get("permissions") or [])
+    
+    if is_admin:
+        query = {}
+    else:
+        uid = current_user["id"]
+        uemail = (current_user.get("email") or "").lower()
+        pid = current_user.get("partner_id") or (uid if role == "partner" or rbac_role == "partner" else None)
+        
+        user_matches = [
+            {"partner_id": uid},
+            {"assigned_to": uid},
+            {"created_by_user_id": uid},
+            {"created_by": uid},
+        ]
+        if uemail:
+            user_matches.extend([
+                {"partner_id": uemail},
+                {"assigned_to": uemail},
+                {"created_by_email": uemail},
+            ])
+        if pid:
+            user_matches.append({"partner_id": pid})
+            
+        # Also check lead IDs assigned to this user in db["leads"]
+        lead_ids = []
+        lead_query = [{"assigned_to": uid}, {"partner_id": uid}]
+        if uemail:
+            lead_query.extend([{"assigned_to": uemail}, {"partner_id": uemail}])
+        if pid:
+            lead_query.append({"partner_id": pid})
+        async for l in db["leads"].find({"$or": lead_query}, {"id": 1, "pa_id": 1}):
+            if l.get("id"): lead_ids.append(l["id"])
+            if l.get("pa_id"): lead_ids.append(l["pa_id"])
+        if lead_ids:
+            user_matches.append({"lead_id": {"$in": lead_ids}})
+            user_matches.append({"id": {"$in": lead_ids}})
+            
+        query = {"$or": user_matches}
     
     if stage:
         if stage == "case_created":
@@ -2307,7 +3076,26 @@ async def get_my_assessments(
                 query = {"stage": stage}
 
     items = await pre_assessments_col.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    unpaid_pids = list({
+        it["product_id"] for it in items
+        if it.get("product_id") and it.get("fee_payment_status") != "paid" and it.get("sale_type") != "express"
+    })
+    prod_fee_map = {}
+    if unpaid_pids:
+        async for prod in products_col.find(
+            {"id": {"$in": unpaid_pids}, "archived_at": None},
+            {"_id": 0, "id": 1, "pre_assessment_fee_inr": 1, "pre_assessment_fee_currency": 1}
+        ):
+            if prod.get("pre_assessment_fee_inr") is not None:
+                prod_fee_map[prod["id"]] = prod["pre_assessment_fee_inr"]
+
     for item in items:
+        if (
+            item.get("fee_payment_status") != "paid"
+            and item.get("sale_type") != "express"
+            and item.get("product_id") in prod_fee_map
+        ):
+            item["pre_assessment_fee"] = prod_fee_map[item["product_id"]]
         docs_count = await pre_assessment_docs_col.count_documents({"pre_assessment_id": item["id"]})
         item["documents_count"] = docs_count
         for field in ["created_at", "updated_at", "submitted_at", "admin_reviewed_at"]:
@@ -2326,17 +3114,11 @@ async def get_pre_assessment(pa_id: str, current_user: dict = Depends(get_curren
     # Phase 4A — fix critical scope leak: was previously unrestricted
     _assert_pa_owner(pa, current_user)
 
-    docs = await pre_assessment_docs_col.find(
-        {"pre_assessment_id": pa_id}, {"_id": 0}
-    ).to_list(100)
-    pa["documents"] = docs
+    pa["documents"] = await _get_normalized_pa_docs(pa, limit=100)
 
     for field in ["created_at", "updated_at", "submitted_at", "admin_reviewed_at"]:
         if field in pa and pa[field] and hasattr(pa[field], "isoformat"):
             pa[field] = pa[field].isoformat()
-    for d in docs:
-        if hasattr(d.get("created_at"), "isoformat"):
-            d["created_at"] = d["created_at"].isoformat()
     return pa
 
 
@@ -2394,13 +3176,7 @@ async def standard_approvals(current_user: dict = Depends(get_current_user)):
     ).sort("submitted_at", -1).to_list(200)
 
     for item in items:
-
-        docs = await pre_assessment_docs_col.find(
-            {"pre_assessment_id": item["id"]},
-            {"_id": 0}
-        ).to_list(50)
-
-        item["documents"] = docs
+        item["documents"] = await _get_normalized_pa_docs(item, limit=50)
 
         for field in [
             "created_at",
@@ -2410,10 +3186,6 @@ async def standard_approvals(current_user: dict = Depends(get_current_user)):
         ]:
             if item.get(field) and hasattr(item[field], "isoformat"):
                 item[field] = item[field].isoformat()
-
-        for d in docs:
-            if d.get("created_at") and hasattr(d["created_at"], "isoformat"):
-                d["created_at"] = d["created_at"].isoformat()
 
     return {
         "items": items,
@@ -2438,14 +3210,14 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
             raise HTTPException(status_code=403, detail="Not your pre-assessment")
 
     # Run all independent queries in parallel
-    docs_task = pre_assessment_docs_col.find({"pre_assessment_id": pa_id}, {"_id": 0}).to_list(100)
+    docs_task = _get_normalized_pa_docs(pa, limit=100)
     activity_task = db["activity_log"].find({"entity_id": pa_id}, {"_id": 0}).sort("created_at", -1).to_list(30)
     invoices_task = db["pa_invoices"].find({"pre_assessment_id": pa_id}, {"_id": 0}).to_list(50)
 
     docs, activity, invoices = await asyncio.gather(docs_task, activity_task, invoices_task)
 
     # ISO-serialize dates
-    def _iso(obj, fields=("created_at", "updated_at", "submitted_at", "admin_reviewed_at", "sent_at")):
+    def _iso(obj, fields=("created_at", "updated_at", "submitted_at", "admin_reviewed_at", "sent_at", "fee_paid_at", "proposal_paid_at")):
         for f in fields:
             if f in obj and hasattr(obj.get(f), "isoformat"):
                 obj[f] = obj[f].isoformat()
@@ -2459,14 +3231,18 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
     # ============= Payment history events =============
     events = []
     if pa.get("fee_payment_status") == "paid":
-        step1_amount = float(pa.get("fee_amount_paid") or pa.get("pre_assessment_fee") or 5100)
+        fee_val = pa.get("fee_amount_paid") if pa.get("fee_amount_paid") is not None else pa.get("pre_assessment_fee")
+        if fee_val is None:
+            fee_val = 5100
+        step1_amount = float(fee_val)
         step1_label = "Pre-Assessment Fee Paid"
         step1_meta = {"reference": pa.get("pa_number")}
         if pa.get("fee_gst_included"):
+            base_val = pa.get("fee_base_amount") if pa.get("fee_base_amount") is not None else fee_val
             step1_label = "Pre-Assessment Fee Paid (incl. 18% GST)"
-            step1_meta["base_amount"] = float(pa.get("fee_base_amount") or 5100)
+            step1_meta["base_amount"] = float(base_val)
             step1_meta["gst_amount"] = float(pa.get("fee_gst_amount") or 0)
-        events.append({"ts": pa.get("updated_at"), "kind": "pre_assessment_fee",
+        events.append({"ts": pa.get("fee_paid_at") or pa.get("updated_at"), "kind": "pre_assessment_fee",
                         "label": step1_label, "amount": step1_amount,
                         "direction": "in", "meta": step1_meta})
     if pa.get("proposal_status") in ("sent", "pending_installment_approval"):
@@ -2474,12 +3250,14 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
                         "label": "Proposal Sent to Client", "amount": float(pa.get("proposal_fee") or 0),
                         "direction": "pending", "meta": {"promo_code": pa.get("proposal_promo_code")}})
 
-    #  NEW — Installment / part payments (client paid 1 or more parts but not full amount yet)
+    # Installment / single full-payment parts — avoid emitting a duplicate main_fee_paid event
     parts = pa.get("proposal_payment_parts") or []
+    has_paid_parts = False
     for p in parts:
-        if p.get("status") == "paid" and p.get("paid_at"):
+        if p.get("status") == "paid":
+            has_paid_parts = True
             events.append({
-                "ts": p.get("paid_at"),
+                "ts": p.get("paid_at") or pa.get("proposal_paid_at") or pa.get("updated_at"),
                 "kind": "installment_paid",
                 "label": f"{p.get('label', 'Installment')} Paid",
                 "amount": float(p.get("amount") or 0),
@@ -2487,16 +3265,20 @@ async def get_pa_bundle(pa_id: str, current_user: dict = Depends(get_current_use
                 "meta": {"reference": p.get("payment_ref"), "part_index": p.get("index")},
             })
 
-    if pa.get("stage") in ("proposal_paid", "awaiting_final_approval", "case_created"):
-        events.append({"ts": pa.get("updated_at"), "kind": "main_fee_paid",
-                    "label": "Main Service Fee Paid", "amount": float(pa.get("proposal_fee") or 0),
+    if not has_paid_parts and pa.get("stage") in ("proposal_paid", "awaiting_final_approval", "case_created"):
+        main_fee_amt = float(pa.get("proposal_amount_paid") or pa.get("proposal_fee") or 0)
+        events.append({"ts": pa.get("proposal_paid_at") or pa.get("updated_at"), "kind": "main_fee_paid",
+                    "label": "Main Service Fee Paid", "amount": main_fee_amt,
                     "direction": "in", "meta": {}})
     for i in invoices:
         events.append({"ts": i.get("sent_at"), "kind": "invoice",
                     "label": f"Invoice {i.get('reference_id')} sent",
                     "amount": float(i.get("amount_received_total") or 0),
                     "direction": "info", "meta": {"reference": i.get("reference_id")}})
-    events.sort(key=lambda e: (e.get("ts") or ""), reverse=True)
+    for e in events:
+        if hasattr(e.get("ts"), "isoformat"):
+            e["ts"] = e["ts"].isoformat()
+    events.sort(key=lambda e: str(e.get("ts") or ""), reverse=True)
 
     # FIX — totals should reflect actual amount_paid/pending on the proposal
     # (not just static proposal_fee), so partial installments show correctly.

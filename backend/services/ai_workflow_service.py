@@ -15,22 +15,28 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 import httpx
 
 logger = logging.getLogger(__name__)
 
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
-# anthropic_client = AsyncAnthropic(
-#     api_key=os.getenv("ANTHROPIC_API_KEY")
-# )
 _pplx_http = httpx.AsyncClient(verify=False, timeout=120)
-perplexity_client = AsyncOpenAI(
-    api_key=os.getenv("PERPLEXITY_API_KEY"),
-    base_url="https://api.perplexity.ai",
-    http_client=_pplx_http,
-)
+
+
+def get_perplexity_client() -> AsyncOpenAI:
+    api_key = os.getenv("PERPLEXITY_API_KEY", "").strip()
+    return AsyncOpenAI(
+        api_key=api_key,
+        base_url="https://api.perplexity.ai",
+        http_client=_pplx_http,
+    )
+
+
+try:
+    perplexity_client = get_perplexity_client()
+except Exception:
+    perplexity_client = None
 # Per Phase 20.1 directive #1 & #2 — Sir requested GPT-5.2 fallback, but Emergent
 # Universal Key is ANTHROPIC-ONLY (not allowed to access OpenAI models per key policy).
 # We silently use Claude Haiku 4.5 as the cheap-and-fast fallback (3-5x cheaper than Sonnet).
@@ -60,7 +66,14 @@ def _load_vfs_map() -> Dict[str, Any]:
 
 
 def vfsglobal_url(country_key: str) -> Optional[str]:
-    """Return Indian-applicant VFSglobal URL for destination country, or None."""
+    """Return Indian/international applicant VFSglobal URL for destination country, or None."""
+    try:
+        from services.country_regulatory_authorities import get_country_vfs_url
+        custom_vfs = get_country_vfs_url(country_key)
+        if custom_vfs:
+            return custom_vfs
+    except Exception:
+        pass
     m = _load_vfs_map()
     slug = m.get("countries", {}).get((country_key or "").lower())
     if not slug:
@@ -98,8 +111,8 @@ async def _sync_chat_call(
 ):
 
     logger.info("Perplexity call starting with model: %s", model)
-
-    response = await perplexity_client.chat.completions.create(
+    client = get_perplexity_client()
+    response = await client.chat.completions.create(
         model=model,
         temperature=0.2,
         max_tokens=8000,
@@ -246,8 +259,16 @@ def parse_json_response(text: str) -> Dict[str, Any]:
 
 
 # ── Quality bar enforcement ───────────────────────────────────────────────────
+GENERIC_DOC_NAMES = {
+    "document", "doc", "identity proof", "proof of identity", "id proof",
+    "address proof", "proof of address", "financial document", "proof of funds",
+    "application form", "form", "photo", "police certificate", "medical certificate",
+    "fees receipt", "document 1", "document 2", "doc 1", "doc 2",
+}
+
+
 def validate_workflow_quality(workflow: Dict[str, Any]) -> Tuple[bool, List[str]]:
-    """Verify generated workflow meets Phase 20.1 quality bar.
+    """Verify generated workflow meets official quality bar.
 
     Returns: (passed, list_of_issues)
     """
@@ -261,10 +282,15 @@ def validate_workflow_quality(workflow: Dict[str, Any]) -> Tuple[bool, List[str]
             issues.append(f"Step {i} '{step.get('step_name')}' has only {len(docs)} docs (min {MIN_DOCS_PER_STEP})")
         if not step.get("step_name"):
             issues.append(f"Step {i} missing step_name")
-        # Each step should have either step-level or workflow-level gov fee mention
         for d in docs:
-            if not d.get("name"):
+            name = (d.get("name") or "").strip()
+            if not name:
                 issues.append(f"Step {i} doc missing name")
+            elif name.lower() in GENERIC_DOC_NAMES:
+                issues.append(f"Step {i} doc '{name}' is too generic — must use official statutory form title/code")
+            desc = (d.get("description") or "").strip()
+            if len(desc) < 15:
+                issues.append(f"Step {i} doc '{name}' description too brief — must specify issuing authority, apostille/translation, and validity")
     if not workflow.get("estimated_government_fees"):
         issues.append("Missing estimated_government_fees")
     return (len(issues) == 0, issues)
@@ -275,19 +301,55 @@ def build_enrichment_context(
     vfs_url: Optional[str], skill_assessment_url: Optional[str],
     template_context: str = "",
 ) -> str:
-    """Compose context block for prompt with VFS + skill assessment URLs."""
-    parts = [f"Official Government Reference:\n{country_ref}"]
-    if vfs_url:
-        parts.append(f"\nVFSglobal Application Centre (Indian applicants): {vfs_url}")
-    if skill_assessment_url and country_key in ("australia", "new_zealand") and service_type == "pr":
-        parts.append(f"\nSkill Assessment Authority (REQUIRED for {country_key.upper()} PR): {skill_assessment_url}")
+    """Compose authoritative context block for prompt with official government authority, forms, and VFS URLs."""
+    parts = []
+    
+    # Check official regulatory authorities directory
+    try:
+        from services.country_regulatory_authorities import get_country_authority_info
+        auth_info = get_country_authority_info(country_key)
+    except Exception:
+        auth_info = None
+
+    if auth_info:
+        country_display = auth_info["country_name"]
+        parts.append(f"TARGET DESTINATION COUNTRY: {country_display} ({auth_info['country_code']})")
+        parts.append(f"OFFICIAL DESTINATION GOVERNMENT AUTHORITY: {auth_info['authority_name']}")
+        parts.append(f"OFFICIAL DESTINATION GOVERNMENT PORTAL: {auth_info['official_portal_url']}")
+        vfs_ref = vfs_url or auth_info.get("vfs_url")
+        if vfs_ref:
+            parts.append(f"VFS GLOBAL APPLICATION CENTRE / EMBASSY REFERENCE: {vfs_ref}")
+        
+        forms = auth_info.get("official_forms") or []
+        if forms:
+            forms_lines = [f"- {f['name']} (ID: {f['form_id']}): {f['description']} [URL: {f['url']}]" for f in forms]
+            parts.append(f"\nOFFICIAL STATUTORY GOVERNMENT FORMS FOR {country_display.upper()} (MUST USE THESE IN THE WORKFLOW):")
+            parts.extend(forms_lines)
+    else:
+        parts.append(f"TARGET DESTINATION COUNTRY: {country_key.replace('_', ' ').title()}")
+        if country_ref:
+            parts.append(f"Official Government Reference:\n{country_ref}")
+        if vfs_url:
+            parts.append(f"VFS Global Application Centre: {vfs_url}")
+
     if template_context:
         parts.append(f"\n{template_context}")
-    # Skill assessment rule (Sir's directive #4)
+
+    # Country jurisdiction isolation rules
     if country_key in ("australia", "new_zealand") and service_type == "pr":
-        parts.append("\nIMPORTANT: This workflow MUST include a 'Skills Assessment' step as the first or second step (mandatory for AU/NZ PR).")
+        if skill_assessment_url:
+            parts.append(f"\nSkill Assessment Authority (REQUIRED for {country_key.upper()} PR): {skill_assessment_url}")
+        parts.append("\nIMPORTANT FOR AU/NZ PR: This workflow MUST include a 'Skills Assessment' step as the first or second step (mandatory for AU/NZ PR).")
     else:
-        parts.append("\nNote: This is NOT an AU/NZ PR workflow — do NOT include a 'Skills Assessment' step unless the destination explicitly requires it.")
+        parts.append(
+            f"\nCRITICAL REGULATORY JURISDICTION MANDATE:\n"
+            f"- This workflow is EXCLUSIVELY for {country_key.replace('_', ' ').title()}.\n"
+            f"- DO NOT mention or include Australian Department of Home Affairs forms (Form 80, Form 1221, Form 1393, Form 40SP, etc.).\n"
+            f"- DO NOT mention or include Australian assessing authorities (VETASSESS, ACS, Engineers Australia, TRA, etc.).\n"
+            f"- DO NOT mention Australian visa subclasses (189, 190, 491, 482, 500, etc.) or DHA SkillSelect.\n"
+            f"- You must STRICTLY use the official government immigration laws, statutory form codes, ministerial bodies, and procedures of {country_key.replace('_', ' ').title()}."
+        )
+
     return "\n".join(parts)
 
 
@@ -297,10 +359,12 @@ def build_stricter_retry_prompt(original_prompt: str, issues: List[str]) -> str:
     return (
         original_prompt
         + f"\n\nIMPORTANT — your previous attempt failed quality checks. Fix these issues:\n{issue_block}\n"
-        + f"\nMINIMUM REQUIREMENTS (HARD RULES):\n"
+        + f"\nMINIMUM REQUIREMENTS (HARD RULES FOR OFFICIAL REGULATORY ACCURACY):\n"
         + f"- At least {MIN_STEPS} steps\n"
         + f"- At least {MIN_DOCS_PER_STEP} required_documents per step\n"
-        + "- Every document MUST have name + description + mandatory flag\n"
-        + "- estimated_government_fees field MUST be populated\n"
+        + "- Every document MUST have exact statutory form code & official government title (NO generic placeholders)\n"
+        + "- Every document description MUST specify issuing authority, apostille/legalization, certified sworn translation, and validity window\n"
+        + "- estimated_government_fees field MUST be populated with official statutory fees in local currency\n"
         + "- Return ONLY valid JSON — no markdown, no preamble.\n"
     )
+
