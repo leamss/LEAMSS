@@ -16,9 +16,26 @@ users_col = db["users"]
 _SCOPE_HIERARCHY = {"all": 4, "dept": 3, "team": 2, "own": 1, "any": 4, "pool": 2}
 
 
+# Baseline self-service permissions every internal employee needs to punch in/out & view own profile
+_INTERNAL_SELF_SERVICE_PERMISSIONS = {
+    "attendance.clock.own",
+    "attendance.view.own",
+    "attendance.regularize.own",
+    "profile.view.own",
+    "profile.update.own",
+}
+
+
 def _effective_permissions(user: dict) -> List[str]:
     """Return final permission list applying custom grants/revocations."""
     base = set(user.get("permissions") or [])
+    is_internal = (
+        user.get("user_type") == "internal"
+        or bool(user.get("employee_id"))
+        or (bool(user.get("rbac_role")) and user.get("role") not in ("client", "partner"))
+    )
+    if is_internal:
+        base |= _INTERNAL_SELF_SERVICE_PERMISSIONS
     granted = set(user.get("custom_permissions_granted") or [])
     revoked = set(user.get("custom_permissions_revoked") or [])
     return list((base | granted) - revoked)
