@@ -912,7 +912,10 @@ async def download_bridge_script(current_user: dict = Depends(get_current_user))
     content = tpl_path.read_text(encoding="utf-8").replace("__BRIDGE_KEY__", cfg["bridge_key"])
     return PlainTextResponse(
         content=content,
-        headers={"Content-Disposition": 'attachment; filename="leamss-blog-bridge.php"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="leamss-blog-bridge.php"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
     )
 
 

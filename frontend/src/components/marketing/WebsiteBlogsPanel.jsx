@@ -987,6 +987,15 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
                   />
                 </div>
                 <div>
+                  <Label>Bridge Secret Key (must match BRIDGE_SECRET_KEY in leamss-blog-bridge.php)</Label>
+                  <Input
+                    value={cfgForm.bridge_key}
+                    onChange={(e) => setCfgForm({ ...cfgForm, bridge_key: e.target.value })}
+                    placeholder="Auto-generated secret key"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div>
                   <Label>Website Base URL</Label>
                   <Input
                     value={cfgForm.website_url}
