@@ -23,6 +23,7 @@ import Tasks from '@/pages/portal/Tasks';
 import AnnouncementsPolicies from '@/pages/portal/AnnouncementsPolicies';
 import MyWorkspace from '@/pages/portal/MyWorkspace';
 import MarketingContentStudio from '@/pages/admin/MarketingContentStudio';
+import EmailMarketingHub from '@/pages/admin/EmailMarketingHub';
 import HRAnalyticsDashboard from '@/pages/admin/HRAnalyticsDashboard';
 import SEOToolsHub from '@/pages/admin/SEOToolsHub';
 import AEOToolsHub from '@/pages/admin/AEOToolsHub';
@@ -38,9 +39,14 @@ import PayrollAdminHub from '@/pages/admin/PayrollAdminHub';
 import PortalWelcome from '@/pages/PortalWelcome';
 import ForgotPassword from '@/pages/ForgotPassword';
 import ResetPasswordWithToken from '@/pages/ResetPasswordWithToken';
+import ResumeDirectViewer from '@/pages/ResumeDirectViewer';
 import ForceChangePassword from '@/pages/ForceChangePassword';
 import RequirePermission from '@/components/RequirePermission';
 import MyAttendance from '@/pages/MyAttendance';
+import CompanyAttendanceReport from '@/components/attendance/CompanyAttendanceReport';
+import MyPerformance from '@/pages/portal/MyPerformance';
+import GrowthPoolIncentives from '@/pages/portal/GrowthPoolIncentives';
+import CompanyTargetExpenses from '@/pages/admin/CompanyTargetExpenses';
 import MyLeaves from '@/pages/MyLeaves';
 import LeaveApprovals from '@/pages/LeaveApprovals';
 import AttendanceSettings from '@/pages/admin/AttendanceSettings';
@@ -48,19 +54,15 @@ import HolidayManager from '@/pages/admin/HolidayManager';
 import LeaveTypesManager from '@/pages/admin/LeaveTypesManager';
 import ApproverConfig from '@/pages/admin/ApproverConfig';
 import HRAuditLog from '@/pages/admin/HRAuditLog';
-import CompanyTargetExpenses from '@/pages/admin/CompanyTargetExpenses';
 import SalesDashboard from '@/pages/SalesDashboard';
 import MyTargets from '@/pages/MyTargets';
 import SalesLeaderboard from '@/pages/SalesLeaderboard';
 import MyCRM from '@/pages/MyCRM';
-import ResumeDirectViewer from '@/pages/ResumeDirectViewer';
+import SalesTargetsAdmin from '@/pages/admin/SalesTargetsAdmin';
 import IntegrationsHub from '@/pages/admin/IntegrationsHub';
 import IntegrationRequests from '@/pages/admin/IntegrationRequests';
 import SalespersonActivityAuditLog from '@/pages/admin/SalespersonActivityAuditLog';
-import WhatsAppTemplatesManager from '@/pages/sales/WhatsAppTemplatesManager';
-import WhatsAppChatInbox from '@/pages/sales/WhatsAppChatInbox';
 import SalesPitchGuide from '@/pages/sales/SalesPitchGuide';
-import SalesTargetsAdmin from '@/pages/admin/SalesTargetsAdmin';
 import TargetTemplatesManager from '@/pages/admin/TargetTemplatesManager';
 import ExpressApprovalsAdmin from '@/pages/admin/ExpressApprovalsAdmin';
 import StandardApprovalsAdmin from '@/pages/admin/StandardApprovalsAdmin';
@@ -81,6 +83,7 @@ import AtlasSearch from '@/pages/admin/AtlasSearch';
 import AtlasCountryManager from '@/pages/admin/AtlasCountryManager';
 import PublicCountryGuide from '@/pages/PublicCountryGuide';
 import PublicCountryIndex from '@/pages/PublicCountryIndex';
+import { PublicAtlasHub, PublicAtlasCountry, PublicAtlasOccupation } from '@/pages/PublicAtlas';
 import EligibilityProfileWizard from '@/pages/eligibility/EligibilityProfileWizard';
 import { EligibilityProfilesList, EligibilityProfileDetail } from '@/pages/eligibility/EligibilityProfiles';
 import OccupationSearch from '@/pages/sales/OccupationSearch';
@@ -123,6 +126,7 @@ import EligibilityScoringRules from '@/pages/admin/EligibilityScoringRules';
 import VisaPathwaysEditor from '@/pages/admin/VisaPathwaysEditor';
 import ComparePage from '@/pages/sales/ComparePage';
 import CompareBar from '@/components/CompareBar';
+import SilentLocationTracker from '@/components/attendance/SilentLocationTracker';
 import AppErrorBoundary from '@/components/AppErrorBoundary';
 import ClientErrorsDashboard from '@/pages/admin/ClientErrorsDashboard';
 import CouponsAdmin from '@/pages/admin/CouponsAdmin';
@@ -131,13 +135,14 @@ import ResumeUpload from '@/pages/ResumeUpload';
 import EOIBacklogAdmin from '@/pages/admin/EOIBacklogAdmin';
 import BulkPreAssessment from '@/pages/sales/BulkPreAssessment';
 import EmailTemplatesManager from '@/pages/sales/EmailTemplatesManager';
+import WhatsAppTemplatesManager from '@/pages/sales/WhatsAppTemplatesManager';
+import WhatsAppChatInbox from '@/pages/sales/WhatsAppChatInbox';
 import FeeMaster from '@/pages/sales/FeeMaster';
 import ProposalBuilder from '@/pages/sales/ProposalBuilder';
 import ClientPortalLogin from '@/pages/client-portal/ClientPortalLogin';
 import ClientPortalDashboard from '@/pages/client-portal/ClientPortalDashboard';
 import AdminClientPortalPreview from '@/pages/admin/AdminClientPortalPreview';
 import PublicProposalView from '@/pages/PublicProposalView';
-import { PublicAtlasHub, PublicAtlasCountry, PublicAtlasDetail } from '@/pages/PublicAtlas';
 import StandaloneWebmail from '@/pages/StandaloneWebmail';
 import { useLocation } from 'react-router-dom';
 import '@/App.css';
@@ -173,17 +178,27 @@ function App() {
         <ScopedRouteBoundary>
         <Routes>
           <Route path="/" element={<Login />} />
+          {/* ─── Public Resume Upload (NO LOGIN REQUIRED) ─── */}
+          <Route path="/upload-resume" element={<ResumeUpload />} />
+          <Route path="/upload-resume/:token" element={<ResumeUpload />} />
+          <Route path="/upload-resume/*" element={<ResumeUpload />} />
+          <Route path="/resume-upload" element={<ResumeUpload />} />
+          <Route path="/resume-upload/*" element={<ResumeUpload />} />
+          <Route path="/resume" element={<ResumeUpload />} />
+          <Route path="/resume/*" element={<ResumeUpload />} />
+          <Route path="/cockpit/resume/:fileId" element={<ResumeDirectViewer />} />
+          <Route path="/cockpit/resume/*" element={<ResumeDirectViewer />} />
           {/* ─── Phase 14: LEAMSS Public Brand Experience (no auth) ─── */}
           <Route path="/start" element={<MegaLanding />} />
           {/* Standalone Client Case Mailbox Chrome Webmail */}
           <Route path="/webmail" element={<StandaloneWebmail />} />
-          {/* Public Atlas routes (No auth required) */}
+          <Route path="/eligibility" element={<MegaLanding />} />
+          <Route path="/calculator" element={<MegaLanding />} />
+          <Route path="/points-calculator" element={<MegaLanding />} />
+          <Route path="/free-assessment" element={<MegaLanding />} />
           <Route path="/atlas" element={<PublicAtlasHub />} />
-          <Route path="/atlas/australia" element={<Navigate to="/atlas/au" replace />} />
-          <Route path="/atlas/canada" element={<Navigate to="/atlas/ca" replace />} />
-          <Route path="/atlas/new-zealand" element={<Navigate to="/atlas/nz" replace />} />
           <Route path="/atlas/:country" element={<PublicAtlasCountry />} />
-          <Route path="/atlas/:country/:code" element={<PublicAtlasDetail />} />
+          <Route path="/atlas/:country/:code" element={<PublicAtlasOccupation />} />
           <Route path="/admin" element={<AdminDashboard />} />
           <Route path="/admin/analytics" element={<AnalyticsDashboard />} />
           <Route path="/admin/activity" element={<ActivityLog />} />
@@ -222,13 +237,33 @@ function App() {
           {/* Phase 21 Slice 2 — Employee Workspace (Payslips/Documents/Assets/Onboarding) */}
           <Route path="/portal/my-workspace" element={<MyWorkspace />} />
           <Route path="/portal/my-payslips" element={<MyWorkspace />} />
+          <Route path="/portal/my-salary" element={<MyWorkspace />} />
           <Route path="/portal/my-documents" element={<MyWorkspace />} />
           <Route path="/portal/my-assets" element={<MyWorkspace />} />
           <Route path="/portal/my-onboarding" element={<MyWorkspace />} />
           {/* Phase 21 Slice 3 — Marketing Content Studio (Claude Sonnet 4.5) */}
           <Route path="/admin/marketing/content-studio" element={
-            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+            <RequirePermission
+              anyOf={['marketing.view.all', 'content.view.all', 'content.create.any', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive']}
+            >
               <MarketingContentStudio />
+            </RequirePermission>
+          } />
+          <Route path="/admin/marketing/email" element={
+            <RequirePermission
+              anyOf={['email_campaign.view.all', 'email_campaign.view.own', 'email_campaign.create.any', 'marketing.view.all', 'content.view.all', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive', 'sales_head', 'sales_manager']}
+            >
+              <EmailMarketingHub />
+            </RequirePermission>
+          } />
+          <Route path="/portal/marketing/email" element={
+            <RequirePermission
+              anyOf={['email_campaign.view.all', 'email_campaign.view.own', 'email_campaign.create.any', 'marketing.view.all', 'content.view.all', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive', 'sales_head', 'sales_manager']}
+            >
+              <EmailMarketingHub />
             </RequirePermission>
           } />
           {/* Phase 21 Slice 3 — SEO/AEO/GEO hubs */}
@@ -249,7 +284,10 @@ function App() {
           } />
           {/* Phase 21 Slice 3 Sub-Slice B — /portal/marketing/* canonical aliases */}
           <Route path="/portal/marketing/content-studio" element={
-            <RequirePermission anyOf={['marketing.view.all', 'content.view.all', 'campaign.view.all']} allowRoles={['admin_owner', 'admin']}>
+            <RequirePermission
+              anyOf={['marketing.view.all', 'content.view.all', 'content.create.any', 'campaign.view.all', 'campaign.view.own']}
+              allowRoles={['admin_owner', 'admin', 'marketing_head', 'marketing_manager', 'sr_marketing_executive', 'marketing_executive']}
+            >
               <MarketingContentStudio />
             </RequirePermission>
           } />
@@ -344,6 +382,24 @@ function App() {
           <Route path="/admin/reimbursements/all" element={<Reimbursements view="all" />} />
           <Route path="/portal/welcome" element={<PortalWelcome />} />
           <Route path="/portal/attendance" element={<MyAttendance />} />
+          <Route path="/admin/workforce-report" element={
+            <RequirePermission anyOf={['system.view.all', 'attendance.view.all']}>
+              <CompanyAttendanceReport standalone />
+            </RequirePermission>
+          } />
+          <Route path="/portal/workforce-report" element={
+            <RequirePermission anyOf={['system.view.all', 'attendance.view.all']}>
+              <CompanyAttendanceReport standalone />
+            </RequirePermission>
+          } />
+          <Route path="/portal/performance" element={<MyPerformance />} />
+          <Route path="/portal/growth-pool" element={<GrowthPoolIncentives />} />
+          <Route path="/admin/growth-pool" element={<GrowthPoolIncentives adminView={true} />} />
+          <Route path="/admin/company-target" element={
+            <RequirePermission anyOf={['system.update.any', 'system.view.all', 'incentive.payout.any', 'payroll.manage']}>
+              <CompanyTargetExpenses />
+            </RequirePermission>
+          } />
           <Route path="/portal/leaves" element={<MyLeaves />} />
           <Route path="/portal/leave-approvals" element={<LeaveApprovals />} />
           <Route path="/admin/hr/settings" element={
@@ -371,21 +427,6 @@ function App() {
               <HRAuditLog />
             </RequirePermission>
           } />
-          <Route path="/admin/company-target" element={
-            <RequirePermission anyOf={['system.update.any', 'system.view.all', 'incentive.payout.any', 'payroll.manage']}>
-              <CompanyTargetExpenses />
-            </RequirePermission>
-          } />
-          <Route path="/portal/growth-pool" element={
-            <RequirePermission anyOf={['system.update.any', 'system.view.all', 'incentive.payout.any', 'payroll.manage', 'commission.view.own']}>
-              <CompanyTargetExpenses />
-            </RequirePermission>
-          } />
-          <Route path="/portal/performance" element={
-            <RequirePermission anyOf={['employee.view.all', 'user.view.all', 'system.view.all', 'target.view.own']} allowRoles={['admin_owner', 'admin', 'super_admin', 'case_manager', 'sales_executive', 'sr_sales_executive', 'sales_head', 'sales_manager', 'salesperson']}>
-              <Navigate to="/admin/employees?tab=sales-performance" replace />
-            </RequirePermission>
-          } />
           <Route path="/sales/dashboard" element={
             <RequirePermission anyOf={['pa.create.own', 'pa.view.own']}>
               <SalesDashboard />
@@ -402,12 +443,13 @@ function App() {
             </RequirePermission>
           } />
           <Route path="/sales/my-crm" element={
-            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own']}>
+            <RequirePermission
+              anyOf={['lead_pool', 'my_crm', 'lead.view.own', 'lead.view.team', 'lead.view.all', 'pa.view.own', 'pa.create.own']}
+              allowRoles={['admin_owner', 'admin', 'vp', 'branch_manager', 'sales_head', 'sales_manager', 'sr_sales_counsellor', 'sales_counsellor', 'case_manager']}
+            >
               <MyCRM />
             </RequirePermission>
           } />
-          <Route path="/cockpit/resume/:fileId" element={<ResumeDirectViewer />} />
-          <Route path="/cockpit/resume/*" element={<ResumeDirectViewer />} />
           <Route path="/admin/salesperson-activity" element={
             <RequirePermission allowRoles={['admin_owner', 'admin', 'super_admin']}>
               <SalespersonActivityAuditLog />
@@ -428,19 +470,9 @@ function App() {
               <IntegrationRequests />
             </RequirePermission>
           } />
-          <Route path="/sales/whatsapp-templates" element={
-            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own', 'system.user_manage.any']}>
-              <WhatsAppTemplatesManager />
-            </RequirePermission>
-          } />
-          <Route path="/sales/whatsapp-chat" element={
-            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own', 'system.user_manage.any']}>
-              <WhatsAppChatInbox />
-            </RequirePermission>
-          } />
-          <Route path="/sales/whatsapp-chat/:leadId" element={
-            <RequirePermission anyOf={['lead_pool', 'pa.view.own', 'pa.create.own', 'system.user_manage.any']}>
-              <WhatsAppChatInbox />
+          <Route path="/sales/pitch-guide" element={
+            <RequirePermission anyOf={['lead.view.own', 'lead.view.all', 'pa.view.own', 'product_cost.view.all', 'system.user_manage.any']}>
+              <SalesPitchGuide />
             </RequirePermission>
           } />
           <Route path="/admin/sales/targets" element={
@@ -637,23 +669,41 @@ function App() {
               <EmailTemplatesManager />
             </RequirePermission>
           } />
+          <Route path="/sales/whatsapp-templates" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'partner', 'case_manager']}>
+              <WhatsAppTemplatesManager />
+            </RequirePermission>
+          } />
+          <Route path="/sales/whatsapp-chat" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'partner', 'case_manager']}>
+              <WhatsAppChatInbox />
+            </RequirePermission>
+          } />
+          <Route path="/admin/marketing/whatsapp-chat" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'partner', 'case_manager']}>
+              <WhatsAppChatInbox />
+            </RequirePermission>
+          } />
+          <Route path="/portal/whatsapp-chat" element={
+            <RequirePermission allowRoles={['admin_owner', 'admin', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'partner', 'case_manager']}>
+              <WhatsAppChatInbox />
+            </RequirePermission>
+          } />
           <Route path="/sales/fee-master" element={
             <RequirePermission allowRoles={['admin_owner', 'admin', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'partner', 'case_manager']}>
               <FeeMaster />
             </RequirePermission>
           } />
           <Route path="/sales/pitch-guide" element={
-            <RequirePermission
-              allowRoles={['admin_owner', 'admin', 'super_admin', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'sales', 'salesperson', 'partner', 'case_manager']}
-              anyOf={['lead.view.own', 'lead.view.all', 'pa.view.own', 'product_cost.view.all', 'system.user_manage.any']}
-            >
+            <RequirePermission anyOf={['lead.view.own', 'lead.view.all', 'pa.view.own', 'product_cost.view.all', 'system.user_manage.any']}>
               <SalesPitchGuide />
             </RequirePermission>
           } />
-          <Route path="/upload-resume/:token" element={<ResumeUpload />} />
           <Route path="/upload-resume" element={<ResumeUpload />} />
+          <Route path="/upload-resume/:token" element={<ResumeUpload />} />
           {/* Public Sales Report — Phase 6.5 Save & Share (NO LOGIN) */}
           <Route path="/sales/report/:token" element={<PublicAssessmentReport />} />
+          <Route path="/sales/assessments/share/:token" element={<PublicAssessmentReport />} />
           <Route path="/reports/view/:token" element={<PublicReportView />} />
           <Route path="/admin/vendors" element={
             <RequirePermission anyOf={['vendor.view.all', 'vendor.create.any', 'system.user_manage.any']}>
@@ -666,10 +716,7 @@ function App() {
             </RequirePermission>
           } />
           <Route path="/admin/product-master" element={
-            <RequirePermission
-              allowRoles={['admin_owner', 'admin', 'super_admin', 'case_manager', 'sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head', 'sales', 'salesperson']}
-              anyOf={['product_cost.view.all', 'product_cost.manage.any', 'system.user_manage.any', 'lead.view.own', 'pa.view.own', 'case.view.own', 'case.view.all']}
-            >
+            <RequirePermission anyOf={['product_cost.view.all', 'product_cost.manage.any', 'system.user_manage.any', 'lead.view.own', 'pa.view.own', 'case.view.own', 'case.view.all']}>
               <ProductMasterManager />
             </RequirePermission>
           } />
@@ -754,11 +801,6 @@ function App() {
               <MyCommission />
             </RequirePermission>
           } />
-          <Route path="/portal/my-incentive" element={
-            <RequirePermission anyOf={['commission.view.own', 'pa.create.own', 'pa.view.own']}>
-              <MyCommission />
-            </RequirePermission>
-          } />
           <Route path="/admin/payouts" element={
             <RequirePermission anyOf={['commission.payout.any', 'allocation.mark-paid.any', 'system.user_manage.any']}>
               <PayoutQueue />
@@ -800,6 +842,7 @@ function App() {
         </ScopedRouteBoundary>
         {/* Phase 18.5 — Floating CompareBar (auto-hides on /sales/compare + when empty) */}
         <CompareBar />
+        <SilentLocationTracker />
       </BrowserRouter>
       <Toaster position="top-right" richColors />
     </div>
