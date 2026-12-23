@@ -489,7 +489,8 @@ export default function CompanyTargetExpenses() {
   const isLocked = Boolean(nrr.is_locked || ['finance_verified', 'approved', 'paid'].includes(poolDetail?.status));
 
   // Live Company Financial Calculations & Deductions
-  const grossCollections = Number(nrr.gross_collections ?? liveTotalRevenue ?? 0);
+  const actualClientGross = clientPayments.reduce((acc, p) => acc + (Number(p.gross_amount) || 0), 0);
+  const grossCollections = actualClientGross > 0 ? actualClientGross : Number(nrr.live_total_revenue || nrr.gross_collections || liveTotalRevenue || 0);
   const totalGatewayCuts = Number(nrr.total_gateway_cuts ?? 0);
   const totalFeeCuts = Number(nrr.total_fee_cuts ?? 0);
   const totalGstOnFee = Number(nrr.total_gst_on_fee ?? nrr.total_gst_liability ?? 0);
