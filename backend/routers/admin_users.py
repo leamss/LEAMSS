@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from typing import Optional, Literal
 
 from core.database import db, users_col
-from core.auth import get_password_hash, validate_password_strength
+from core.auth import get_password_hash, validate_password_strength, resolve_effective_ui_modules
 from core.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/admin/users", tags=["Admin Users"])
@@ -72,12 +72,14 @@ async def dashboard_preview(
     # Real unread notification count for that user
     unread = await db["notifications"].count_documents({"user_id": user_id, "read": False})
 
+    effective_modules = resolve_effective_ui_modules(target)
+
     # Mocked module stats — different per user_type for context
     mock_stats = {
         "my_tasks": "—",
         "unread_notifications": unread,
         "attendance_this_month": "—",
-        "modules_count": len(target.get("ui_modules", [])),
+        "modules_count": len(effective_modules),
     }
 
     # Log the preview action for audit
@@ -112,7 +114,7 @@ async def dashboard_preview(
             "avatar_url": target.get("avatar_url"),
             "employment_status": target.get("employment_status"),
         },
-        "ui_modules": target.get("ui_modules", []),
+        "ui_modules": effective_modules,
         "permissions": target.get("permissions", []),
         "role_info": {
             "name": role_doc.get("name") if role_doc else target.get("rbac_role"),

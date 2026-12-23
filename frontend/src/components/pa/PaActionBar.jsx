@@ -5,7 +5,8 @@ import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import { Send, Eye, ArrowRight, MessageCircle, Clock, X, Copy, ExternalLink } from 'lucide-react';
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
+const API = `${BACKEND_URL}/api`;
 
 const EXPIRY_OPTIONS = [
   { value: 1, label: '1 day' },
@@ -17,7 +18,8 @@ const EXPIRY_OPTIONS = [
 
 function buildWhatsAppMessage(pa, link, linkInfo) {
   const purpose = linkInfo?.purpose || 'pre_assessment_fee';
-  const amount = linkInfo?.amount_label || '₹5,100';
+  const fallbackFee = pa.pre_assessment_fee != null ? `₹${Number(pa.pre_assessment_fee).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '₹5,100';
+  const amount = linkInfo?.amount_label || fallbackFee;
   const purposeLine =
     purpose === 'proposal_fee_payment'
       ? `Service fee: *${amount}* (proposal already approved)`
@@ -53,7 +55,7 @@ export default function PaActionBar({ pa, nextAction, handlePreviewAsClient }) {
     try {
       const r = await axios.post(
         `${API}/pre-assess-portal/generate-public-link`,
-        { pa_id: pa.id, expires_in_days: expiryDays },
+        { pa_id: pa.id, expires_in_days: expiryDays, send_email: false, base_url: window.location.origin },
         { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
       );
       const link = r.data.public_url?.startsWith('http')
@@ -85,7 +87,8 @@ export default function PaActionBar({ pa, nextAction, handlePreviewAsClient }) {
     const popup = window.open('about:blank', '_blank');
     const info = await callGenerate();
     if (!info) { if (popup) popup.close(); return; }
-    const cleanNum = num.startsWith('+') ? num.slice(1) : num;
+    const rawDigits = (num.startsWith('+') ? num.slice(1) : num).replace(/^0+/, '');
+    const cleanNum = rawDigits.length === 10 ? `91${rawDigits}` : rawDigits;
     const text = buildWhatsAppMessage(pa, info.full_url, info);
     const url = `https://wa.me/${cleanNum}?text=${text}`;
     if (popup) popup.location.href = url;

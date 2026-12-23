@@ -8,11 +8,13 @@
  * Route: /sales/bulk-assessment
  */
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
 import EmailSettingsDialog from './EmailSettingsDialog';
+import MailAccountsDialog from './MailAccountsDialog';
 import { EmailPreviewDialog, EmailSummaryDialog } from './EmailSendDialogs';
+import { WhatsAppPreviewDialog } from './WhatsAppSendDialogs';
 
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -41,14 +43,65 @@ import {
   ArrowLeft, Upload, Download, FileSpreadsheet, Loader2, RefreshCw, Play,
   CheckCircle2, XCircle, AlertTriangle, Edit3, FileText, Users, Package, Sparkles,
   Info, Check, ClipboardCheck, FileUser, ExternalLink, Search, Star, Mail, Send,
-  MoreVertical, Ban, RotateCcw, LayoutTemplate, Trash2,
+  MoreVertical, Ban, RotateCcw, LayoutTemplate, Trash2, MessageSquare, Zap,
 } from 'lucide-react';
 
-// Open a client's resume link (from the uploaded Excel) in a new tab
-const openResume = (url) => {
-  if (!url) { toast.error('No resume link provided for this client'); return; }
-  const href = /^https?:\/\//i.test(url) ? url : `https://${url}`;
-  window.open(href, '_blank', 'noopener,noreferrer');
+// Open a client's resume link (GridFS uploaded file, Google Drive, or public URL) in a new tab
+const resolveResumeUrl = (url, rowId, resumeFileId) => {
+  const raw = String(url || '').trim();
+  const backendBase = (
+    process.env.REACT_APP_BACKEND_URL ||
+    (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001')
+  ).replace(/\/+$/, '');
+
+  // 1. Extract 24-char ObjectId if present in url, raw string, or resumeFileId
+  const hexMatch = raw.match(/[a-fA-F0-9]{24}/);
+  const fidMatch = (resumeFileId && String(resumeFileId).match(/[a-fA-F0-9]{24}/));
+  const fileId = fidMatch ? fidMatch[0] : (hexMatch ? hexMatch[0] : null);
+
+  if (fileId && (raw.includes('cockpit') || raw.includes('resume') || /^[a-fA-F0-9]{24}$/.test(raw) || resumeFileId)) {
+    return `${backendBase}/api/cockpit/resume/${fileId}`;
+  }
+
+  // 2. If it's an external public storage link (Google Drive, Dropbox, Cloudinary, AWS S3, etc.)
+  if (/^https?:\/\//i.test(raw)) {
+    return raw;
+  }
+
+  // 3. If it starts with /api/
+  if (raw.startsWith('/api/')) {
+    return `${backendBase}${raw}`;
+  }
+
+  // 4. If it starts with /
+  if (raw.startsWith('/')) {
+    return `${backendBase}/api${raw}`;
+  }
+
+  // 5. If row ID provided fallback
+  if (rowId) {
+    return `${backendBase}/api/bulk-assessments/public/row/${rowId}/resume`;
+  }
+
+  if (raw && (raw.includes('/') || raw.includes('.'))) {
+    return `https://${raw}`;
+  }
+
+  return null;
+};
+
+const openResume = async (url, row) => {
+  const p = row?.parsed || {};
+  const fileId = p.resume_file_id || row?.resume_file_id;
+  const link = url || p.resume_link || row?.resume_link || '';
+
+  const resolved = resolveResumeUrl(link, row?.id, fileId);
+  if (!resolved) {
+    toast.error('No readable resume found for this client');
+    return;
+  }
+
+  window.open(resolved, '_blank', 'noopener,noreferrer');
 };
 import { formatApiError } from '@/lib/apiErrors';
 
@@ -72,6 +125,9 @@ const money = (tbc) => Object.entries(tbc || {}).map(([c, v]) => `${c === 'INR' 
 
 export default function BulkPreAssessment() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlBatchId = searchParams.get('batch_id');
+
   const token = localStorage.getItem('token');
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
 
@@ -91,7 +147,10 @@ export default function BulkPreAssessment() {
   const [showEmailSettings, setShowEmailSettings] = useState(false);
   const [showEmailPreview, setShowEmailPreview] = useState(false);
   const [showEmailSummary, setShowEmailSummary] = useState(false);
+  const [showWhatsAppPreview, setShowWhatsAppPreview] = useState(false);
+  const [whatsAppingRow, setWhatsAppingRow] = useState(null);
   const [templates, setTemplates] = useState([]);
+  const [whatsAppTemplates, setWhatsAppTemplates] = useState([]);
   const [markRow, setMarkRow] = useState(null);
   const fileRef = useRef(null);
   const pollRef = useRef(null);
@@ -104,14 +163,16 @@ export default function BulkPreAssessment() {
   }, [headers]);
   useEffect(() => { loadTemplates(); }, [loadTemplates]);
 
-  const loadBatches = useCallback(async () => {
+  const loadWhatsAppTemplates = useCallback(async () => {
     try {
-      const r = await axios.get(`${API}/bulk-assessments`, { headers });
-      setBatches(r.data.batches || []);
+      const r = await axios.get(`${API}/whatsapp-templates`, { headers });
+      setWhatsAppTemplates(r.data.templates || r.data || []);
     } catch (e) { /* silent */ }
   }, [headers]);
+  useEffect(() => { loadWhatsAppTemplates(); }, [loadWhatsAppTemplates]);
 
   const loadBatch = useCallback(async (id) => {
+    if (!id) return;
     try {
       const r = await axios.get(`${API}/bulk-assessments/${id}`, { headers });
       setBatch(r.data.batch);
@@ -120,19 +181,75 @@ export default function BulkPreAssessment() {
     } catch (e) { toast.error(formatApiError(e, 'Failed to load batch')); }
   }, [headers]);
 
+  const loadBatches = useCallback(async () => {
+    try {
+      const r = await axios.get(`${API}/bulk-assessments`, { headers });
+      const blist = r.data.batches || [];
+      setBatches(blist);
+      return blist;
+    } catch (e) { return []; }
+  }, [headers]);
+
+  const clientSearchParam = searchParams.get('search') || searchParams.get('client') || '';
+
+  useEffect(() => {
+    loadBatches().then((blist) => {
+      if (urlBatchId) {
+        const cleanTarget = urlBatchId.trim();
+        const matched = (blist || []).find(b =>
+          b.id === cleanTarget ||
+          b.id === `BATCH-${cleanTarget}` ||
+          b.id.replace('BATCH-', '') === cleanTarget.replace('BATCH-', '')
+        );
+        const targetId = matched ? matched.id : cleanTarget;
+        loadBatch(targetId);
+      } else {
+        setBatch(null);
+        setRows([]);
+      }
+    });
+    if (clientSearchParam) {
+      setSearch(clientSearchParam);
+    }
+  }, [urlBatchId, clientSearchParam, loadBatch, loadBatches]);
+
+  const handleCreateNewPaidBatch = async () => {
+    try {
+      setUploading(true);
+      const res = await axios.post(`${API}/bulk-assessments/from-leads`, {
+        paid_only: true,
+        report_pending_only: true,
+      }, { headers });
+      setUploading(false);
+      toast.success(`Created fresh batch with ${res.data?.total || 0} paid clients pending reports!`);
+      const createdId = res.data?.batch_id;
+      await loadBatches();
+      if (createdId) {
+        setSearchParams({ batch_id: createdId });
+        await loadBatch(createdId);
+      }
+    } catch (err) {
+      setUploading(false);
+      toast.error(formatApiError(err, 'No paid clients with pending reports found'));
+    }
+  };
+
   const deleteBatch = async (e, id) => {
     e.stopPropagation();
     if (!window.confirm('Are you sure you want to delete this batch history?')) return;
     try {
       await axios.delete(`${API}/bulk-assessments/${id}`, { headers });
       toast.success('Batch deleted');
-      await loadBatches();
+      const blist = await loadBatches();
+      if (batch?.id === id) {
+        setBatch(null);
+        setRows([]);
+        setSearchParams({});
+      }
     } catch (err) {
       toast.error(formatApiError(err, 'Failed to delete batch'));
     }
   };
-
-  useEffect(() => { loadBatches(); }, [loadBatches]);
 
   const refreshEmailCfg = useCallback(async () => {
     try {
@@ -142,18 +259,30 @@ export default function BulkPreAssessment() {
   }, [headers]);
   useEffect(() => { refreshEmailCfg(); }, [refreshEmailCfg]);
 
-  // Poll while generating, AI-enriching, or emailing
+  // Poll while generating, AI-enriching, emailing, or WhatsApp broadcasting
   useEffect(() => {
-    if (batch?.status === 'generating' || batch?.status === 'enriching' || batch?.email_status === 'sending') {
+    if (
+      batch?.status === 'generating' ||
+      batch?.status === 'enriching' ||
+      batch?.email_status === 'sending' ||
+      batch?.whatsapp_status === 'sending'
+    ) {
       pollRef.current = setInterval(async () => {
         const b = await loadBatch(batch.id);
-        if (b && b.status !== 'generating' && b.status !== 'enriching' && b.email_status !== 'sending') {
-          clearInterval(pollRef.current); setGenerating(false);
+        if (
+          b &&
+          b.status !== 'generating' &&
+          b.status !== 'enriching' &&
+          b.email_status !== 'sending' &&
+          b.whatsapp_status !== 'sending'
+        ) {
+          clearInterval(pollRef.current);
+          setGenerating(false);
         }
-      }, 2500);
+      }, 1500);
       return () => clearInterval(pollRef.current);
     }
-  }, [batch?.status, batch?.email_status, batch?.id, loadBatch]);
+  }, [batch?.status, batch?.email_status, batch?.whatsapp_status, batch?.id, loadBatch]);
 
   const runAiEnrich = async () => {
     if (!batch) return;
@@ -267,6 +396,36 @@ export default function BulkPreAssessment() {
     finally { setEmailingRow(null); }
   };
 
+  const whatsAppCategory = async (kind) => {
+    if (!batch) return;
+    const ep = kind === 'not_eligible' ? 'whatsapp-not-eligible' : 'whatsapp-resume-request';
+    const label = kind === 'not_eligible' ? 'Not-Eligible reports (WhatsApp)' : 'Resume-upload requests (WhatsApp)';
+    try {
+      const r = await axios.post(`${API}/bulk-assessments/${batch.id}/${ep}`, {}, { headers });
+      toast.success(`Queued ${r.data.queued} ${label}`);
+      await loadBatch(batch.id);
+    } catch (e) { toast.error(formatApiError(e, `Could not send ${label}`)); }
+  };
+
+  const whatsAppRow = async (row, templateId = null) => {
+    let phone = (row.parsed?.phone || '').trim();
+    if (!phone) {
+      phone = window.prompt(`Enter WhatsApp mobile number for ${row.parsed?.name || 'this client'} (with country code, e.g. +91 9876543210):`);
+      if (!phone || !phone.trim()) return;
+      phone = phone.trim();
+    }
+    setWhatsAppingRow(row.id);
+    try {
+      const body = { phone_override: phone };
+      if (templateId) body.template_id = templateId;
+      const r = await axios.post(`${API}/bulk-assessments/row/${row.id}/whatsapp`, body, { headers });
+      const kindLabel = { eligible: 'Report', improvable: 'Not-Eligible report', ineligible: 'Not-Eligible report', needs_resume: 'Resume-upload request' }[r.data.kind] || 'WhatsApp message';
+      toast.success(`${kindLabel} sent directly on WhatsApp to ${r.data.sent_to}`);
+      await loadBatch(batch.id);
+    } catch (e) { toast.error(formatApiError(e, 'Could not send WhatsApp message')); }
+    finally { setWhatsAppingRow(null); }
+  };
+
   const markEligibility = async (row, kind, reason = null) => {
     try {
       const r = await axios.post(`${API}/bulk-assessments/row/${row.id}/set-eligibility`, { kind, reason }, { headers });
@@ -275,6 +434,25 @@ export default function BulkPreAssessment() {
       toast.success(`${msg}${r.data.regenerated ? ' — report regenerated' : ''}`);
       await loadBatch(batch.id);
     } catch (e) { toast.error(formatApiError(e, 'Could not update eligibility')); }
+  };
+
+  const deleteRow = async (row) => {
+    if (!window.confirm(`Remove ${row.parsed?.name || 'this client'} from this batch?`)) return;
+    try {
+      await axios.delete(`${API}/bulk-assessments/row/${row.id}`, { headers });
+      toast.success('Removed client from batch');
+      await loadBatch(batch.id);
+    } catch (e) { toast.error(formatApiError(e, 'Could not remove client from batch')); }
+  };
+
+  const clearGeneratedRows = async () => {
+    if (!batch) return;
+    if (!window.confirm(`Remove all ${batch.generated || 0} clients whose reports are already generated from this batch?`)) return;
+    try {
+      const r = await axios.post(`${API}/bulk-assessments/${batch.id}/clear-generated`, {}, { headers });
+      toast.success(`Removed ${r.data.removed_count} completed clients from batch`);
+      await loadBatch(batch.id);
+    } catch (e) { toast.error(formatApiError(e, 'Could not clear generated clients')); }
   };
 
   const assignConsultant = async (rowIds, email) => {
@@ -311,15 +489,23 @@ export default function BulkPreAssessment() {
       if (!hay.includes(q)) return false;
     }
     if (rowFilter === 'all') return true;
+    if (rowFilter === 'generated') return r.status === 'generated';
     if (rowFilter === 'review') return r.parsed?.anzsco_source === 'ai' && !r.parsed?.ai_reviewed;
     if (rowFilter === 'ai') return r.parsed?.anzsco_source === 'ai';
     if (['eligible', 'improvable', 'ineligible', 'needs_resume'].includes(rowFilter)) return rowBucket(r) === rowFilter;
     return r.status === rowFilter;
   });
+  const validCount = rows.filter((r) => r.status === 'valid').length;
+  const generatedCount = rows.filter((r) => r.status === 'generated').length;
+  const hasGenerated = (batch?.generated || 0) > 0 || generatedCount > 0;
   const sendableCount = rows.filter((r) => r.status === 'generated' && r.parsed?.email).length;
   const notEligibleCount = rows.filter((r) => r.status === 'generated' && ['improvable', 'ineligible'].includes(rowBucket(r)) && r.parsed?.email).length;
   const resumeReqCount = rows.filter((r) => (r.status === 'needs_ai' || r.status === 'error') && r.parsed?.email).length;
   const reminderCount = rows.filter((r) => r.status === 'generated' && r.email_status === 'sent' && rowBucket(r) === 'eligible' && r.pdf_file_id && r.parsed?.email).length;
+
+  const sendableWhatsAppCount = rows.filter((r) => r.status === 'generated' && r.parsed?.phone).length;
+  const notEligibleWhatsAppCount = rows.filter((r) => r.status === 'generated' && ['improvable', 'ineligible'].includes(rowBucket(r)) && r.parsed?.phone).length;
+  const resumeReqWhatsAppCount = rows.filter((r) => (r.status === 'needs_ai' || r.status === 'error') && r.parsed?.phone).length;
   const activeSenders = (emailCfg?.senders || []).filter((s) => s.active);
 
   // Categorise why 'needs AI' rows failed, so the user knows what to do (retry vs manual).
@@ -366,17 +552,22 @@ export default function BulkPreAssessment() {
   return (
     <div className="min-h-screen bg-slate-50 p-5" data-testid="bulk-assessment-page">
       <div className="max-w-7xl mx-auto space-y-4">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           <Button variant="outline" size="sm" onClick={() => navigate('/sales/my-assessments')} data-testid="bulk-back-btn">
             <ArrowLeft className="h-4 w-4 mr-1" />Assessments
           </Button>
+          {batch && (
+            <Button variant="outline" size="sm" onClick={() => { setBatch(null); setRows([]); setSearchParams({}); }} className="border-teal-300 text-teal-700 hover:bg-teal-50" data-testid="all-batches-btn">
+              <ArrowLeft className="h-4 w-4 mr-1" />All Batches
+            </Button>
+          )}
           <div>
             <h1 className="text-2xl font-bold flex items-center gap-2">
               <Users className="h-7 w-7 text-teal-600" />
               Bulk Pre-Assessment
               <Badge className="bg-teal-600 text-white text-[9px]">AU · 189/190/491</Badge>
             </h1>
-            <p className="text-sm text-slate-500">Upload your client list → generate accurate reports for everyone</p>
+            <p className="text-sm text-slate-500">{batch ? `Viewing ${batch.name}` : 'Select a batch or upload a new client list'}</p>
           </div>
           <Button variant="outline" size="sm" onClick={() => navigate('/sales/fee-master')} className="ml-auto border-teal-300 text-teal-700 hover:bg-teal-50" data-testid="open-fee-master-btn">
             <Package className="h-4 w-4 mr-1" />Fee Master
@@ -386,10 +577,15 @@ export default function BulkPreAssessment() {
         {/* Upload */}
         <Card className="p-4 space-y-3" data-testid="bulk-upload-card">
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <h2 className="text-base font-bold flex items-center gap-2"><Upload className="h-4 w-4 text-teal-600" />Step 1 · Upload Client List</h2>
-            <Button variant="outline" size="sm" onClick={downloadTemplate} data-testid="download-template-btn">
-              <Download className="h-4 w-4 mr-1" />Download Excel Template
-            </Button>
+            <h2 className="text-base font-bold flex items-center gap-2"><Upload className="h-4 w-4 text-teal-600" />Step 1 · Upload Client List or Pull Paid Leads</h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button onClick={handleCreateNewPaidBatch} size="sm" disabled={uploading} className="bg-teal-700 hover:bg-teal-800 text-white font-bold shadow-sm" data-testid="fetch-paid-pending-btn">
+                <Zap className="h-4 w-4 mr-1.5" />Create New Batch (Paid & Report Pending)
+              </Button>
+              <Button variant="outline" size="sm" onClick={downloadTemplate} data-testid="download-template-btn">
+                <Download className="h-4 w-4 mr-1" />Download Excel Template
+              </Button>
+            </div>
           </div>
           <div className="flex items-center gap-3 flex-wrap">
             <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" disabled={uploading}
@@ -528,6 +724,21 @@ export default function BulkPreAssessment() {
               </p>
             )}
 
+            {batch.whatsapp_status === 'sending' && (
+              <div data-testid="bulk-whatsapp-progress">
+                <div className="flex justify-between text-[11px] text-emerald-700 mb-1">
+                  <span className="flex items-center gap-1"><MessageSquare className="h-3.5 w-3.5" />Broadcasting WhatsApp messages to clients…</span>
+                  <span>{(batch.whatsapp_done || 0) + (batch.whatsapp_failed || 0)} / {batch.whatsapp_total || 0}</span>
+                </div>
+                <Progress value={batch.whatsapp_total ? Math.round((((batch.whatsapp_done || 0) + (batch.whatsapp_failed || 0)) / batch.whatsapp_total) * 100) : 0} className="h-2 bg-emerald-100" />
+              </div>
+            )}
+            {batch.whatsapp_status === 'done' && (
+              <p className="text-[11px] text-slate-600 flex items-center gap-2" data-testid="bulk-whatsapp-summary">
+                <span className="flex items-center gap-1"><MessageSquare className="h-3.5 w-3.5 text-emerald-600" />WhatsApp Broadcast: {batch.whatsapp_done || 0} sent · {batch.whatsapp_failed || 0} failed{batch.whatsapp_skipped ? ` · ${batch.whatsapp_skipped} skipped (no phone)` : ''}</span>
+              </p>
+            )}
+
             <div className="flex gap-2 flex-wrap">
               {rows.some((r) => r.parsed?.anzsco_source === 'ai') && batch.status !== 'enriching' && (
                 <Button onClick={() => setShowAiReview(true)} variant="outline" className="border-violet-400 text-violet-700 hover:bg-violet-50" data-testid="ai-review-btn">
@@ -541,9 +752,9 @@ export default function BulkPreAssessment() {
                 </Button>
               )}
               {batch.status !== 'generating' && batch.status !== 'enriching' && (
-                <Button onClick={startGenerate} disabled={batch.valid === 0} className="bg-teal-600 hover:bg-teal-700" data-testid="bulk-generate-btn">
+                <Button onClick={startGenerate} disabled={validCount === 0 && !hasGenerated} className="bg-teal-600 hover:bg-teal-700" data-testid="bulk-generate-btn">
                   <Play className="h-4 w-4 mr-1" />
-                  {batch.generated > 0 ? 'Re-generate All' : `Generate ${batch.valid} Reports`}
+                  {hasGenerated ? (validCount > 0 ? `Generate ${validCount} & Re-evaluate` : 'Re-generate All') : `Generate ${validCount || batch.valid || 0} Reports`}
                 </Button>
               )}
               {batch.status === 'enriching' && (
@@ -557,16 +768,23 @@ export default function BulkPreAssessment() {
               {batch.status === 'generating' && (
                 <Button disabled className="bg-teal-600"><Loader2 className="h-4 w-4 mr-1 animate-spin" />Generating…</Button>
               )}
-              {batch.generated > 0 && (
+              {hasGenerated && (
                 <Button variant="outline" onClick={exportZip} data-testid="bulk-export-btn">
                   <Package className="h-4 w-4 mr-1" />Download ZIP + Summary
                 </Button>
               )}
-              {batch.generated > 0 && batch.email_status !== 'sending' && (
+              {hasGenerated && batch.email_status !== 'sending' && (
                 <Button onClick={() => { if (!emailCfg?.configured) { toast.error('Email not set up yet — see the setup banner'); return; } setShowEmailPreview(true); }} disabled={sendableCount === 0}
                   className="bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50" data-testid="bulk-email-all-btn"
                   title={sendableCount === 0 ? 'No generated reports have a client email' : `Email ${sendableCount} report(s)`}>
-                  <Send className="h-4 w-4 mr-1" />Email All ({sendableCount})
+                  <Mail className="h-4 w-4 mr-1" />Email All ({sendableCount})
+                </Button>
+              )}
+              {hasGenerated && (
+                <Button onClick={() => setShowWhatsAppPreview(true)} disabled={sendableWhatsAppCount === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50" data-testid="bulk-whatsapp-all-btn"
+                  title={sendableWhatsAppCount === 0 ? 'No generated reports have a client phone number' : `Send WhatsApp to ${sendableWhatsAppCount} client(s)`}>
+                  <MessageSquare className="h-4 w-4 mr-1" />WhatsApp All ({sendableWhatsAppCount})
                 </Button>
               )}
               {batch.email_status !== 'sending' && reminderCount > 0 && (
@@ -576,22 +794,40 @@ export default function BulkPreAssessment() {
                   <RefreshCw className="h-4 w-4 mr-1" />Send Reminder ({reminderCount})
                 </Button>
               )}
-              {batch.generated > 0 && batch.email_status !== 'sending' && notEligibleCount > 0 && (
+              {hasGenerated && batch.email_status !== 'sending' && notEligibleCount > 0 && (
                 <Button onClick={() => emailCategory('not_eligible')}
                   className="bg-amber-600 hover:bg-amber-700 text-white" data-testid="bulk-email-not-eligible-btn"
                   title={`Email ${notEligibleCount} Not-Eligible report(s) with reasoning`}>
-                  <Send className="h-4 w-4 mr-1" />Email Not-Eligible ({notEligibleCount})
+                  <Mail className="h-4 w-4 mr-1" />Email Not-Eligible ({notEligibleCount})
                 </Button>
               )}
-              {batch.email_status !== 'sending' && resumeReqCount > 0 && (
+              {hasGenerated && notEligibleWhatsAppCount > 0 && (
+                <Button onClick={() => whatsAppCategory('not_eligible')}
+                  className="border-emerald-600 text-emerald-700 hover:bg-emerald-50" variant="outline" data-testid="bulk-whatsapp-not-eligible-btn"
+                  title={`Send ${notEligibleWhatsAppCount} Not-Eligible report(s) on WhatsApp`}>
+                  <MessageSquare className="h-4 w-4 mr-1 text-emerald-600" />WhatsApp Not-Eligible ({notEligibleWhatsAppCount})
+                </Button>
+              )}
+              {batch.email_status !== 'sending' && (resumeReqCount > 0 || rows.some((r) => r.status === 'needs_ai' || r.status === 'error')) && (
                 <Button onClick={() => emailCategory('resume_request')}
                   className="bg-rose-600 hover:bg-rose-700 text-white" data-testid="bulk-email-resume-btn"
-                  title={`Ask ${resumeReqCount} client(s) to upload their resume`}>
-                  <Mail className="h-4 w-4 mr-1" />Request Resume ({resumeReqCount})
+                  title={`Ask ${resumeReqCount} client(s) to upload their resume via email`}>
+                  <Mail className="h-4 w-4 mr-1" />Request Resume (Email) ({resumeReqCount})
                 </Button>
               )}
-              {batch.email_status === 'sending' && (
-                <Button disabled className="bg-indigo-600"><Loader2 className="h-4 w-4 mr-1 animate-spin" />Emailing…</Button>
+              {(resumeReqWhatsAppCount > 0 || rows.some((r) => r.status === 'needs_ai' || r.status === 'error')) && (
+                <Button onClick={() => whatsAppCategory('resume_request')}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white" data-testid="bulk-whatsapp-resume-btn"
+                  title={`Ask client(s) to upload their resume via WhatsApp`}>
+                  <MessageSquare className="h-4 w-4 mr-1" />Request Resume (WhatsApp) ({resumeReqWhatsAppCount || resumeReqCount})
+                </Button>
+              )}
+              {hasGenerated && (
+                <Button variant="outline" onClick={clearGeneratedRows}
+                  className="text-slate-600 border-slate-300 hover:bg-slate-100" data-testid="clear-generated-btn"
+                  title="Remove all already-generated clients from this working batch">
+                  <Trash2 className="h-4 w-4 mr-1 text-slate-500" />Clear Generated ({generatedCount || batch.generated})
+                </Button>
               )}
               <Button variant="outline" onClick={() => loadBatch(batch.id)}><RefreshCw className="h-4 w-4 mr-1" />Refresh</Button>
             </div>
@@ -648,7 +884,10 @@ export default function BulkPreAssessment() {
                   <FileText className="h-3 w-3 mr-1" />Email Settings
                 </Button>
                 <Button size="sm" variant="outline" className="h-7 text-[10px]" onClick={() => navigate('/sales/email-templates')} data-testid="open-email-templates">
-                  <LayoutTemplate className="h-3 w-3 mr-1" />Templates
+                  <LayoutTemplate className="h-3 w-3 mr-1" />Email Templates
+                </Button>
+                <Button size="sm" variant="outline" className="h-7 text-[10px] border-emerald-300 text-emerald-700 hover:bg-emerald-50" onClick={() => navigate('/sales/whatsapp-templates')} data-testid="open-whatsapp-templates">
+                  <MessageSquare className="h-3 w-3 mr-1 text-emerald-600" />WhatsApp Templates
                 </Button>
               </div>
             </div>
@@ -730,6 +969,12 @@ export default function BulkPreAssessment() {
                         {r.email_status === 'failed' && (
                           <p className="text-[9px] text-rose-500 mt-0.5" title={r.email_error} data-testid={`email-failed-${r.row_index}`}>email failed</p>
                         )}
+                        {r.whatsapp_status === 'sent' && (
+                          <p className="text-[9px] text-emerald-600 mt-0.5 font-medium" data-testid={`whatsapp-sent-${r.row_index}`}>✓ sent on whatsapp</p>
+                        )}
+                        {r.whatsapp_status === 'failed' && (
+                          <p className="text-[9px] text-rose-500 mt-0.5" title={r.whatsapp_error} data-testid={`whatsapp-failed-${r.row_index}`}>whatsapp failed</p>
+                        )}
                         {r.status === 'error' && (
                           <p className="text-[9px] text-rose-500 mt-0.5 max-w-[200px]">{(r.errors || []).join('; ')}</p>
                         )}
@@ -756,12 +1001,12 @@ export default function BulkPreAssessment() {
                       </td>
                       <td className="p-2">
                         <div className="flex gap-1 justify-center">
-                          {r.parsed?.resume_link && (
+                          {(r.parsed?.resume_link || r.parsed?.resume_file_id || r.resume_file_id) && (
                             <TooltipProvider delayDuration={100}>
                               <Tooltip>
                                 <TooltipTrigger asChild>
                                   <Button size="sm" variant="ghost" className="h-7 px-2 text-violet-600 hover:text-violet-700 hover:bg-violet-50"
-                                    onClick={() => openResume(r.parsed.resume_link)} data-testid={`view-resume-${r.row_index}`}>
+                                    onClick={() => openResume(r.parsed?.resume_link || r.parsed?.resume_file_id || r.resume_file_id, r)} data-testid={`view-resume-${r.row_index}`}>
                                     <FileUser className="h-3.5 w-3.5" />
                                   </Button>
                                 </TooltipTrigger>
@@ -777,32 +1022,67 @@ export default function BulkPreAssessment() {
                               <FileText className="h-3.5 w-3.5" />
                             </Button>
                           )}
+                          <TooltipProvider delayDuration={100}>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button size="sm" variant="ghost" className="h-7 px-2 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+                                  disabled={whatsAppingRow === r.id}
+                                  onClick={() => whatsAppRow(r)} data-testid={`whatsapp-row-${r.row_index}`}>
+                                  {whatsAppingRow === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageSquare className="h-3.5 w-3.5" />}
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent><p className="text-[11px]">Send {rowBucket(r) === 'needs_resume' ? 'resume upload request' : 'report'} directly on WhatsApp {r.parsed?.phone ? `to ${r.parsed.phone}` : ''}</p></TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
                           {r.parsed?.email && (
-                            <>
-                              <TooltipProvider delayDuration={100}>
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <Button size="sm" variant="ghost" className="h-7 px-2 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50 disabled:opacity-40"
-                                      disabled={emailingRow === r.id || !emailCfg?.configured}
-                                      onClick={() => emailRow(r)} data-testid={`email-row-${r.row_index}`}>
-                                      {emailingRow === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                                    </Button>
-                                  </TooltipTrigger>
-                                  <TooltipContent><p className="text-[11px]">{emailCfg?.configured
+                            <TooltipProvider delayDuration={100}>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button size="sm" variant="ghost" className="h-7 px-2 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50 disabled:opacity-40"
+                                    disabled={emailingRow === r.id || !emailCfg?.configured}
+                                    onClick={() => emailRow(r)} data-testid={`email-row-${r.row_index}`}>
+                                    {emailingRow === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent><p className="text-[11px]">{emailCfg?.configured
                                     ? `Send ${rowBucket(r) === 'needs_resume' ? 'resume request' : rowBucket(r) === 'eligible' ? 'report' : 'not-eligible report'} to ${r.parsed.email}`
                                     : 'Set up Gmail first (see banner)'}</p></TooltipContent>
-                                </Tooltip>
-                              </TooltipProvider>
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button size="sm" variant="ghost" className="h-7 px-1.5" data-testid={`row-actions-${r.row_index}`}>
-                                    <MoreVertical className="h-3.5 w-3.5" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-56">
-                                  <DropdownMenuLabel className="text-[11px]">Send email</DropdownMenuLabel>
+                              </Tooltip>
+                            </TooltipProvider>
+                          )}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button size="sm" variant="ghost" className="h-7 px-1.5" data-testid={`row-actions-${r.row_index}`}>
+                                <MoreVertical className="h-3.5 w-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-56">
+                              <DropdownMenuLabel className="text-[11px]">Send WhatsApp</DropdownMenuLabel>
+                              <DropdownMenuItem onClick={() => whatsAppRow(r)} data-testid={`send-wa-auto-${r.row_index}`}>
+                                <MessageSquare className="h-3.5 w-3.5 mr-2 text-emerald-600" />Send on WhatsApp (Auto)
+                              </DropdownMenuItem>
+                              {whatsAppTemplates.length > 0 && (
+                                <DropdownMenuSub>
+                                  <DropdownMenuSubTrigger>
+                                    <MessageSquare className="h-3.5 w-3.5 mr-2 text-emerald-600" />WhatsApp with template
+                                  </DropdownMenuSubTrigger>
+                                  <DropdownMenuPortal>
+                                    <DropdownMenuSubContent className="w-64">
+                                      {whatsAppTemplates.map((t) => (
+                                        <DropdownMenuItem key={t.id} onClick={() => whatsAppRow(r, t.id)} data-testid={`send-wa-tpl-${t.id}-${r.row_index}`}>
+                                          <span className="truncate">{t.name}</span>
+                                        </DropdownMenuItem>
+                                      ))}
+                                    </DropdownMenuSubContent>
+                                  </DropdownMenuPortal>
+                                </DropdownMenuSub>
+                              )}
+                              <DropdownMenuSeparator />
+                              {r.parsed?.email && (
+                                <>
+                                  <DropdownMenuLabel className="text-[11px]">Send Email</DropdownMenuLabel>
                                   <DropdownMenuItem disabled={!emailCfg?.configured} onClick={() => emailRow(r)} data-testid={`send-auto-${r.row_index}`}>
-                                    <Send className="h-3.5 w-3.5 mr-2" />Send (Auto)
+                                    <Send className="h-3.5 w-3.5 mr-2" />Send on Email (Auto)
                                   </DropdownMenuItem>
                                   {templates.length > 0 && (
                                     <DropdownMenuSub>
@@ -820,24 +1100,28 @@ export default function BulkPreAssessment() {
                                       </DropdownMenuPortal>
                                     </DropdownMenuSub>
                                   )}
-                                  {r.status === 'generated' && (
-                                    <>
-                                      <DropdownMenuSeparator />
-                                      <DropdownMenuLabel className="text-[11px]">Eligibility</DropdownMenuLabel>
-                                      <DropdownMenuItem onClick={() => setMarkRow(r)} data-testid={`mark-not-eligible-${r.row_index}`}>
-                                        <Ban className="h-3.5 w-3.5 mr-2 text-rose-600" />Mark Not-Eligible…
-                                      </DropdownMenuItem>
-                                      {r.manual_eligibility && (
-                                        <DropdownMenuItem onClick={() => markEligibility(r, 'auto')} data-testid={`reset-eligibility-${r.row_index}`}>
-                                          <RotateCcw className="h-3.5 w-3.5 mr-2" />Reset to Auto
-                                        </DropdownMenuItem>
-                                      )}
-                                    </>
+                                </>
+                              )}
+                              {r.status === 'generated' && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuLabel className="text-[11px]">Eligibility</DropdownMenuLabel>
+                                  <DropdownMenuItem onClick={() => setMarkRow(r)} data-testid={`mark-not-eligible-${r.row_index}`}>
+                                    <Ban className="h-3.5 w-3.5 mr-2 text-rose-600" />Mark Not-Eligible…
+                                  </DropdownMenuItem>
+                                  {r.manual_eligibility && (
+                                    <DropdownMenuItem onClick={() => markEligibility(r, 'auto')} data-testid={`reset-eligibility-${r.row_index}`}>
+                                      <RotateCcw className="h-3.5 w-3.5 mr-2" />Reset to Auto
+                                    </DropdownMenuItem>
                                   )}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            </>
-                          )}
+                                </>
+                              )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem onClick={() => deleteRow(r)} className="text-rose-600 focus:text-rose-600 focus:bg-rose-50" data-testid={`delete-row-${r.row_index}`}>
+                                <Trash2 className="h-3.5 w-3.5 mr-2" />Remove from Batch
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </div>
                       </td>
                     </tr>
@@ -851,38 +1135,99 @@ export default function BulkPreAssessment() {
           </Card>
         )}
 
-        {/* Past batches */}
-        {!batch && batches.length > 0 && (
-          <Card className="p-4" data-testid="past-batches-card">
-            <h2 className="text-base font-bold mb-2">Recent Batches</h2>
-            <div className="space-y-1">
-              {batches.map((b) => (
-                <div
-                  key={b.id}
-                  onClick={() => loadBatch(b.id)}
-                  className="w-full flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 border border-transparent hover:border-slate-200 cursor-pointer text-left group transition-all"
-                  data-testid={`batch-${b.id}`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="text-sm font-medium text-slate-900 block truncate">{b.name}</span>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {b.generated}/{b.valid} generated · <span className="capitalize">{b.status}</span>
-                      {b.created_by_name ? ` · by ${b.created_by_name}` : ''}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 flex-shrink-0 ml-3">
-                    <button
-                      onClick={(e) => deleteBatch(e, b.id)}
-                      className="opacity-0 group-hover:opacity-100 p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-opacity"
-                      title="Delete batch history"
-                      data-testid={`delete-batch-${b.id}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+        {/* Batches Overview Table */}
+        {!batch && (
+          <Card className="p-0 overflow-hidden shadow-sm" data-testid="past-batches-card">
+            <div className="p-4 border-b bg-slate-50 flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FileSpreadsheet className="h-5 w-5 text-teal-600" />
+                  Pre-Assessment Batches ({batches.length})
+                </h2>
+                <p className="text-xs text-slate-500">Select any batch below to view clients, run AI detection, or broadcast reports</p>
+              </div>
+              <Button onClick={() => loadBatches()} size="sm" variant="outline" className="h-8 text-xs">
+                <RefreshCw className="h-3.5 w-3.5 mr-1" />Refresh Batches
+              </Button>
             </div>
+
+            {batches.length === 0 ? (
+              <div className="p-12 text-center text-slate-400">
+                <FileSpreadsheet className="h-10 w-10 mx-auto text-slate-300 mb-2" />
+                <p className="font-semibold text-slate-600">No batches created yet</p>
+                <p className="text-xs mt-1">Upload an Excel file above or click "Create New Batch (Paid & Report Pending)" to begin.</p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-100 text-slate-600 border-b">
+                    <tr>
+                      <th className="p-3 text-left font-semibold">Batch Name & ID</th>
+                      <th className="p-3 text-center font-semibold">Status</th>
+                      <th className="p-3 text-center font-semibold">Ready</th>
+                      <th className="p-3 text-center font-semibold">Needs AI</th>
+                      <th className="p-3 text-center font-semibold">Needs Fix</th>
+                      <th className="p-3 text-center font-semibold">Generated</th>
+                      <th className="p-3 text-center font-semibold">Total Clients</th>
+                      <th className="p-3 text-right font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {batches.map((b) => (
+                      <tr
+                        key={b.id}
+                        onClick={() => { setSearchParams({ batch_id: b.id }); loadBatch(b.id); }}
+                        className="hover:bg-teal-50/50 cursor-pointer transition-colors group"
+                        data-testid={`batch-row-${b.id}`}
+                      >
+                        <td className="p-3">
+                          <p className="font-bold text-slate-900 group-hover:text-teal-700">{b.name}</p>
+                          <p className="text-[11px] text-slate-400 font-mono">{b.id}</p>
+                          {b.created_by_name && <p className="text-[10px] text-slate-500 mt-0.5">Created by {b.created_by_name}</p>}
+                        </td>
+                        <td className="p-3 text-center">
+                          <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                            b.status === 'ready' ? 'bg-sky-100 text-sky-800'
+                            : b.status === 'generating' ? 'bg-amber-100 text-amber-800 animate-pulse'
+                            : b.status === 'enriching' ? 'bg-violet-100 text-violet-800 animate-pulse'
+                            : 'bg-emerald-100 text-emerald-800'
+                          }`}>
+                            {b.status}
+                          </span>
+                        </td>
+                        <td className="p-3 text-center font-bold text-sky-700">{b.valid ?? 0}</td>
+                        <td className="p-3 text-center font-bold text-violet-600">{b.needs_ai ?? 0}</td>
+                        <td className="p-3 text-center font-bold text-rose-600">{b.invalid ?? 0}</td>
+                        <td className="p-3 text-center font-bold text-emerald-700">{b.generated ?? 0}</td>
+                        <td className="p-3 text-center font-semibold text-slate-700">{b.total ?? (b.valid + b.invalid + (b.needs_ai || 0))}</td>
+                        <td className="p-3 text-right" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-end gap-2">
+                            <Button
+                              size="sm"
+                              onClick={() => { setSearchParams({ batch_id: b.id }); loadBatch(b.id); }}
+                              className="h-7 text-xs bg-teal-600 hover:bg-teal-700 text-white font-semibold"
+                              data-testid={`open-batch-${b.id}`}
+                            >
+                              Open Batch →
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={(e) => deleteBatch(e, b.id)}
+                              className="h-7 w-7 p-0 text-slate-400 hover:text-red-600 hover:bg-red-50"
+                              title="Delete batch"
+                              data-testid={`delete-batch-${b.id}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
         )}
       </div>
@@ -917,6 +1262,12 @@ export default function BulkPreAssessment() {
       {showEmailSummary && (
         <EmailSummaryDialog batchId={batch.id} headers={headers}
           onClose={() => setShowEmailSummary(false)} />
+      )}
+
+      {showWhatsAppPreview && (
+        <WhatsAppPreviewDialog batchId={batch.id} headers={headers}
+          onClose={() => setShowWhatsAppPreview(false)}
+          onConfirmed={() => loadBatch(batch.id)} />
       )}
 
       {showDefaults && batch && (
@@ -1067,14 +1418,9 @@ function EditRowDialog({ row, headers, senders = [], defaultSender, onClose, onS
   };
 
   const viewResume = async () => {
-    if (uploadedFileId) {
-      try {
-        const r = await axios.get(`${API}/bulk-assessments/row/${row.id}/resume-file`, { headers, responseType: 'blob' });
-        window.open(URL.createObjectURL(r.data), '_blank', 'noopener,noreferrer');
-      } catch (e) { toast.error('Could not open uploaded resume'); }
-    } else if (p.resume_link) {
-      openResume(p.resume_link);
-    }
+    const fid = uploadedFileId || p.resume_file_id || row?.resume_file_id;
+    const rlink = p.resume_link || row?.resume_link || '';
+    openResume(rlink || fid, row);
   };
 
   useEffect(() => {
@@ -1466,91 +1812,6 @@ function EditRowDialog({ row, headers, senders = [], defaultSender, onClose, onS
           <Button onClick={save} disabled={saving} className="bg-teal-600 hover:bg-teal-700" data-testid="edit-save-btn">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save & Regenerate'}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-
-function MailAccountsDialog({ headers, senders = [], domain, onClose, onChanged }) {
-  const [list, setList] = useState(senders);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [saving, setSaving] = useState(false);
-
-  const reload = async () => {
-    try {
-      const r = await axios.get(`${API}/bulk-assessments/mail-senders`, { headers });
-      setList(r.data);
-      if (onChanged) onChanged();
-    } catch (e) { /* silent */ }
-  };
-
-  const add = async () => {
-    if (!name.trim() || !email.trim()) { toast.error('Enter both name and email'); return; }
-    setSaving(true);
-    try {
-      const r = await axios.post(`${API}/bulk-assessments/mail-senders`, { name: name.trim(), email: email.trim() }, { headers });
-      if (r.data.domain_warning) toast.warning(`${email.trim()} is not on @${domain} — delegation may not allow sending from it`);
-      else toast.success('Mailbox added');
-      setName(''); setEmail('');
-      await reload();
-    } catch (e) { toast.error(formatApiError(e, 'Could not add mailbox')); }
-    finally { setSaving(false); }
-  };
-
-  const toggleActive = async (s) => {
-    try { await axios.patch(`${API}/bulk-assessments/mail-senders/${s.id}`, { active: !s.active }, { headers }); await reload(); }
-    catch (e) { toast.error('Could not update'); }
-  };
-
-  const remove = async (s) => {
-    try { await axios.delete(`${API}/bulk-assessments/mail-senders/${s.id}`, { headers }); toast.success('Removed'); await reload(); }
-    catch (e) { toast.error('Could not remove'); }
-  };
-
-  return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto" data-testid="mail-accounts-dialog">
-        <DialogHeader><DialogTitle className="flex items-center gap-2"><Mail className="h-4 w-4" />Consultant Mail Accounts</DialogTitle></DialogHeader>
-        <DialogDescription className="text-[12px] text-slate-500 -mt-1">Reports are emailed from the consultant assigned to each client. Add each consultant's @{domain || 'leamss.com'} address here, then assign them per client.</DialogDescription>
-
-        <div className="flex gap-2 items-end border rounded-md p-2.5 bg-slate-50">
-          <div className="flex-1">
-            <Label className="text-[11px]">Name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Priya Sharma" className="h-8 text-xs" data-testid="mailbox-name-input" />
-          </div>
-          <div className="flex-1">
-            <Label className="text-[11px]">Email</Label>
-            <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder={`priya@${domain || 'leamss.com'}`} className="h-8 text-xs" data-testid="mailbox-email-input" />
-          </div>
-          <Button onClick={add} disabled={saving} className="h-8 bg-indigo-600 hover:bg-indigo-700" data-testid="mailbox-add-btn">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Add'}
-          </Button>
-        </div>
-
-        <div className="space-y-1.5" data-testid="mailbox-list">
-          {list.length === 0 && <p className="text-[12px] text-slate-400 text-center py-3">No mailboxes yet. Add your consultants above.</p>}
-          {list.map((s) => (
-            <div key={s.id} className="flex items-center gap-2 border rounded-md px-2.5 py-1.5" data-testid={`mailbox-item-${s.email}`}>
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-semibold truncate">{s.name}</p>
-                <p className="text-[10px] text-slate-500 truncate">{s.email}{!s.domain_ok && <span className="text-rose-500"> · not on @{domain}</span>}</p>
-              </div>
-              <div className="flex items-center gap-1 text-[10px] text-slate-500">
-                <Switch checked={s.active} onCheckedChange={() => toggleActive(s)} data-testid={`mailbox-active-${s.email}`} />
-                {s.active ? 'active' : 'off'}
-              </div>
-              <Button size="sm" variant="ghost" className="h-7 px-2 text-rose-500 hover:text-rose-600 hover:bg-rose-50" onClick={() => remove(s)} data-testid={`mailbox-delete-${s.email}`}>
-                <XCircle className="h-4 w-4" />
-              </Button>
-            </div>
-          ))}
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose} data-testid="mail-accounts-close">Done</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

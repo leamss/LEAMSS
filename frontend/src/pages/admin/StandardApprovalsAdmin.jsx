@@ -11,7 +11,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { ArrowLeft, ClipboardList, CheckCircle2, XCircle, Clock, User, Globe, FileText, Sparkles, Briefcase, Building2, Search, Loader2, X, Lightbulb, AlertTriangle } from 'lucide-react';
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
+const API = `${BACKEND_URL}/api`;
 
 const formatDate = (iso) => {
   if (!iso) return '—';
@@ -86,8 +87,28 @@ const ApprovalDialog = ({ open, onClose, pa, action, onConfirm }) => {
         {/* Selected Occupation Info */}
         {pa?.occupation_code && (
           <div className="bg-slate-100 p-2.5 rounded text-xs flex items-center justify-between gap-2 border border-slate-200">
-            <span className="text-slate-500 font-medium">Partner Selected Code:</span>
+            <span className="text-slate-500 font-medium">Assigned Code:</span>
             <span className="font-bold text-slate-800">{pa.occupation_code} · {pa.occupation_title || 'Assigned'} ({pa.assessing_authority_code || 'N/A'})</span>
+          </div>
+        )}
+
+        {/* Client Requested Occupation Info */}
+        {(pa?.client_suggested_occupation_code || pa?.client_occupation_review_status === 'pending_admin_approval') && (
+          <div className="bg-rose-50 border border-rose-300 p-2.5 rounded text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-rose-900 font-bold flex items-center gap-1">
+                <AlertTriangle className="h-3.5 w-3.5 text-rose-600" /> Client Requested Code:
+              </span>
+              <Badge className="bg-rose-600 text-white font-bold">{pa.client_suggested_occupation_code || pa.occupation_code}</Badge>
+            </div>
+            {pa.client_suggested_occupation_title && (
+              <p className="text-slate-800 font-medium">{pa.client_suggested_occupation_title}</p>
+            )}
+            {pa.client_suggested_occupation_notes && (
+              <p className="text-rose-800 italic bg-white/70 p-1.5 rounded border border-rose-200">
+                "{pa.client_suggested_occupation_notes}"
+              </p>
+            )}
           </div>
         )}
 
@@ -293,7 +314,46 @@ const uploadDocument = async (paId, file, documentType, onSuccess) => {
   }
 };
 
+const filterStandardApprovalDocs = (pa) => {
+  const docs = pa?.documents || [];
+  if (!docs.length) return [];
+
+  const isReportDoc = (d) => {
+    const t = (d.document_type || d.doc_type || '').toLowerCase();
+    return t === 'pre_assessment_report' || t === 'assessment_report' || d.uploaded_by_role === 'admin';
+  };
+
+  const clientDocs = docs.filter(d => !isReportDoc(d));
+  const reportDocs = docs.filter(isReportDoc);
+
+  // Pick the single pre-assessment report attached by the partner
+  let attachedReport = null;
+  if (pa.assessment_report_filename) {
+    attachedReport = reportDocs.find(d => (d.file_name || d.name) === pa.assessment_report_filename);
+  }
+  if (!attachedReport && pa.assessment_report_file_id) {
+    attachedReport = reportDocs.find(d => d.id === pa.assessment_report_file_id || d.file_id === pa.assessment_report_file_id);
+  }
+  if (!attachedReport) {
+    attachedReport = reportDocs.find(d => d.uploaded_by_role === 'partner');
+  }
+  if (!attachedReport && reportDocs.length > 0) {
+    const cname = (pa.client_name || '').toLowerCase().replace(/\s+/g, '_');
+    attachedReport = reportDocs.find(d => {
+      const fn = (d.file_name || d.name || '').toLowerCase();
+      return cname && fn.includes(cname);
+    }) || reportDocs[reportDocs.length - 1];
+  }
+
+  const result = [...clientDocs];
+  if (attachedReport && !result.some(d => d.id === attachedReport.id)) {
+    result.push(attachedReport);
+  }
+  return result;
+};
+
 const StandardCard = ({ pa, onAction, isPending = true, onUploaded }) => {
+  const submittedDocs = filterStandardApprovalDocs(pa);
   const statusBadge = (() => {
     if (isPending) return <Badge className="bg-amber-100 text-amber-700 border border-amber-300 uppercase text-[10px] font-bold"><Clock className="h-3 w-3 mr-1 inline" />Pending</Badge>;
     if (pa.admin_decision === 'approved') return <Badge className="bg-emerald-100 text-emerald-700 border border-emerald-300 uppercase text-[10px] font-bold"><CheckCircle2 className="h-3 w-3 mr-1 inline" />Approved</Badge>;
@@ -403,33 +463,43 @@ const StandardCard = ({ pa, onAction, isPending = true, onUploaded }) => {
         <div><p className="text-xs text-slate-400">Age</p><p className="font-medium text-slate-700">{pa.client_age || 'N/A'}</p></div>
         <div><p className="text-xs text-slate-400">Country</p><p className="font-medium text-slate-700">{pa.country || 'N/A'}</p></div>
         <div><p className="text-xs text-slate-400">Pre-Assessment Fee</p><p className="font-medium text-slate-700">₹{pa.pre_assessment_fee || 0} {pa.fee_payment_status === 'paid' ? 'Paid' : 'Unpaid'}</p></div>
-        <div><p className="text-xs text-slate-400">Documents</p><p className="font-medium text-slate-700">{(pa.documents || []).length} uploaded</p></div>
+        <div><p className="text-xs text-slate-400">Documents</p><p className="font-medium text-slate-700">{submittedDocs.length} uploaded</p></div>
       </div>
 
-      {(pa.documents || []).length > 0 && (
+      {submittedDocs.length > 0 && (
         <div className="mb-3">
-          <p className="text-xs uppercase tracking-wider text-slate-500 font-bold mb-1.5">Submitted Documents ({pa.documents.length})</p>
+          <p className="text-xs uppercase tracking-wider text-slate-500 font-bold mb-1.5">Submitted Documents ({submittedDocs.length})</p>
           <div className="space-y-2">
-            {pa.documents.map(doc => (
-              <div key={doc.id} className="flex items-center justify-between bg-white border border-slate-200 rounded p-2.5">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="h-4 w-4 text-slate-400 flex-shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-700 truncate">{doc.file_name}</p>
-                    <p className="text-xs text-slate-400">
-                      {doc.document_type}
-                      {doc.uploaded_by_role === 'admin' && (
-                        <span className="ml-2 text-[10px] font-bold text-emerald-600 uppercase">· Uploaded by Admin</span>
-                      )}
-                    </p>
+            {submittedDocs.map(doc => {
+              const docName = doc.file_name || doc.name || 'Document';
+              const docType = (doc.document_type || doc.doc_type || 'document').replace(/_/g, ' ');
+              const sizeStr = doc.file_size ? ` · ${(doc.file_size / 1024).toFixed(1)} KB` : '';
+              const isPartnerReport = (doc.document_type || doc.doc_type || '').includes('report');
+              return (
+                <div key={doc.id} className="flex items-center justify-between bg-white border border-slate-200 rounded p-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="h-4 w-4 text-slate-400 flex-shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-700 truncate">{docName}</p>
+                      <p className="text-xs text-slate-400 capitalize">
+                        {docType}{sizeStr}
+                        {doc.uploaded_by_role === 'admin' ? (
+                          <span className="ml-2 text-[10px] font-bold text-emerald-600 uppercase">· Uploaded by Admin</span>
+                        ) : isPartnerReport ? (
+                          <span className="ml-2 text-[10px] font-bold text-teal-600 uppercase">· Partner Attached Report</span>
+                        ) : (
+                          <span className="ml-2 text-[10px] font-bold text-blue-600 uppercase">· Client Document</span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex gap-2 flex-shrink-0">
+                    <Button size="sm" variant="outline" onClick={() => viewDocument(pa.id, doc.id)}>View</Button>
+                    <Button size="sm" variant="outline" onClick={() => downloadDocument(pa.id, doc.id, docName)}>Save</Button>
                   </div>
                 </div>
-               <div className="flex gap-2 flex-shrink-0">
-                  <Button size="sm" variant="outline" onClick={() => viewDocument(pa.id, doc.id)}>View</Button>
-                  <Button size="sm" variant="outline" onClick={() => downloadDocument(pa.id, doc.id, doc.file_name)}>Save</Button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -529,15 +599,16 @@ export default function StandardApprovalsAdmin() {
         payload.suggested_assessing_authority_code = suggestedOcc.assessing_body;
       }
 
+      const targetId = pa.id || pa.pre_assessment_number || pa.custom_id || pa._id;
       await axios.put(
-        `${API}/pre-assessment/${pa.id}/review`,
+        `${API}/pre-assessment/${targetId}/review`,
         payload,
         getAuthHeader()
       );
       toast.success(`Pre-Assessment ${action === 'approve' ? 'approved' : 'rejected'} successfully`);
 
       // Instantly remove card from pending queue
-      setPending(prev => prev.filter(item => item.id !== pa.id));
+      setPending(prev => prev.filter(item => (item.id || item.pre_assessment_number) !== targetId));
       setDialog({ open: false, action: null, pa: null });
 
       // Refresh data

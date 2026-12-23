@@ -226,10 +226,9 @@ uploads/
 *.pdf
 backend/test_output_report.pdf
 backend/perplexity_invalid_output.json
-mongodb_bin/
-data/
-backend/venv/
-frontend/node_modules/
-.emergent/
+*.log
+backend.log
+frontend.log
 scratch/
+backend/scratch/
 

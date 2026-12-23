@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
 import DashboardShell from '@/components/DashboardShell';
@@ -20,6 +20,9 @@ const API = `${BACKEND_URL}/api`;
 
 export default function CompanyTargetExpenses() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const isGrowthPool = location.pathname.includes('growth-pool');
+  const activeSidebarTab = isGrowthPool ? 'hub-growth-pool' : 'nav-company-target';
   const currentUser = JSON.parse(localStorage.getItem('user') || '{}');
   const userRole = String(currentUser?.role || '').toLowerCase();
   const userRbacRole = String(currentUser?.rbac_role || '').toLowerCase();
@@ -448,7 +451,7 @@ export default function CompanyTargetExpenses() {
       groupLabel: 'Admin & HR',
       defaultOpen: true,
       items: [
-        { id: 'nav-company-target', icon: Target, label: 'Company Target & NRR', onClick: () => {} },
+        { id: 'nav-company-target', icon: Target, label: 'Company Target & NRR', onClick: () => navigate('/admin/company-target') },
         { id: 'nav-hr-analytics', icon: BarChart3, label: 'HR Analytics', onClick: () => navigate('/admin/hr/analytics') },
         { id: 'nav-leave-approvals', icon: CheckSquare, label: 'Leave Approvals', onClick: () => navigate('/portal/leave-approvals') },
         { id: 'nav-attendance-report', icon: Clock, label: 'Attendance Report', onClick: () => navigate('/admin/workforce-report') },
@@ -473,13 +476,22 @@ export default function CompanyTargetExpenses() {
   const isPolicyV11Mode = poolMode === 'policy_v1_1';
   const isAutoPoolMode = isNrrMode || isPolicyV11Mode;
   const policyCSummary = nrr.policy_c || poolDetail?.policy_c || {};
-  const targetNrr = Number(nrr.company_target_nrr ?? poolDetail?.company_target_nrr ?? 0);
-  const actualNrr = Number(nrr.actual_nrr ?? poolDetail?.effective_actual_nrr ?? 0);
-  const totalRevenue = Number(nrr.total_revenue ?? nrr.gross_collections ?? poolDetail?.effective_total_revenue ?? 0);
+  const partnerPayments = nrr.partner_payments || [];
+  const clientPayments = nrr.client_payments || [];
+  const refundsList = nrr.refunds_list || [];
+  const axisBankSummary = nrr.axis_bank_summary || {};
+
+  // Live Company Financial Calculations & Deductions
+  const actualClientGross = clientPayments.reduce((acc, p) => acc + (Number(p.gross_amount) || 0), 0);
   const liveTotalRevenue = Number(nrr.live_total_revenue ?? nrr.gross_collections ?? 0);
+  const grossCollections = actualClientGross > 0 ? actualClientGross : Number(nrr.live_total_revenue || nrr.gross_collections || liveTotalRevenue || 0);
+  const totalRevenue = grossCollections > 0 ? grossCollections : Number(nrr.total_revenue ?? nrr.gross_collections ?? poolDetail?.effective_total_revenue ?? 0);
   const refundsDeducted = Number(nrr.refunds_deducted ?? 0);
   const expData = nrr.expense_breakdown || {};
   const totalExpenses = Number(nrr.total_expenses ?? expData.total_expenses ?? poolDetail?.total_expenses ?? 0);
+
+  const targetNrr = Number(nrr.company_target_nrr ?? poolDetail?.company_target_nrr ?? 0);
+  const actualNrr = Number(nrr.actual_nrr ?? poolDetail?.effective_actual_nrr ?? 0);
   const netAchieved = Number(nrr.net_achieved_amount ?? Math.max(0, totalRevenue - refundsDeducted - totalExpenses));
   const sharePct = Number(nrr.nrr_pool_share_pct ?? poolDetail?.nrr_pool_share_pct ?? 10);
   const surplus = Number(nrr.surplus_nrr ?? Math.max(0, actualNrr - targetNrr));
@@ -488,17 +500,11 @@ export default function CompanyTargetExpenses() {
   const gateMet = Boolean(nrr.nrr_gate_met);
   const isLocked = Boolean(nrr.is_locked || ['finance_verified', 'approved', 'paid'].includes(poolDetail?.status));
 
-  // Live Company Financial Calculations & Deductions
-  const grossCollections = Number(nrr.gross_collections ?? liveTotalRevenue ?? 0);
   const totalGatewayCuts = Number(nrr.total_gateway_cuts ?? 0);
   const totalFeeCuts = Number(nrr.total_fee_cuts ?? 0);
   const totalGstOnFee = Number(nrr.total_gst_on_fee ?? nrr.total_gst_liability ?? 0);
   const actualNetRevenue = Number(nrr.actual_net_revenue_ex_gst ?? (grossCollections - totalGatewayCuts - refundsDeducted));
   const partnerInflows = Number(nrr.partner_payments_received ?? 0);
-  const partnerPayments = nrr.partner_payments || [];
-  const clientPayments = nrr.client_payments || [];
-  const refundsList = nrr.refunds_list || [];
-  const axisBankSummary = nrr.axis_bank_summary || {};
   const companyNetProfitLoss = Number(nrr.company_net_profit_loss ?? ((actualNetRevenue + partnerInflows) - totalExpenses));
   const isCompanyProfitable = companyNetProfitLoss >= 0;
 
@@ -539,8 +545,8 @@ export default function CompanyTargetExpenses() {
       user={currentUser}
       roleLabel="Admin Portal"
       navGroups={navGroups}
-      activeTab="nav-company-target"
-      pageTitle="Company Target & NRR"
+      activeTab={activeSidebarTab}
+      pageTitle={isGrowthPool ? 'Growth Pool (30:70)' : 'Company Target & NRR'}
       onLogout={() => { localStorage.removeItem('token'); localStorage.removeItem('user'); navigate('/'); }}
     >
       <div className="max-w-7xl mx-auto px-4 md:px-6 py-5 space-y-5" data-testid="company-target-expenses-page">
@@ -607,7 +613,11 @@ export default function CompanyTargetExpenses() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => navigate('/portal/growth-pool')}
+              onClick={() => {
+                const el = document.getElementById('quarterly-target-panel');
+                if (el) el.scrollIntoView({ behavior: 'smooth' });
+                else navigate('/admin/company-target');
+              }}
               className="h-9 text-xs font-semibold border-slate-300"
             >
               View Growth Pool (30:70) →
@@ -620,24 +630,24 @@ export default function CompanyTargetExpenses() {
         ) : (
           <>
             {/* Corporate Live Financial Health & Statutory P&L Banner */}
-            <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-700/80" data-testid="live-financial-pnl-strip">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-700/60">
+            <div className="bg-white text-slate-900 rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200" data-testid="live-financial-pnl-strip">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <div className="flex items-center gap-2.5">
-                  <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                  <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200">
                     <Landmark className="h-5 w-5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-black text-white">Live Company Financial Calculations &amp; Axis Bank Reconciliation</h2>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Live Auto-Reconciled</span>
+                      <h2 className="text-sm font-black text-slate-900">Live Company Financial Calculations &amp; Axis Bank Reconciliation</h2>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">Live Auto-Reconciled</span>
                     </div>
-                    <p className="text-[11px] text-slate-300 mt-0.5">
+                    <p className="text-[11px] text-slate-500 mt-0.5">
                       Deduplicating Client Collections • Exact Gateway Cut (2% MDR + 18% GST) • Net in Axis Bank Dombivali East • Partner Inflows
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <Badge className={`px-3 py-1 text-xs font-black uppercase tracking-wider shadow-xs ${isCompanyProfitable ? 'bg-emerald-500 text-slate-950' : 'bg-rose-500 text-white'}`}>
+                  <Badge className={`px-3 py-1 text-xs font-black uppercase tracking-wider shadow-2xs ${isCompanyProfitable ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'}`}>
                     {isCompanyProfitable ? '● Company Net Profit' : '● Company Net Deficit / Loss'}
                   </Badge>
                 </div>
@@ -645,54 +655,54 @@ export default function CompanyTargetExpenses() {
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5 pt-3.5">
                 {/* Gross Collections */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Gross Collections</div>
-                  <div className="text-base font-black font-mono text-white mt-1">₹{grossCollections.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{clientPayments.length} Client Txns</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Gross Collections</div>
+                  <div className="text-base font-black font-mono text-slate-900 mt-1">₹{grossCollections.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">{clientPayments.length} Client Txns</div>
                 </div>
 
                 {/* Gateway Cut (MDR + GST) */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Gateway Cut (MDR + GST)</div>
-                  <div className="text-base font-black font-mono text-rose-300 mt-1">−₹{totalGatewayCuts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Razorpay Fee &amp; GST</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-rose-600 uppercase tracking-wider">Gateway Cut (MDR + GST)</div>
+                  <div className="text-base font-black font-mono text-rose-600 mt-1">−₹{totalGatewayCuts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">Razorpay Fee &amp; GST</div>
                 </div>
 
                 {/* Client Refunds Deducted */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">Refunds Deducted</div>
-                  <div className="text-base font-black font-mono text-amber-300 mt-1">−₹{refundsDeducted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{refundsList.length} Approved Claim{refundsList.length === 1 ? '' : 's'}</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">Refunds Deducted</div>
+                  <div className="text-base font-black font-mono text-amber-600 mt-1">−₹{refundsDeducted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">{refundsList.length} Approved Claim{refundsList.length === 1 ? '' : 's'}</div>
                 </div>
 
                 {/* Actual Revenue (Net in Axis Bank minus Refunds) */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Actual Net Revenue</div>
-                  <div className="text-base font-black font-mono text-emerald-300 mt-1">₹{actualNetRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Net Inward − Refunds</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider">Actual Net Revenue</div>
+                  <div className="text-base font-black font-mono text-emerald-700 mt-1">₹{actualNetRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">Net Inward − Refunds</div>
                 </div>
 
                 {/* Partner Inflows */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-sky-400 uppercase tracking-wider">Partner Receipts</div>
-                  <div className="text-base font-black font-mono text-sky-300 mt-1">+₹{partnerInflows.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">{partnerPayments.length} Partner Inflows</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-sky-600 uppercase tracking-wider">Partner Receipts</div>
+                  <div className="text-base font-black font-mono text-sky-700 mt-1">+₹{partnerInflows.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">{partnerPayments.length} Partner Inflows</div>
                 </div>
 
                 {/* Total Automated Expenses */}
-                <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3">
-                  <div className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Automated Expenses</div>
-                  <div className="text-base font-black font-mono text-rose-300 mt-1">₹{totalExpenses.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Salaries, PF, Rent, Ops</div>
+                <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] font-bold text-rose-600 uppercase tracking-wider">Automated Expenses</div>
+                  <div className="text-base font-black font-mono text-rose-600 mt-1">₹{totalExpenses.toLocaleString()}</div>
+                  <div className="text-[10px] text-slate-500 font-mono mt-0.5">Salaries, PF, Rent, Ops</div>
                 </div>
 
                 {/* Actual Net Profit / Loss */}
-                <div className={`border rounded-xl p-3 ${isCompanyProfitable ? 'bg-emerald-950/50 border-emerald-500/60' : 'bg-rose-950/50 border-rose-500/60'}`}>
-                  <div className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">Net Profit / Loss</div>
-                  <div className={`text-base sm:text-lg font-black font-mono mt-1 ${isCompanyProfitable ? 'text-emerald-400' : 'text-rose-400'}`}>
+                <div className={`border rounded-xl p-3 ${isCompanyProfitable ? 'bg-emerald-50/90 border-emerald-300' : 'bg-rose-50/90 border-rose-300'}`}>
+                  <div className={`text-[10px] font-bold uppercase tracking-wider ${isCompanyProfitable ? 'text-emerald-800' : 'text-rose-800'}`}>Net Profit / Loss</div>
+                  <div className={`text-base sm:text-lg font-black font-mono mt-1 ${isCompanyProfitable ? 'text-emerald-700' : 'text-rose-700'}`}>
                     {isCompanyProfitable ? '+' : ''}₹{companyNetProfitLoss.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </div>
-                  <div className="text-[10px] text-slate-300 font-mono mt-0.5">
+                  <div className={`text-[10px] font-mono mt-0.5 ${isCompanyProfitable ? 'text-emerald-600' : 'text-rose-600'}`}>
                     {isCompanyProfitable ? 'Company Profitable' : 'Carried Forward Loss'}
                   </div>
                 </div>
@@ -741,7 +751,7 @@ export default function CompanyTargetExpenses() {
                   <>
                     <div className="text-lg font-black font-mono text-slate-900 mt-1">₹{totalRevenue.toLocaleString()}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
-                      {nrr.total_revenue_source === 'manual_override' ? 'Manual Entry' : `Live (${nrr.payment_count ?? 0} payments)`}
+                      {`Live (${clientPayments.length || nrr.payment_count || 0} payments)`}
                     </div>
                   </>
                 )}

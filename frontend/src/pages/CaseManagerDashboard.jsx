@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import DashboardShell from '@/components/DashboardShell';
+import { hasCaseManagerPortalAccess, isComplianceOrLegalUser } from '@/utils/complianceAccess';
 import InfoSheetEditor from '@/components/InfoSheetEditor';
 import ChatWidget from '@/components/ChatWidget';
 import WorkloadDashboard from '@/components/WorkloadDashboard';
@@ -18,7 +19,7 @@ import DocumentChecklist from '@/components/DocumentChecklist';
 import CreateTicket from '@/components/CreateTicket';
 import TicketSection from '@/components/TicketSection';
 import QuickActions from '@/components/QuickActions';
-import { Briefcase, FileText, CheckCircle, AlertCircle, LogOut, Download, Plus, Send, ArrowLeft, MessageSquare, Search, Filter, Clock, Eye, Menu, X, Lock, Calendar, AlertTriangle, User, ClipboardList, Zap, BookOpen, Star, ArrowRightLeft, Sparkles, Loader2, XCircle, CalendarClock, Calculator, Scan } from 'lucide-react';
+import { Briefcase, FileText, CheckCircle, AlertCircle, LogOut, Download, Plus, Send, ArrowLeft, MessageSquare, Search, Filter, Clock, Eye, Menu, X, Lock, Calendar, AlertTriangle, User, ClipboardList, Zap, BookOpen, Star, ArrowRightLeft, Sparkles, Loader2, XCircle, CalendarClock, Calculator, Scan, IndianRupee, Mail } from 'lucide-react';
 import BulkOperations from '@/pages/BulkOperations';
 import SLATracker from '@/pages/SLATracker';
 import CaseTransfer from '@/pages/CaseTransfer';
@@ -38,6 +39,7 @@ import FeeCalculator from '@/components/FeeCalculator';
 import DocumentExtractor from '@/components/DocumentExtractor';
 import CmEarningsWidget from '@/components/CmEarningsWidget';
 import CaseWorkspacePanel from '@/components/CaseWorkspacePanel';
+import TeamMailboxPanel from '@/components/TeamMailboxPanel';
 // import {
 //   Eye,
 //   Download,
@@ -89,6 +91,7 @@ const CaseManagerDashboard = () => {
   const [cmFieldValues, setCmFieldValues] = useState({});
   const [cmUploading, setCmUploading] = useState(null);
  const [stepDocuments, setStepDocuments] = useState([]);
+  const [caseSectionTab, setCaseSectionTab] = useState('workflow');
   const getAuthHeader = () => ({
     headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
   });
@@ -142,7 +145,8 @@ const CaseManagerDashboard = () => {
 
   useEffect(() => {
     const userData = JSON.parse(localStorage.getItem('user'));
-    if (!userData || userData.role !== 'case_manager') {
+    const isCaseManagerUser = hasCaseManagerPortalAccess(userData);
+    if (!isCaseManagerUser) {
       navigate('/');
       return;
     }
@@ -216,24 +220,28 @@ useEffect(() => {
 
 const loadCaseDetails = async (caseId) => {
   try {
-    await axios
-      .get(`${API}/step-documents/case/${caseId}`, getAuthHeader())
-      .catch(() => {});
-
-    const [caseRes, docsRes, intakeRes] = await Promise.all([
+    const [caseRes, docsRes, intakeRes, stepDocsRes] = await Promise.all([
       axios.get(`${API}/cases/${caseId}`, getAuthHeader()),
       axios.get(`${API}/documents/case/${caseId}`, getAuthHeader()),
-      axios.get(`${API}/intake-forms/case/${caseId}`, getAuthHeader())
+      axios.get(`${API}/intake-forms/case/${caseId}`, getAuthHeader()),
+      axios.get(`${API}/step-documents/case/${caseId}`, getAuthHeader()).catch(() => ({ data: { steps: [] } }))
     ]);
 
-    const stepDocsRes = await axios.get(
-      `${API}/step-documents/case/${caseId}`,
-      getAuthHeader()
-    );
+    const stepList = (caseRes.data?.steps && caseRes.data.steps.length > 0)
+      ? caseRes.data.steps
+      : (stepDocsRes.data?.steps || []);
+    
+    const enrichedCase = {
+      ...caseRes.data,
+      steps: stepList
+    };
 
     setStepDocuments(stepDocsRes.data?.steps || []);
-    setSelectedCase(caseRes.data);
-    setCaseDocuments(docsRes.data);
+    if (!selectedCase || selectedCase.id !== enrichedCase.id) {
+      setCaseSectionTab('workflow');
+    }
+    setSelectedCase(enrichedCase);
+    setCaseDocuments(docsRes.data || []);
     setCaseIntakeData(intakeRes.data);
     setCmFieldValues(intakeRes.data?.data || {});
   } catch (error) {
@@ -250,14 +258,19 @@ const loadCaseDetails = async (caseId) => {
 
   const handleUpdateStep = async (stepName, status, notes = '') => {
     try {
+      const targetCaseId = selectedCase?.id || selectedCase?.case_id;
       await axios.post(`${API}/cases/update-step`, {
-        case_id: selectedCase.id,
+        case_id: targetCaseId,
         step_name: stepName,
         status,
         notes
       }, getAuthHeader());
-      toast.success('Step updated!');
-      loadCaseDetails(selectedCase.id);
+      if (status === 'completed') {
+        toast.success(`🎉 Step "${stepName}" marked complete! Next step is now unlocked for the client.`);
+      } else {
+        toast.success('Step updated!');
+      }
+      await loadCaseDetails(targetCaseId);
       loadData();
     } catch (error) {
       const msg = error.response?.data?.detail || 'Failed to update step';
@@ -409,7 +422,13 @@ const loadCaseDetails = async (caseId) => {
     if (!selectedCase) return;
     setAiSuggesting(stepName);
     try {
-      const existingDocs = (selectedCase.steps?.find(s => s.step_name === stepName)?.required_documents || []).map(d => d.doc_name || d.name || '').filter(Boolean);
+      const stepClean = (stepName || '').replace(/^\d+[\.\s\-]+/, '').trim().toLowerCase();
+      const matchedStep = selectedCase.steps?.find(s => {
+        const sName = (s.step_name || '').trim().toLowerCase();
+        const sClean = sName.replace(/^\d+[\.\s\-]+/, '').trim();
+        return sName === (stepName || '').trim().toLowerCase() || sClean === stepClean;
+      });
+      const existingDocs = (matchedStep?.required_documents || []).map(d => d.doc_name || d.name || '').filter(Boolean);
       const res = await axios.post(`${API}/step-documents/ai-suggest-step-docs`, {
         product_name: selectedCase.product_name || '',
         step_name: stepName,
@@ -423,7 +442,7 @@ const loadCaseDetails = async (caseId) => {
       for (const s of suggestions) {
         try {
           await axios.post(`${API}/step-documents/request-step-doc`, {
-            case_id: selectedCase.id,
+            case_id: selectedCase.id || selectedCase.case_id,
             step_name: stepName,
             doc_name: s.doc_name,
             is_mandatory: s.is_mandatory !== false,
@@ -435,9 +454,9 @@ const loadCaseDetails = async (caseId) => {
           // Duplicate doc - skip silently
         }
       }
-      const sourceLabel = res.data.source === 'template' ? 'Official Template' : 'AI + Web Search';
-      toast.success(`${sourceLabel}: ${added} documents added to "${stepName}"!`, { duration: 5000 });
-      loadCaseDetails(selectedCase.id);
+      const sourceLabel = res.data.source === 'template' ? 'Official Template' : 'AI + Template';
+      toast.success(`${sourceLabel}: ${added > 0 ? added : suggestions.length} documents added to "${stepName}"!`, { duration: 5000 });
+      await loadCaseDetails(selectedCase.id || selectedCase.case_id);
     } catch (e) {
       toast.error(e.response?.data?.detail || 'AI suggestion failed');
     }
@@ -470,18 +489,22 @@ const loadCaseDetails = async (caseId) => {
     }
   };
 
-  const handleCMFieldUpload = async (stepName, field, file) => {
-    if (!file || !selectedCase) return;
+  const handleCMFieldUpload = async (stepName, field, filesInput) => {
+    if (!filesInput || !selectedCase) return;
+    const files = filesInput instanceof FileList || Array.isArray(filesInput)
+      ? Array.from(filesInput)
+      : [filesInput];
+    if (files.length === 0) return;
 
-    const uploadKey = `${stepName}-${field.key}`;
+    const docLabel = field.label || field.doc_name || field.name || 'Document';
+    const uploadKey = `${stepName}-${field.key || docLabel}`;
     setCmUploading(uploadKey);
 
     try {
       const formData = new FormData();
-
-      formData.append('file', file);
+      files.forEach((f) => formData.append('files', f));
       formData.append('case_id', selectedCase.id);
-      formData.append('document_type', field.label);
+      formData.append('document_type', docLabel);
       formData.append('step_name', stepName);
 
       await axios.post(
@@ -496,16 +519,19 @@ const loadCaseDetails = async (caseId) => {
         }
       );
 
-      toast.success(`${field.label} uploaded!`);
+      toast.success(
+        files.length > 1
+          ? `${files.length} files uploaded for ${docLabel}!`
+          : `${docLabel} uploaded!`
+      );
 
       await loadCaseDetails(selectedCase.id);
       await loadData();
 
     } catch (error) {
       console.error('CM upload error:', error);
-
       toast.error(
-        error.response?.data?.detail || 'Failed to upload document'
+        error.response?.data?.detail || 'Failed to upload document(s)'
       );
     } finally {
       setCmUploading(null);
@@ -514,17 +540,26 @@ const loadCaseDetails = async (caseId) => {
 
   const downloadDocument = async (docId, filename) => {
     try {
-      const response = await axios.get(`${API}/documents/download/${docId}`, {
-        ...getAuthHeader(),
-        responseType: 'blob'
-      });
+      let response;
+      try {
+        response = await axios.get(`${API}/documents/download/${docId}`, {
+          ...getAuthHeader(),
+          responseType: 'blob'
+        });
+      } catch (err) {
+        response = await axios.get(`${API}/documents/view/${docId}`, {
+          ...getAuthHeader(),
+          responseType: 'blob'
+        });
+      }
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', filename);
+      link.setAttribute('download', filename || 'document.pdf');
       document.body.appendChild(link);
       link.click();
       link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 60000);
       toast.success('Document downloaded');
     } catch (error) {
       toast.error('Failed to download document');
@@ -583,7 +618,7 @@ const loadCaseDetails = async (caseId) => {
     }));
   };
 
-  // View document in new tab with ephemeral watermarking
+  // View document in new tab
   const viewDocument = async (fileId, filename) => {
     try {
       if (selectedCase?.id) {
@@ -594,9 +629,9 @@ const loadCaseDetails = async (caseId) => {
             getAuthHeader()
           );
           if (tokRes.data?.preview_url) {
-            toast.info('Opening secure watermarked document preview...');
+            toast.info('Opening document preview...');
             const previewUrl = `${BACKEND_URL}${tokRes.data.preview_url}`;
-            window.open(previewUrl, '_blank');
+            window.open(previewUrl, '_blank', 'noopener,noreferrer');
             return;
           }
         } catch (e) {
@@ -604,16 +639,27 @@ const loadCaseDetails = async (caseId) => {
         }
       }
       toast.info('Opening document...');
-      const response = await axios.get(`${API}/documents/view/${fileId}`, {
-        ...getAuthHeader(),
-        responseType: 'blob'
-      });
+      let response;
+      try {
+        response = await axios.get(`${API}/documents/view/${fileId}`, {
+          ...getAuthHeader(),
+          responseType: 'blob'
+        });
+      } catch (err) {
+        response = await axios.get(`${API}/documents/download/${fileId}`, {
+          ...getAuthHeader(),
+          responseType: 'blob'
+        });
+      }
 
+      // Get the content type from response or guess from filename
       const contentType = response.headers['content-type'] || 'application/pdf';
       const blob = new Blob([response.data], { type: contentType });
       const blobUrl = window.URL.createObjectURL(blob);
 
+      // Open in new tab
       window.open(blobUrl, '_blank');
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60000);
     } catch (error) {
       console.error('View error:', error);
       toast.error('Failed to open document');
@@ -649,10 +695,12 @@ const loadCaseDetails = async (caseId) => {
   const navGroups = [
     { id: 'dashboard', icon: Briefcase, label: 'Dashboard', onClick: () => { setActiveTab('dashboard'); setSelectedCase(null); setInfoSheetCaseId(null); } },
     {
-      groupLabel: 'Case Management',
+      groupLabel: 'Cases',
       defaultOpen: true,
       items: [
+        { id: 'dashboard', icon: Briefcase, label: 'Overview', onClick: () => { setActiveTab('dashboard'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'cases', icon: FileText, label: 'My Cases', onClick: () => { setActiveTab('cases'); setSelectedCase(null); setInfoSheetCaseId(null); } },
+        { id: 'earnings', icon: IndianRupee, label: 'My Earnings & Commission', onClick: () => { setActiveTab('earnings'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'smart-workload', icon: AlertCircle, label: 'Smart Workload', onClick: () => { setActiveTab('smart-workload'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'pending-review', icon: AlertCircle, label: 'Pending Review', badge: pendingReviewCount, onClick: () => { setActiveTab('pending-review'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'batch-ops', icon: Zap, label: 'Batch Operations', onClick: () => { setActiveTab('batch-ops'); setSelectedCase(null); setInfoSheetCaseId(null); } },
@@ -665,6 +713,7 @@ const loadCaseDetails = async (caseId) => {
       groupLabel: 'Communication',
       defaultOpen: true,
       items: [
+        { id: 'team-mailbox', icon: Mail, label: 'Team Mailbox & My Today', onClick: () => { setActiveTab('team-mailbox'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'communication-hub', icon: Send, label: 'Client Messages', onClick: () => { setActiveTab('communication-hub'); setSelectedCase(null); setInfoSheetCaseId(null); } },
         { id: 'tickets', icon: MessageSquare, label: 'Support Tickets', onClick: () => { setActiveTab('tickets'); setSelectedCase(null); setInfoSheetCaseId(null); } },
       ]
@@ -674,6 +723,7 @@ const loadCaseDetails = async (caseId) => {
       defaultOpen: true,
       items: [
         { id: 'documents', icon: Download, label: 'All Documents', onClick: () => { setActiveTab('documents'); setSelectedCase(null); setInfoSheetCaseId(null); } },
+        { id: 'product-master', icon: BookOpen, label: 'Product Master & Checklists', onClick: () => navigate('/admin/product-master') },
         { id: 'step-docs', icon: FileText, label: 'Step Documents', onClick: () => { setActiveTab('step-docs'); setInfoSheetCaseId(null); } },
         { id: 'deadlines', icon: CalendarClock, label: 'Deadlines & SLA', onClick: () => { setActiveTab('deadlines'); setInfoSheetCaseId(null); } },
         { id: 'case-intake', icon: ClipboardList, label: 'Case Intake', onClick: () => { setActiveTab('case-intake'); setInfoSheetCaseId(null); } },
@@ -707,12 +757,30 @@ const loadCaseDetails = async (caseId) => {
       'knowledge-base': 'Knowledge Base', surveys: 'Survey Stats', appointments: 'Appointments',
       'canned-responses': 'Canned Responses',
       'smart-workload': 'Smart Workload',
+      'team-mailbox': 'Team Mailbox, Triage & My Today',
       'communication-hub': 'Client Communication Hub',
       'batch-ops': 'Batch Case Operations',
       'step-docs': 'Step Documents',
     };
     return titles[activeTab] || 'Dashboard';
   };
+
+  // Effective temporary grant permissions for currently opened case
+  const isTempGrant = Boolean(selectedCase?.access_via_temporary_grant);
+  const tempPerms = selectedCase?.temporary_grant_permissions || [];
+  const tempScope = selectedCase?.temporary_grant_resource_scope || 'case';
+  const isDocsOnlyGrant = isTempGrant && (
+    tempScope === 'documents' ||
+    (tempPerms.length > 0 && tempPerms.every((p) => p.startsWith('document.')))
+  );
+  const canDownloadDoc = !isTempGrant || tempPerms.includes('document.download') || tempPerms.includes('*');
+  const canPreviewDoc = !isTempGrant || tempPerms.includes('document.preview') || tempPerms.includes('*');
+  const canUploadDoc = !isTempGrant || tempPerms.includes('document.upload') || tempPerms.includes('*');
+  const canUpdateCase = !isTempGrant || tempPerms.includes('case.update') || tempPerms.includes('*');
+  const effectiveCaseSectionTab =
+    isDocsOnlyGrant && (caseSectionTab === 'info-sheet' || (!canUploadDoc && caseSectionTab === 'workflow'))
+      ? 'documents'
+      : caseSectionTab;
 
   return (
     <DashboardShell
@@ -726,9 +794,25 @@ const loadCaseDetails = async (caseId) => {
         if (selectedCase) { setSelectedCase(null); setActiveTab('cases'); }
         else if (infoSheetCaseId) { setInfoSheetCaseId(null); }
       }}
-      headerActions={selectedCase && (
-        <CreateTicket caseId={selectedCase.id} clientId={selectedCase.client_id} clientName={selectedCase.client_name} restrictToClient={true} />
-      )}
+      headerActions={
+        <div className="flex items-center gap-2">
+          {isComplianceOrLegalUser(user) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate('/portal/welcome')}
+              className="gap-1.5 text-slate-700"
+              data-testid="back-to-employee-portal-btn"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Employee Portal
+            </Button>
+          )}
+          {selectedCase && (
+            <CreateTicket caseId={selectedCase.id} clientId={selectedCase.client_id} clientName={selectedCase.client_name} restrictToClient={true} />
+          )}
+        </div>
+      }
       onNotificationClick={handleNotificationClick}
       onLogout={handleLogout}
     >
@@ -744,6 +828,12 @@ const loadCaseDetails = async (caseId) => {
         </div>
       )}
 
+      {activeTab === 'earnings' && (
+        <div className="space-y-4" data-testid="cm-earnings-tab">
+          <CmEarningsWidget />
+        </div>
+      )}
+
       {activeTab === 'cases' && !selectedCase && (
         <div className="space-y-4" data-testid="cases-list">
           {cases.map((caseItem) => (
@@ -755,11 +845,31 @@ const loadCaseDetails = async (caseId) => {
             >
               <div className="flex justify-between items-start">
                 <div>
-                  <h3 className="text-lg font-semibold text-gray-900">{caseItem.case_id}</h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-semibold text-gray-900">{caseItem.case_id}</h3>
+                    {caseItem.access_via_temporary_grant && (
+                      <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs">
+                        Temporary Access Grant
+                      </Badge>
+                    )}
+                  </div>
                   <p className="text-sm text-slate-600 mt-1">Client: {caseItem.client_name}</p>
                   <p className="text-sm text-slate-600">{caseItem.client_email}</p>
                   <p className="text-sm text-slate-600 mt-2">Product: {caseItem.product_name}</p>
                   <p className="text-sm text-slate-500">Partner: {caseItem.partner_name}</p>
+                  {caseItem.access_via_temporary_grant && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-emerald-800">
+                      <span>Granted by {caseItem.temporary_grant_granted_by}</span>
+                      {caseItem.temporary_grant_expires_at && (
+                        <span>· Expires {new Date(caseItem.temporary_grant_expires_at).toLocaleString()}</span>
+                      )}
+                      {(caseItem.temporary_grant_permissions || []).map((perm) => (
+                        <span key={perm} className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-mono text-[10px]">
+                          {perm}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="text-right">
                   {getStatusBadge('in_progress')}
@@ -773,14 +883,45 @@ const loadCaseDetails = async (caseId) => {
 
       {selectedCase && (
         <div className="space-y-6">
+          {isTempGrant && (
+            <Card className="p-4 border-emerald-200 bg-emerald-50">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold text-emerald-900 text-sm">
+                    Temporary Access Grant{isDocsOnlyGrant ? ' — Documents Only' : ''}
+                  </div>
+                  <div className="text-xs text-emerald-800 mt-0.5">
+                    Granted by <strong>{selectedCase.temporary_grant_granted_by}</strong>
+                    {selectedCase.temporary_grant_expires_at && (
+                      <> · Expires {new Date(selectedCase.temporary_grant_expires_at).toLocaleString()}</>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {tempPerms.map((perm) => (
+                    <Badge key={perm} className="bg-white text-emerald-800 border border-emerald-300 font-mono text-[11px]">
+                      {perm}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            </Card>
+          )}
+
           <Card className="p-6">
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h3 className="text-lg font-semibold text-gray-900">Case Information</h3>
               </div>
+              {!isDocsOnlyGrant && canUpdateCase && (
               <div className="flex gap-2">
                 <Button
-                  onClick={() => { setInfoSheetCaseId(selectedCase.id); setActiveTab('info-sheets'); }}
+                  onClick={() => {
+                    setCaseSectionTab('info-sheet');
+                    setTimeout(() => {
+                      document.getElementById('case-info-sheet-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 50);
+                  }}
                   size="sm"
                   variant="outline"
                   data-testid="info-sheet-btn"
@@ -822,6 +963,7 @@ const loadCaseDetails = async (caseId) => {
                   Request Additional Document
                 </Button>
               </div>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -843,21 +985,90 @@ const loadCaseDetails = async (caseId) => {
             </div>
           </Card>
 
-          {/* Phase 5 — Secure Case-Centred Workspace Panel */}
-          <CaseWorkspacePanel
-            caseData={selectedCase}
-            onUpdate={() => loadCaseDetails(selectedCase.id)}
-          />
+          {/* Phase 5 — Secure Case-Centred Workspace Panel (hidden for Documents-Only temporary grants) */}
+          {!isDocsOnlyGrant && (
+            <CaseWorkspacePanel
+              caseData={selectedCase}
+              onUpdate={() => loadCaseDetails(selectedCase.id)}
+            />
+          )}
 
+          {/* Quick Section Tabs above Workflow Steps (Workflow Steps | Info Sheet | Documents | Remarks | Case Timeline) */}
+          <Card className="px-4 pt-1 pb-0">
+            <div className="flex border-b border-slate-200 gap-1 overflow-x-auto pb-px" data-testid="case-section-tabs">
+              {[
+                ...((!isDocsOnlyGrant || canUploadDoc)
+                  ? [{
+                      key: 'workflow',
+                      label: 'Workflow Steps',
+                      icon: ClipboardList,
+                      count: ((selectedCase.steps && selectedCase.steps.length > 0) ? selectedCase.steps : stepDocuments)?.length || 0,
+                    }]
+                  : []),
+                ...(!isDocsOnlyGrant
+                  ? [{
+                      key: 'info-sheet',
+                      label: 'Info Sheet',
+                      icon: User,
+                      count: null,
+                    }]
+                  : []),
+                {
+                  key: 'documents',
+                  label: 'Documents',
+                  icon: FileText,
+                  count: caseDocuments.length,
+                },
+                {
+                  key: 'remarks',
+                  label: 'Remarks',
+                  icon: MessageSquare,
+                  count: selectedCase.remarks_count || 0,
+                },
+                {
+                  key: 'timeline',
+                  label: 'Case Timeline',
+                  icon: Clock,
+                  count: null,
+                },
+              ].map((tab) => {
+                const TabIcon = tab.icon;
+                const isActive = effectiveCaseSectionTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setCaseSectionTab(tab.key)}
+                    data-testid={`case-tab-${tab.key}`}
+                    className={`flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-all whitespace-nowrap ${
+                      isActive
+                        ? 'border-[#1F4D44] text-[#1F4D44] bg-emerald-50/40 rounded-t'
+                        : 'border-transparent text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <TabIcon className="h-4 w-4" />
+                    {tab.label}
+                    {tab.count !== null && (
+                      <Badge variant="secondary" className="ml-1 text-xs px-1.5 py-0">
+                        {tab.count}
+                      </Badge>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+
+          {effectiveCaseSectionTab === 'workflow' && (!isDocsOnlyGrant || canUploadDoc) && (
           <Card className="p-6">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-lg font-semibold text-gray-900">Workflow Steps</h3>
-              {canCustomizeWorkflow && (
+              {canCustomizeWorkflow && !isTempGrant && (
                 <Badge className="bg-green-100 text-green-700">Customization Enabled</Badge>
               )}
             </div>
             <div className="space-y-4" data-testid="workflow-steps">
-              {selectedCase.steps && selectedCase.steps.map((step, index) => {
+              {(((selectedCase.steps && selectedCase.steps.length > 0) ? selectedCase.steps : stepDocuments) || []).map((step, index, arr) => {
                 const stepDocData = stepDocuments.find(
   (item) =>
     item.step_name?.trim().toLowerCase() ===
@@ -865,20 +1076,31 @@ const loadCaseDetails = async (caseId) => {
 );
 
 const workflowDocuments = stepDocData?.documents || [];
-                const prevCompleted = index === 0 || selectedCase.steps.slice(0, index).every(s => s.status === 'completed');
-                const isLocked = !prevCompleted && index > 0;
+                const prevCompleted = index === 0 || arr.slice(0, index).every(s => s.status === 'completed');
+                const isLocked = step.is_locked !== undefined ? step.is_locked : (!prevCompleted && index > 0);
                 const isCompleted = step.status === 'completed';
 
                 return (
-                  <div key={index} className={`border rounded-lg p-4 ${isLocked ? 'opacity-50 bg-slate-50' : ''} ${isCompleted ? 'border-emerald-200 bg-emerald-50/30' : ''}`}>
+                  <div key={index} className={`border rounded-lg p-4 ${isLocked ? 'opacity-70 bg-slate-50' : ''} ${isCompleted ? 'border-emerald-200 bg-emerald-50/30' : ''}`}>
                     <div className="flex justify-between items-start mb-3">
                       <div className="flex-1">
-                        <h4 className="font-semibold text-gray-900 flex items-center gap-2">
-                          {isLocked && <Lock className="h-4 w-4 text-slate-400" />}
-                          {isCompleted && <CheckCircle className="h-4 w-4 text-emerald-500" />}
-                          {step.step_order}. {step.step_name}
-                        </h4>
-                        {isLocked && <p className="text-xs text-red-500 mt-1">Complete previous step first</p>}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="font-semibold text-gray-900 flex items-center gap-2">
+                            {isLocked && <Lock className="h-4 w-4 text-amber-600" />}
+                            {isCompleted && <CheckCircle className="h-4 w-4 text-emerald-500" />}
+                            {step.step_order}. {step.step_name}
+                          </h4>
+                          {isLocked ? (
+                            <Badge className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1">
+                              <Lock className="h-2.5 w-2.5 text-amber-600" /> Client: Locked
+                            </Badge>
+                          ) : (
+                            <Badge className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              Client: Unlocked
+                            </Badge>
+                          )}
+                        </div>
+                        {isLocked && <p className="text-xs text-amber-700 mt-1">Locked for client until previous step is completed</p>}
                         {step.notes && <p className="text-sm text-slate-600 mt-1">{step.notes}</p>}
 
                         {/* STEP DOCUMENTS FROM WORKFLOW BUILDER */}
@@ -918,198 +1140,317 @@ const workflowDocuments = stepDocData?.documents || [];
         filledBy === 'cm' ||
         filledBy === 'both';
         const fieldType = (
-  doc.field_type ||
-  doc.type ||
-  'file'
-).toLowerCase();
+          doc.field_type ||
+          doc.type ||
+          'file'
+        ).toLowerCase();
 
-const fieldKey = doc.key || `document-${step.id}-${docIndex}`;
+        const fieldKey = doc.key || `document-${step.id}-${docIndex}`;
 
-      const uploadedDoc = (caseDocuments || []).find((caseDoc) => {
-        const documentType = (
-          caseDoc.document_type || ''
-        ).trim().toLowerCase();
+        const matchingDocs = (caseDocuments || []).filter((caseDoc) => {
+          const documentType = (
+            caseDoc.document_type || ''
+          ).trim().toLowerCase();
+          const docNameClean = docName.trim().toLowerCase();
+          const stepMatch =
+            !caseDoc.step_name ||
+            caseDoc.step_name.trim().toLowerCase() ===
+              (step.step_name || '').trim().toLowerCase();
 
-        return documentType === docName.trim().toLowerCase();
-      });
+          return (
+            documentType === docNameClean ||
+            (stepMatch &&
+              (documentType.includes(docNameClean) ||
+                docNameClean.includes(documentType)))
+          );
+        });
+        const hasUploaded = matchingDocs.length > 0;
 
-      return (
-        <div
-          key={doc.id || docIndex}
-          className="flex items-center justify-between gap-4 border border-slate-200 rounded-lg p-4 bg-white"
+        return (
+          <div
+            key={doc.id || docIndex}
+            className={`border rounded-lg p-4 transition-colors ${
+              hasUploaded
+                ? matchingDocs.every((d) => d.status === 'approved')
+                  ? 'bg-emerald-50/40 border-emerald-200'
+                  : matchingDocs.some((d) => d.status === 'rejected')
+                  ? 'bg-red-50/40 border-red-200'
+                  : matchingDocs.some((d) => d.status === 'revision_required')
+                  ? 'bg-amber-50/40 border-amber-200'
+                  : 'bg-blue-50/30 border-blue-200'
+                : 'border-slate-200 bg-white'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row items-start justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-semibold text-slate-800">
+                    {docName}
+                  </p>
+                  {typeof doc !== 'string' && (doc.is_mandatory || doc.required) && (
+                    <Badge className="text-[9px] bg-red-100 text-red-700">
+                      Required
+                    </Badge>
+                  )}
+                  {(fieldType === 'info_sheet' || docName.toLowerCase().includes('information sheet')) && (
+                    (doc.uploaded || selectedCase?.has_information_sheet || selectedCase?.info_sheet_status === 'submitted') ? (
+                      <Badge className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold">
+                        ✓ Completed by Client
+                      </Badge>
+                    ) : (
+                      <Badge className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                        Pending Client Submission
+                      </Badge>
+                    )
+                  )}
+                  {hasUploaded && (
+                    <Badge className="text-[10px] bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                      📄 {matchingDocs.length} {matchingDocs.length === 1 ? 'File' : 'Files'} Uploaded
+                    </Badge>
+                  )}
+                  {filledBy === 'client' && (
+                    <Badge
+                      variant="outline"
+                      className="text-xs text-blue-600 border-blue-200 bg-blue-50"
+                    >
+                      Filled by Client
+                    </Badge>
+                  )}
+                  {filledBy === 'cm' && (
+                    <Badge
+                      variant="outline"
+                      className="text-xs text-purple-600 border-purple-200 bg-purple-50"
+                    >
+                      CM Only
+                    </Badge>
+                  )}
+                  {filledBy === 'both' && (
+                    <Badge
+                      variant="outline"
+                      className="text-xs text-emerald-600 border-emerald-200 bg-emerald-50"
+                    >
+                      Client or CM
+                    </Badge>
+                  )}
+                </div>
 
-        >
-          <div>
-            <p className="text-sm font-medium text-slate-800">
-              {docName}
-            </p>
+                {/* LIST OF ALL UPLOADED FILES FOR THIS REQUIREMENT */}
+                {hasUploaded ? (
+                  <div className="mt-2.5 space-y-2">
+                    {matchingDocs.map((uDoc, uIdx) => (
+                      <div
+                        key={uDoc.id || uIdx}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between p-2.5 rounded-md bg-white border border-slate-200 hover:border-slate-300 gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs text-slate-800 font-medium flex items-center gap-1.5 truncate">
+                            <FileText className="h-3.5 w-3.5 text-[#2a777a] shrink-0" />
+                            <span className="truncate font-semibold">{uDoc.filename}</span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            Uploaded by {uDoc.uploader_name || 'Client'} on {formatDate(uDoc.uploaded_at)}
+                          </p>
+                          {uDoc.review_comment && (
+                            <p className="text-xs mt-1 text-slate-600 bg-slate-50 p-1.5 rounded border border-slate-200">
+                              <span className="font-medium">Review note ({uDoc.reviewer_name || 'CM'}):</span> {uDoc.review_comment}
+                            </p>
+                          )}
+                        </div>
 
-            {typeof doc !== 'string' && doc.description && (
-              <p className="text-xs text-slate-500 mt-1">
-                {doc.description}
-              </p>
-            )}
+                        <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                          {getStatusBadge(uDoc.status || 'pending')}
 
-            <div className="flex items-center gap-2 mt-2">
-              {filledBy === 'client' && (
-                <Badge
-                  variant="outline"
-                  className="text-xs text-blue-600 border-blue-200 bg-blue-50"
-                >
-                  Filled by Client
-                </Badge>
-              )}
+                          {canPreviewDoc && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs flex items-center gap-1 px-2 border-slate-300 hover:bg-slate-50"
+                            onClick={() => viewDocument(uDoc.id || uDoc.file_id, uDoc.filename)}
+                            data-testid={`view-case-doc-${uDoc.id}`}
+                          >
+                            <Eye className="h-3.5 w-3.5 text-slate-500" />
+                            <span className="hidden md:inline">View</span>
+                          </Button>
+                          )}
 
-              {filledBy === 'cm' && (
-                <Badge
-                  variant="outline"
-                  className="text-xs text-purple-600 border-purple-200 bg-purple-50"
-                >
-                  CM Only
-                </Badge>
-              )}
+                          {canDownloadDoc && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 w-7 p-0 border-slate-300 hover:bg-slate-50"
+                            onClick={() => downloadDocument(uDoc.id || uDoc.file_id, uDoc.filename)}
+                            data-testid={`download-case-doc-${uDoc.id}`}
+                            title="Download"
+                          >
+                            <Download className="h-3.5 w-3.5 text-slate-500" />
+                          </Button>
+                          )}
 
-              {filledBy === 'both' && (
-                <Badge
-                  variant="outline"
-                  className="text-xs text-emerald-600 border-emerald-200 bg-emerald-50"
-                >
-                  Client or CM
-                </Badge>
-              )}
-            </div>
-          </div>
-
-          <div>
-            {uploadedDoc ? (
-              <Badge className="bg-emerald-600">
-                Uploaded
-              </Badge>
-                      ) : canCMFill ? (
-              <div className="flex justify-end items-center min-w-[160px]">
-                {(fieldType === 'file' || fieldType === 'file_upload') && (
-                  <label className="cursor-pointer">
-                    <input
-                      type="file"
-                      className="hidden"
-                      accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-
-                        if (file) {
-                          handleCMFieldUpload(
-                            step.step_name,
-                            doc,
-                            file
-                          );
-                        }
-
-                        e.target.value = '';
-                      }}
-                    />
-
-                    <span className="inline-flex items-center gap-2 bg-[#2a777a] hover:bg-[#236466] text-white text-xs px-3 py-2 rounded-md">
-                      {cmUploading === `${step.step_name}-${doc.key}` ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Plus className="h-4 w-4" />
-                      )}
-
-                      Upload
-                    </span>
-                  </label>
+                          {!isDocsOnlyGrant && canUpdateCase && (
+                          <Button
+                            size="sm"
+                            className="h-7 text-xs bg-[#2a777a] hover:bg-[#236466] text-white flex items-center gap-1 px-2.5 shadow-2xs"
+                            onClick={() =>
+                              setReviewDialog({
+                                open: true,
+                                document: uDoc,
+                                status: uDoc.status || '',
+                                comment: uDoc.review_comment || ''
+                              })
+                            }
+                            data-testid={`review-doc-${uDoc.id}`}
+                          >
+                            Review
+                          </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  typeof doc !== 'string' && doc.description && (
+                    <p className="text-xs text-slate-500 mt-1">
+                      {doc.description}
+                    </p>
+                  )
                 )}
+              </div>
 
-                {fieldType === 'text' && (
-                  <Input
-                    value={cmFieldValues[fieldKey] || ''}
-                    placeholder={doc.placeholder || docName}
-                    onChange={(e) =>
-                      setCmFieldValues((prev) => ({
-                        ...prev,
-                        [fieldKey]: e.target.value
-                      }))
-                    }
-                  />
-                )}
-
-                {(fieldType === 'textarea' ||
-                  fieldType === 'long_text') && (
-                  <Textarea
-                    value={cmFieldValues[fieldKey] || ''}
-                    placeholder={doc.placeholder || docName}
-                    onChange={(e) =>
-                      setCmFieldValues((prev) => ({
-                        ...prev,
-                        [fieldKey]: e.target.value
-                      }))
-                    }
-                  />
-                )}
-
-                {fieldType === 'date' && (
-                  <Input
-                    type="date"
-                    value={cmFieldValues[fieldKey] || ''}
-                    onChange={(e) =>
-                      setCmFieldValues((prev) => ({
-                        ...prev,
-                        [fieldKey]: e.target.value
-                      }))
-                    }
-                  />
-                )}
-
-                {(fieldType === 'select' ||
-                  fieldType === 'dropdown') && (
-                  <Select
-                    value={cmFieldValues[fieldKey] || ''}
-                    onValueChange={(value) =>
-                      setCmFieldValues((prev) => ({
-                        ...prev,
-                        [fieldKey]: value
-                      }))
-                    }
+              {/* CM Upload Button or Info Sheet View Button */}
+              {(fieldType === 'info_sheet' || docName.toLowerCase().includes('information sheet')) ? (
+                <div className="shrink-0 flex items-center justify-end">
+                  <Button
+                    size="sm"
+                    className="h-8 text-xs bg-[#2a777a] hover:bg-[#236466] text-white flex items-center gap-1.5 px-3 font-semibold shadow-xs cursor-pointer"
+                    onClick={() => {
+                      setCaseSectionTab('info-sheet');
+                      setTimeout(() => {
+                        document.getElementById('case-info-sheet-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }, 50);
+                    }}
+                    data-testid="cm-view-info-sheet-btn"
                   >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select option" />
-                    </SelectTrigger>
+                    <FileText className="h-3.5 w-3.5" />
+                    View Information Sheet
+                  </Button>
+                </div>
+              ) : (canCMFill || fieldType === 'file' || fieldType === 'file_upload') ? (
+                <div className="shrink-0 flex items-center justify-end">
+                  {(fieldType === 'file' || fieldType === 'file_upload') && (
+                    <label className="cursor-pointer">
+                      <input
+                        type="file"
+                        multiple
+                        className="hidden"
+                        accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+                        onChange={(e) => {
+                          if (e.target.files && e.target.files.length > 0) {
+                            handleCMFieldUpload(
+                              step.step_name,
+                              doc,
+                              e.target.files
+                            );
+                          }
+                          e.target.value = '';
+                        }}
+                      />
 
-                    <SelectContent>
-                      {(doc.options || []).map(
-                        (option, optionIndex) => {
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-md font-semibold transition-colors cursor-pointer shadow-xs ${
+                          hasUploaded
+                            ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300'
+                            : 'bg-[#2a777a] hover:bg-[#236466] text-white'
+                        }`}
+                      >
+                        {cmUploading === `${step.step_name}-${doc.key || docName}` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
+                        )}
+                        {hasUploaded ? '+ Upload More' : '+ Upload File(s)'}
+                      </span>
+                    </label>
+                  )}
+
+                  {fieldType === 'text' && (
+                    <Input
+                      value={cmFieldValues[fieldKey] || ''}
+                      placeholder={doc.placeholder || docName}
+                      onChange={(e) =>
+                        setCmFieldValues((prev) => ({
+                          ...prev,
+                          [fieldKey]: e.target.value,
+                        }))
+                      }
+                    />
+                  )}
+
+                  {(fieldType === 'textarea' || fieldType === 'long_text') && (
+                    <Textarea
+                      value={cmFieldValues[fieldKey] || ''}
+                      placeholder={doc.placeholder || docName}
+                      onChange={(e) =>
+                        setCmFieldValues((prev) => ({
+                          ...prev,
+                          [fieldKey]: e.target.value,
+                        }))
+                      }
+                    />
+                  )}
+
+                  {fieldType === 'date' && (
+                    <Input
+                      type="date"
+                      value={cmFieldValues[fieldKey] || ''}
+                      onChange={(e) =>
+                        setCmFieldValues((prev) => ({
+                          ...prev,
+                          [fieldKey]: e.target.value,
+                        }))
+                      }
+                    />
+                  )}
+
+                  {(fieldType === 'select' || fieldType === 'dropdown') && (
+                    <Select
+                      value={cmFieldValues[fieldKey] || ''}
+                      onValueChange={(value) =>
+                        setCmFieldValues((prev) => ({
+                          ...prev,
+                          [fieldKey]: value,
+                        }))
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select option" />
+                      </SelectTrigger>
+
+                      <SelectContent>
+                        {(doc.options || []).map((option, optionIndex) => {
                           const value =
-                            typeof option === 'string'
-                              ? option
-                              : option.value;
-
+                            typeof option === 'string' ? option : option.value;
                           const label =
-                            typeof option === 'string'
-                              ? option
-                              : option.label;
+                            typeof option === 'string' ? option : option.label;
 
                           return (
-                            <SelectItem
-                              key={optionIndex}
-                              value={value}
-                            >
+                            <SelectItem key={optionIndex} value={value}>
                               {label}
                             </SelectItem>
                           );
-                        }
-                      )}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-            ) : (
-              <span className="text-xs text-slate-500 font-medium">
-                Filled by Client
-              </span>
-            )}
+                        })}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
+              ) : (
+                <span className="text-xs text-slate-500 font-medium shrink-0">
+                  Filled by Client
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-      );
+        );
     })}
   </div>
 )}
@@ -1266,32 +1607,29 @@ const fieldValue = cmFieldValues[fieldKey] || '';
         <label className="cursor-pointer">
           <input
             type="file"
+            multiple
             className="hidden"
             accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
             onChange={(e) => {
-              const file = e.target.files?.[0];
-
-              if (file) {
+              if (e.target.files && e.target.files.length > 0) {
                 handleCMFieldUpload(
                   step.step_name,
                   field,
-                  file
+                  e.target.files
                 );
               }
-
               e.target.value = '';
             }}
           />
 
-          <span className="inline-flex items-center gap-2 bg-[#2a777a] hover:bg-[#236466] text-white text-xs px-3 py-2 rounded-md">
+          <span className="inline-flex items-center gap-2 bg-[#2a777a] hover:bg-[#236466] text-white text-xs px-3 py-2 rounded-md font-semibold">
             {cmUploading ===
             `${step.step_name}-${field.key}` ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Plus className="h-4 w-4" />
             )}
-
-            Upload
+            Upload File(s)
           </span>
         </label>
       )}
@@ -1325,7 +1663,7 @@ const fieldValue = cmFieldValues[fieldKey] || '';
                           </div>
                         )}
                       </div>
-                      {!isLocked && !isCompleted && (
+                      {!isLocked && !isCompleted && !isDocsOnlyGrant && canUpdateCase && (
                         <div className="flex gap-2">
                           <Select onValueChange={(value) => handleUpdateStep(step.step_name, value, step.notes)}>
                             <SelectTrigger className="w-40" data-testid={`update-step-${index}`}>
@@ -1366,7 +1704,23 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               })}
             </div>
           </Card>
+          )}
 
+          {!isDocsOnlyGrant && effectiveCaseSectionTab === 'info-sheet' && (
+            <div id="case-info-sheet-section" data-testid="case-info-sheet-tab-content">
+              <InfoSheetEditor
+                caseData={selectedCase}
+                API={API}
+                getAuthHeader={getAuthHeader}
+                onRefresh={() => loadCaseDetails(selectedCase.id)}
+                extractingResume={extractingResume}
+                setExtractingResume={setExtractingResume}
+              />
+            </div>
+          )}
+
+          {effectiveCaseSectionTab === 'documents' && (
+          <>
           <Card className="p-6">
             <h3 className="text-lg font-semibold mb-4 text-gray-900">Documents</h3>
             <div className="space-y-3" data-testid="case-documents">
@@ -1469,6 +1823,19 @@ const fieldValue = cmFieldValues[fieldKey] || '';
             <div className="flex items-center gap-3">
               {getStatusBadge(doc.status)}
 
+              {canPreviewDoc && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => viewDocument(doc.id, doc.filename)}
+                data-testid={`preview-case-doc-${doc.id}`}
+                title="Preview"
+              >
+                <Eye className="h-4 w-4" />
+              </Button>
+              )}
+
+              {canDownloadDoc && (
               <Button
                 size="sm"
                 variant="outline"
@@ -1479,8 +1846,9 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               >
                 <Download className="h-4 w-4" />
               </Button>
+              )}
 
-              {[
+              {!isDocsOnlyGrant && canUpdateCase && [
                 'pending',
                 'pending_review',
                 'uploaded',
@@ -1631,14 +1999,47 @@ const fieldValue = cmFieldValues[fieldKey] || '';
               </div>
             </Card>
           )}
-          {/* Case Notes & Tags */}
-          <CaseNotesAndTags caseId={selectedCase.id} token={localStorage.getItem('token')} />
+          </>
+          )}
+
+          {/* Case Remarks, Notes & Tags */}
+          {effectiveCaseSectionTab === 'remarks' && (
+          <div id="case-remarks-section">
+            <CaseNotesAndTags
+              caseId={selectedCase.id}
+              token={localStorage.getItem('token')}
+              currentUser={user}
+              onNotesChange={(updatedNotes) => {
+                const list = Array.isArray(updatedNotes) ? updatedNotes : [];
+                const newestFirst = [...list].sort((a, b) =>
+                  String(b.created_at || '').localeCompare(String(a.created_at || ''))
+                );
+                const latest = newestFirst[0] || null;
+                const count = list.length;
+                setSelectedCase((prev) =>
+                  prev && prev.id === selectedCase.id
+                    ? { ...prev, latest_remark: latest, remarks_count: count }
+                    : prev
+                );
+                setCases((prev) =>
+                  prev.map((c) =>
+                    c.id === selectedCase.id
+                      ? { ...c, latest_remark: latest, remarks_count: count }
+                      : c
+                  )
+                );
+              }}
+            />
+          </div>
+          )}
 
           {/* Case Timeline */}
+          {effectiveCaseSectionTab === 'timeline' && (
           <Card className="p-6">
             <h3 className="text-lg font-semibold mb-4 text-gray-900">Case Timeline</h3>
             <CaseTimeline caseId={selectedCase.id} token={localStorage.getItem('token')} />
           </Card>
+          )}
         </div>
       )}
 
@@ -2104,9 +2505,9 @@ const fieldValue = cmFieldValues[fieldKey] || '';
       {activeTab === 'info-sheets' && infoSheetCaseId && (
         <div data-testid="info-sheet-editor-wrapper">
           <InfoSheetEditor
-            caseData={{ id: infoSheetCaseId, case_id: cases.find(c => c.id === infoSheetCaseId)?.case_id }}
+            caseData={cases.find(c => c.id === infoSheetCaseId) || { id: infoSheetCaseId }}
             API={API}
-            getAuthHeader={() => getAuthHeader()}
+            getAuthHeader={getAuthHeader}
             onRefresh={() => loadData()}
             extractingResume={extractingResume}
             setExtractingResume={setExtractingResume}
@@ -2122,6 +2523,7 @@ const fieldValue = cmFieldValues[fieldKey] || '';
       {activeTab === 'appointments' && <Appointments token={localStorage.getItem('token')} role="case_manager" />}
       {activeTab === 'canned-responses' && <CannedResponses token={localStorage.getItem('token')} />}
       {activeTab === 'smart-workload' && <SmartWorkload token={localStorage.getItem('token')} onSelectCase={(caseId) => { loadCaseDetails(caseId); setActiveTab('cases'); }} />}
+      {activeTab === 'team-mailbox' && <TeamMailboxPanel cases={cases} onSelectCase={(caseId) => { loadCaseDetails(caseId); setActiveTab('cases'); }} />}
       {activeTab === 'communication-hub' && <CommunicationHub token={localStorage.getItem('token')} cases={cases} />}
       {activeTab === 'batch-ops' && <BatchCaseOps token={localStorage.getItem('token')} />}
       {activeTab === 'step-docs' && <CMDocManager token={localStorage.getItem('token')} caseId={selectedCase?.id} caseName={selectedCase?.case_id} />}

@@ -1,0 +1,116 @@
+<analysis>**original_problem_statement**: 
+The user is building an Immigration CRM + Client Sales Funnel. The application features a 5-step funnel (Pre-Assessment, 1st Admin Approval, Proposal Generation, Consent & Payment, Case Manager assignment). Recently, the user requested the development of a brand-new, dedicated **Employee Portal** (for internal HR, Sales, IT, etc.) while rejecting a previous approach of merging employees with external partners. The user also recently requested a premium Public Migration Atlas landing page and an admin Public Pages Manager to handle dynamic SEO content and QR generation.
+PRODUCT REQUIREMENTS: Fast, highly transparent financially, legally compliant (Audit trails), automated PDF/Invoice generation. Now focusing heavily on a standalone internal Employee Portal architecture and real integrations (Stripe/Resend).
+
+**User's preferred language**: **HINGLISH** (You MUST respond in **respectful Hinglish ONLY** - e.g., Aap, Sir, Maine update kar diya hai). 
+*CRITICAL NOTE*: The user got highly offended in the past when an agent used tu/tera instead of aap. **ALWAYS use respectful pronouns (Aap/Aapka/Sir).**
+
+**what currently exists?** 
+A highly-polished React + FastAPI + MongoDB CRM portal. Phases A, B, C, and D are fully complete. The In-House Sales CRM from earlier was completely purged at the user's request. Recently completed: Phase 14 (Premium UI/UX Revamp for Public Atlas with brand colors) and Phase 15 (Admin Public Pages Manager for SEO URLs, dynamic content, and QR code generation).
+
+**Last working item**:
+    - Last item agent was working: Gathering context from memory files (PRD, ROADMAP, test_credentials) and executing the  tool to present the next execution plan to the user, as the user explicitly requested (Please use ask_human tool and confirm your plan now).
+    - Status: USER VERIFICATION PENDING
+    - Agent Testing Done: NA
+    - Which testing method agent to use? NA
+    - User Testing Done: N
+
+**All Pending/In progress Issue list**:  
+None. The codebase is clean and stable.
+
+**In progress Task List**:
+  - Task 1: Await User Confirmation on Execution Plan
+     - Where to resume: Read the user's response to the pending  prompt. The prompt proposed the upcoming roadmap (Employee Portal foundation, Email/Stripe integrations, etc.). 
+     - What will be achieved with this? Aligns the agent and user on exact priorities before writing any new code.
+     - Status: USER VERIFICATION PENDING
+     - Should Test frontend/backend/both after fix? NA
+     - Blocked on something: Waiting for the user's reply.
+
+**Upcoming and Future Tasks**
+    Upcoming Tasks:
+    - P0: Dedicated Employee Portal - Foundation (Employee Master, 7 Departments: Sales, IT, Marketing, Operations, Admin, HR, Accounts, Org Chart) 
+    - P1: Employee Portal - Attendance & Leave Management
+    - P1: Resend live emails dispatch (Need to ask user for ).
+    - P1: Real Stripe payments integration (Test key is already available in the pod environment folder. Need to replace mocked flags).
+    
+    Future Tasks:
+    - P2: Edit History tab per PA (UI for audit trail of edited PA fields).
+    - P2: Biometric E-sign packet (Capture device fingerprint, GPS, etc., for legal disputes).
+    - P3: Twilio WhatsApp full integration.
+    - P3: Progressive Web App (PWA) setup and Push Notifications.
+
+**Completed work in this session**
+- Read and analyzed , , and  to build fresh context.
+- Formulated the next execution plan and sent it to the user via the  tool.
+- *(Note: No code was changed in this session as the agent was paused waiting for user input).*
+
+**Earlier issues found/mentioned but not fixed**
+None.
+
+**Known issue recurrence from previous fork**
+  - Issue recurrence in previous fork: None
+  - Recurrence count: 0
+  - Status: RESOLVED
+
+**Code Architecture**
+
+
+**Key Technical Concepts**
+React, FastAPI, Async MongoDB (Motor), Framer Motion (Animations), Pillow & QRCode (Backend QR Generation).
+
+**key DB schema**
+  - : Standard roles (admin, partner, case_manager, client).
+  - : Tracks  and .
+  - , : Includes .
+
+**changes in tech stack**
+  - None in this session.
+
+**All files of reference** 
+  - 
+  - 
+  - 
+
+**Areas that need refactoring**: 
+  -  is reaching 950+ lines — refactor recommended for Phase 4 follow-ups.
+  - 6 Pre-Assessment endpoints still have inline ownership checks instead of using the new  helper.
+
+**key api endpoints**
+  - 
+  - 
+  - 
+
+**Critical Info for New Agent**
+  - **Tone & Respect**: The user is highly sensitive to tone. **YOU MUST ONLY USE Aap, Aapka, Sir** when speaking in Hinglish. Never use tu/tera.
+  - **Current State**: The agent is paused completely, waiting for the user to respond to the  tool regarding the proposed roadmap (Employee portal, Stripe, Resend). 
+  - **First Step**: Immediately read the user's response to your last message, acknowledge their choice, and begin implementation incrementally. Do not write code until you see their answer.
+
+**documents and test reports created in this job**
+  - None created in this session. Existing memory files were reviewed.
+
+**Last 10 User Messages and any pending HUMAN messages** 
+ - 1. **User**: [Tool result: Question has been sent to the user. Waiting for response] *(Pending Action: Wait for user to reply to the  tool)*
+ - *(Prior messages from handoff)*: Please use ask_human tool and confirm your plan now.
+
+**Project Health Check:**
+  - Broken: None
+  - Mocked: Payments (Stripe mocked), Emails (Resend mocked).
+
+**3rd Party Integrations** 
+  - Anthropic Claude Sonnet 4.6 & Opus 4.6 — uses Emergent LLM Key
+  - Stripe (Payments) — Mocked (Test key available in pod)
+  - Resend (Emails) — Mocked
+
+**Testing status**
+  - Testing agent used after significant changes: NA
+  - Troubleshoot agent used after agent stuck in loop: NO
+  - Test files created: None
+  - Known regressions: None
+
+**Credentials to test flow:**
+  - Admin:  / 
+  - Partner:  / 
+  - Client:  / 
+
+**What agent forgot to execute**
+The agent did not forget anything. It followed instructions perfectly by reviewing the requested documents and immediately pausing via  to get user approval on the plan.</analysis>

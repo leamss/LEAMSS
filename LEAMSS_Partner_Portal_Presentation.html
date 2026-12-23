@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LEAMSS Partner Portal Complete Workflow — Presentation Deck</title>
+<style>
+  :root {
+    --teal: #2a777a;
+    --teal-dark: #1b4d4f;
+    --teal-light: #e6f2f2;
+    --coral: #f7620b;
+    --coral-light: #fef0e7;
+    --slate-dark: #1e293b;
+    --slate-med: #475569;
+    --slate-light: #f8fafc;
+    --border: #cbd5e1;
+    --success: #059669;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  body { background: #0f172a; color: var(--slate-dark); display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding: 20px; }
+  
+  /* Top toolbar */
+  .toolbar {
+    width: 100%; max-width: 1100px; display: flex; justify-content: space-between; align-items: center;
+    background: white; padding: 12px 24px; border-radius: 12px; margin-bottom: 20px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
+  }
+  .toolbar-brand { display: flex; align-items: center; gap: 12px; }
+  .toolbar-brand h1 { font-size: 16px; color: var(--teal-dark); font-weight: 700; }
+  .toolbar-controls { display: flex; align-items: center; gap: 10px; }
+  .btn {
+    background: var(--teal); color: white; border: none; padding: 8px 16px; border-radius: 6px;
+    font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.2s; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { background: var(--teal-dark); transform: translateY(-1px); }
+  .btn-outline { background: transparent; border: 1.5px solid var(--border); color: var(--slate-dark); }
+  .btn-outline:hover { background: var(--slate-light); border-color: var(--teal); }
+  .slide-counter { font-size: 14px; font-weight: 700; color: var(--slate-med); margin: 0 8px; }
+
+  /* Slide viewport */
+  .deck-container {
+    width: 100%; max-width: 1100px; aspect-ratio: 16/9; background: white; border-radius: 16px;
+    box-shadow: 0 20px 25px -5px rgba(0,0,0,0.3); position: relative; overflow: hidden; display: flex; flex-direction: column;
+  }
+  .slide {
+    display: none; width: 100%; height: 100%; padding: 40px 50px; flex-direction: column;
+    animation: fadeIn 0.3s ease-in-out; overflow-y: auto;
+  }
+  .slide.active { display: flex; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+  .slide-kicker { font-size: 11px; font-weight: 800; color: var(--coral); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 4px; }
+  .slide-title { font-size: 26px; font-weight: 800; color: var(--teal-dark); margin-bottom: 24px; border-bottom: 3px solid var(--teal); padding-bottom: 10px; }
+  
+  /* Grid layouts */
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; flex: 1; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  
+  .card {
+    background: var(--slate-light); border: 1.5px solid var(--border); border-radius: 10px; padding: 20px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .card-highlight { border-left: 4px solid var(--teal); background: white; }
+  .card-header { font-size: 15px; font-weight: 700; color: var(--teal-dark); border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .card ul { list-style-type: none; padding-left: 0; font-size: 12.5px; line-height: 1.6; color: var(--slate-dark); }
+  .card li { position: relative; padding-left: 16px; margin-bottom: 6px; }
+  .card li::before { content: "•"; position: absolute; left: 0; color: var(--coral); font-weight: bold; font-size: 14px; }
+
+  /* Cover slide layout */
+  .cover-slide { justify-content: center; align-items: center; text-align: center; background: linear-gradient(135deg, #f8fafc 0%, #e6f2f2 100%); }
+  .cover-badge { background: var(--coral); color: white; padding: 4px 14px; border-radius: 20px; font-size: 11px; font-weight: 700; margin-bottom: 16px; display: inline-block; }
+  .cover-title { font-size: 34px; font-weight: 900; color: var(--teal-dark); margin-bottom: 12px; line-height: 1.2; }
+  .cover-subtitle { font-size: 16px; color: var(--slate-med); margin-bottom: 24px; max-width: 800px; }
+  .cover-meta { display: flex; gap: 20px; justify-content: center; font-size: 12px; color: var(--teal); font-weight: 600; background: white; padding: 10px 24px; border-radius: 8px; border: 1px solid var(--border); }
+
+  /* Table styling */
+  table.pres-tbl { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 10px; }
+  table.pres-tbl th { background: var(--teal-dark); color: white; padding: 8px 12px; text-align: left; font-weight: 700; }
+  table.pres-tbl td { padding: 7px 12px; border-bottom: 1px solid var(--border); color: var(--slate-dark); }
+  table.pres-tbl tr:nth-child(even) { background: var(--slate-light); }
+
+  /* Banner box */
+  .slide-banner {
+    background: var(--teal-light); border-left: 4px solid var(--coral); padding: 10px 16px;
+    font-size: 12px; color: var(--slate-dark); border-radius: 0 8px 8px 0; margin-top: 16px;
+  }
+
+  /* Print mode for PDF conversion */
+  @media print {
+    body { background: white; padding: 0; }
+    .toolbar { display: none; }
+    .deck-container { box-shadow: none; max-width: 100%; aspect-ratio: auto; }
+    .slide { display: flex !important; page-break-after: always; height: 100vh; padding: 40px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="toolbar-brand">
+    <span style="font-size: 20px;">✈️</span>
+    <h1>LEAMSS Partner Portal Complete Workflow Deck</h1>
+  </div>
+  <div class="toolbar-controls">
+    <button class="btn btn-outline" onclick="prevSlide()">◀ Previous</button>
+    <span class="slide-counter" id="counter">1 / 17</span>
+    <button class="btn" onclick="nextSlide()">Next ▶</button>
+    <button class="btn btn-outline" onclick="window.print()" title="Print or Save as PDF from browser">🖨️ Print / Save as PDF</button>
+  </div>
+</div>
+
+<div class="deck-container">
+
+  <!-- SLIDE 1: COVER -->
+  <div class="slide cover-slide active">
+    <div class="cover-badge">ENTERPRISE RELEASE 2.4</div>
+    <div class="cover-title">LEAMSS Partner Portal Complete Workflow</div>
+    <div class="cover-subtitle">End-to-End System Architecture, Operational Funnels, Commercial Rules & Case Handover</div>
+    <div class="cover-meta">
+      <span><b>Backend:</b> FastAPI</span>
+      <span><b>Frontend:</b> React 19</span>
+      <span><b>Database:</b> MongoDB GridFS</span>
+      <span><b>Status:</b> Production Verified</span>
+    </div>
+    <div class="grid-4" style="margin-top: 40px; width: 100%;">
+      <div class="card card-highlight"><b style="color: var(--teal);">4-Role Governance</b><br/><span style="font-size:11px;">Partner, Client, Admin & CM under strict RACI rules.</span></div>
+      <div class="card card-highlight"><b style="color: var(--teal);">Dual Intake Funnel</b><br/><span style="font-size:11px;">Standard ₹5,100 screening vs. Express fee-waiver.</span></div>
+      <div class="card card-highlight"><b style="color: var(--teal);">Transparent Packaging</b><br/><span style="font-size:11px;">Standard, Smart, Premium & Custom tiers.</span></div>
+      <div class="card card-highlight"><b style="color: var(--teal);">Cash-Basis Accounting</b><br/><span style="font-size:11px;">Commissions calculated strictly on cash received.</span></div>
+    </div>
+  </div>
+
+  <!-- SLIDE 2: 4-ROLE ARCHITECTURE -->
+  <div class="slide">
+    <div class="slide-kicker">SYSTEM GOVERNANCE</div>
+    <div class="slide-title">The 4-Role Unified Operating Model</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Front-Office & Relationship Roles</div>
+        <ul>
+          <li><b>Partner / Internal Sales Executive:</b> Primary relationship owner. Creates Pre-Assessments or Express Sales, coordinates payment links, reviews initial compliance files, tags occupational classifications (NOC/ANZSCO), and configures payment terms.</li>
+          <li><b>Client (Applicant):</b> Interacts via progressive portals (Mini, Expanded, Full). Remits deposit payments, selects package tiers, uploads checklist documents, digitally signs retainers, and tracks casework.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Compliance & Casework Roles</div>
+        <ul>
+          <li><b>Admin / Central Compliance:</b> Highest supervisory authority. Manages First Approval queue, endorses occupational classifications, audits milestone payment plans, and grants Final Approval for case activation. Automated deposit refund trigger if rejected.</li>
+          <li><b>Case Manager (Casework Execution):</b> Assumes operational ownership upon case creation. Clones and executes product-specific statutory workflow steps, coordinates assessing bodies, and lodges visa petitions.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Separation of Concerns:</b> Sales teams cannot unilaterally approve proposals or activate cases. Administrative compliance verification operates independently from sales incentives.</div>
+  </div>
+
+  <!-- SLIDE 3: PARTNER DASHBOARD -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 1: INTAKE HUB</div>
+    <div class="slide-title">Partner Dashboard & Client Management</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Dashboard Telemetry (/api/stats/partner-dashboard)</div>
+        <ul>
+          <li><b>Total Sales Volume:</b> Aggregate count of all registered candidate leads.</li>
+          <li><b>Approved Sales:</b> Candidates who successfully cleared compliance and reached case status.</li>
+          <li><b>Pending Approvals:</b> Petitions undergoing admin compliance or payment verification.</li>
+          <li><b>Total Earnings:</b> Gross approved partner commission calculated on received cash.</li>
+          <li><b>Active Candidates:</b> Real-time count of candidates in pre-assessment stages.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Daily Work Hub & Tools</div>
+        <ul>
+          <li><b>Pre-Assessment Pipeline:</b> Active workflow managing candidates from intake to handover.</li>
+          <li><b>Lead Pipeline Kanban:</b> Visual CRM board tracking inquiries from Maple CRM, WhatsApp, and walk-ins.</li>
+          <li><b>Smart Sales Helper (/sales/occupations):</b> Live search engine covering Canada NOC 2021 and Australia ANZSCO databases.</li>
+          <li><b>7-Step Client Assessment Wizard:</b> Points scoring, salary intelligence, and comparative pathway pitches.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Next Stage Connection:</b> Clicking <b>'+ New Pre-Assessment'</b> launches the intake modal to initiate candidate screening (Stage 2).</div>
+  </div>
+
+  <!-- SLIDE 4: STANDARD VS EXPRESS -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 2: SALES INTAKE</div>
+    <div class="slide-title">Standard Sale vs. Express Sale Pathway</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Standard Sale Pathway (5-Step Funnel)</div>
+        <ul>
+          <li>Traditional risk-mitigated pathway for cold leads, walk-ins, and digital campaigns.</li>
+          <li>Candidate undergoes formal eligibility screening and pays an upfront pre-assessment fee.</li>
+          <li><b>Dynamic Fee Resolver:</b> 3-Tier hierarchy (Product fee → Country policy → Fallback ₹5,100 INR).</li>
+          <li>Record created with stage: 'new' and fee_payment_status: 'unpaid'.</li>
+          <li><b>Refund Protection:</b> If Admin rejects the assessment, ₹5,100 is automatically refunded.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Express Sale Pathway (Fast-Track)</div>
+        <ul>
+          <li>Skips upfront screening fee for pre-qualified candidates, repeat clients, or corporate accounts.</li>
+          <li><b>Mandatory Reason Required:</b> repeat_client, pre_qualified_referral, vip_customer, direct_walkin, partner_channel, renewal_upgrade.</li>
+          <li><b>Justification Character Gate:</b> Minimum 30 characters narrative justification required.</li>
+          <li><b>Monthly Quota:</b> Enforced limit tracked via /api/express/my-usage (e.g. 5/month).</li>
+          <li><b>Two Modes:</b> Direct Mode (requires Admin Approval) vs. Token Mode (client pays token deposit).</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Workflow Handoff:</b> Standard sales proceed to payment link generation. Express sales (once approved or token paid) advance to Service Package Selection.</div>
+  </div>
+
+  <!-- SLIDE 5: PRODUCTS & PACKAGES -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 3: PACKAGE SELECTION</div>
+    <div class="slide-title">Product Master & Package Tier Architecture</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Product Master (191 Countries)</div>
+        <ul>
+          <li><b>Standard Package:</b> Core petition filing, single skills review, standard 48h email support.</li>
+          <li><b>Smart Package (Flagship):</b> Dual skills assessment strategy, priority document vetting, mock interview prep, 24h priority SLA.</li>
+          <li><b>Premium Package (Executive):</b> End-to-end concierge by Senior Case Manager, State Nomination portfolio, translation/notary, and 100% Protection Policy Guarantee.</li>
+          <li><b>Custom Packages:</b> Bespoke corporate group relocations and complex appeals.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Package Forwarding Workflow</div>
+        <ul>
+          <li><b>Partner Forwarding:</b> Partner checks off suitable package options (e.g. Smart & Premium) from verified catalog via PaProposalForm.jsx.</li>
+          <li><b>Admin Scope PDFs:</b> Official specification sheets uploaded via /api/products/packages/upload-document define binding deliverables.</li>
+          <li><b>Client Selection:</b> Candidate logs into Client Portal, compares features and pricing, and selects ONE preferred tier.</li>
+          <li><b>Status Advance:</b> Shifts to 'package_selected', locking selected_package_snapshot.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Next Stage Connection:</b> With the package selected, the partner opens PaFinalizePaymentForm.jsx to configure commercial terms (Stage 4).</div>
+  </div>
+
+  <!-- SLIDE 6: COMMERCIALS & GST -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 4: COMMERCIALS</div>
+    <div class="slide-title">Pricing Mathematics, Payment Models & GST Engine</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Three Flexible Payment Models</div>
+        <ul>
+          <li><b>Full Payment (100% Upfront):</b> Single transaction unlocking maximum promotional discounts.</li>
+          <li><b>Split 50:50 Milestone Plan:</b> Tranche 1 (50%) paid upfront; Tranche 2 (50%) triggered by:
+            <br/>&nbsp;&nbsp;&ndash; <i>Step Trigger:</i> Tied to a statutory step (e.g. Step 4: Visa Lodgement).
+            <br/>&nbsp;&nbsp;&ndash; <i>Due Date Trigger:</i> Scheduled for a specific calendar date.</li>
+          <li><b>Multi-Step Installment Schedule:</b> Up to 5 tranches configured with binding ISO due dates.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Deterministic Pricing Formula</div>
+        <ul>
+          <li><b>Base Package Price (P_base):</b> From selected_package_snapshot.</li>
+          <li><b>Promotional Discount (D_promo):</b> Applied from active marketing or product coupons.</li>
+          <li><b>Pre-Assessment Credit (C_pa):</b> Deducts ₹5,100 upfront deposit if toggled TRUE.</li>
+          <li><b>Net Service Fee:</b> P_net = P_base - D_promo - C_pa.</li>
+          <li><b>Statutory GST (18%):</b> Applied for domestic Indian clients; 0% exempt for overseas clients.</li>
+          <li><b>Total Contract Value:</b> A_total = P_net + GST.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Spouse Gate:</b> If family/couple migration selected, spouse credentials must be saved before commercial terms can be locked.</div>
+  </div>
+
+  <!-- SLIDE 7: REFUND POLICY -->
+  <div class="slide">
+    <div class="slide-kicker">RISK MITIGATION</div>
+    <div class="slide-title">LEAMSS Protection Policy & Refund Rules</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Legally Binding Client Guarantees</div>
+        <ul>
+          <li><b>Negative Skills Assessment Guarantee:</b> 100% of professional service fees refunded if authorized assessing body (ACS, VETASSESS, etc.) issues a negative outcome despite compliance.</li>
+          <li><b>Visa Refusal Guarantee:</b> 100% professional service fee refund if statutory visa petition is refused on non-fraud grounds.</li>
+          <li><b>Commercial Impact:</b> Eliminates financial hesitation and boosts partner conversion rates.</li>
+          <li><b>Statutory Exclusions:</b> Government application charges and medical fees are paid directly to authorities and remain non-refundable.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Accounting & Claim SLA Governance</div>
+        <ul>
+          <li><b>Indian GST Treatment:</b> Under statutory GST law, tax refunds are executed via official Tax Credit Notes.</li>
+          <li><b>30-Day Claim Window:</b> Candidate must submit official refusal notice within 30 days of statutory notice.</li>
+          <li><b>14-Day Payout SLA:</b> Refund audited and disbursed within 14 calendar days.</li>
+          <li><b>Maker-Checker Governance:</b> Dual administrative sign-off required prior to disbursement.</li>
+          <li><b>Pre-Assessment Rejection:</b> If Admin rejects an initial pre-assessment, ₹5,100 is automatically queued for refund.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Security:</b> Protects both the candidate from financial loss and the consulting firm from legal exposure.</div>
+  </div>
+
+  <!-- SLIDE 8: PAYMENT GATEWAYS -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 5: PAYMENTS</div>
+    <div class="slide-title">Client Payment Links, GST & Gateway Architecture</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Cryptographic Link Security</div>
+        <ul>
+          <li>Single-use 32-byte cryptographic hex tokens (secrets.token_hex(32)) generated via pre_assess_portal.py.</li>
+          <li>Configurable expiration lifespans (1, 7, 30, or 90 days; default: 30 days).</li>
+          <li>Automated delivery via encrypted email and official WhatsApp template triggers.</li>
+          <li>Permanent token invalidation upon successful order settlement to prevent replay attempts.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Settlement Channels & Multi-Currency</div>
+        <ul>
+          <li><b>Razorpay (Domestic India):</b> UPI, RuPay, NetBanking, Visa, Mastercard with server-side HMAC SHA256 signature verification.</li>
+          <li><b>Cashfree:</b> High-value NEFT/RTGS virtual account reconciliation.</li>
+          <li><b>Stripe:</b> Cross-border international credit card processing.</li>
+          <li><b>International Wire Claim:</b> Offshore candidates remitting via SWIFT upload bank wire slips via /international-claim for Admin audit.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Audit Trail:</b> Every transaction logs gateway IDs, timestamps, exchange rates, and payment methods in payment_transactions.</div>
+  </div>
+
+  <!-- SLIDE 9: CLIENT PORTAL -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 6: CLIENT PORTAL</div>
+    <div class="slide-title">Client Portal Onboarding & Document Uploads</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Frictionless Authentication</div>
+        <ul>
+          <li><b>Magic Link:</b> Single-click instant access URL requiring zero passwords.</li>
+          <li><b>SMS / Email OTP Fallback:</b> Time-based 6-digit one-time password verified via /api/pre-assess-portal/otp/verify.</li>
+          <li><b>Standard Credentials:</b> Encrypted auto-generated login coordinates delivered via email.</li>
+          <li><b>Tiered Access Progression:</b> Mini Portal (intake/payment) → Expanded Portal (screening checklist) → Full Case Portal (active milestones).</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Smart Uploads & Telemetry</div>
+        <ul>
+          <li><b>Categorized Document Uploads:</b> Identity (Passport), Education (Degrees, Transcripts), Employment (Reference letters, Form 16, Bank statements), Language (IELTS/PTE TRF).</li>
+          <li>Files stored securely in MongoDB GridFS up to 25MB per file.</li>
+          <li><b>Partner Live Telemetry:</b> Candidate portal interactions (logins, checklist downloads, file uploads, payment attempts) log in real time to client_activity for partner visibility.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Workflow Handoff:</b> Upload completion triggers an automated review notification to the partner (Stage 7).</div>
+  </div>
+
+  <!-- SLIDE 10: VETTING & OCCUPATIONS -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 7: VETTING</div>
+    <div class="slide-title">Document Review, NOC/ANZSCO Classification & Risk Engine</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Smart Checklist & Risk Engine</div>
+        <ul>
+          <li><b>Dynamic Checklists (intelligence.py):</b> Automatically resolved for Canada EE, Australia Skilled, UK Work, and USA H-1B programs.</li>
+          <li>Tracks completed vs required items in real time, preventing premature submission.</li>
+          <li><b>Heuristic & AI Risk Prediction:</b>
+            <br/>&nbsp;&nbsp;&ndash; <i>Age:</i> +15 pts for prime band (25–35 yrs); -10 pts for age > 45.
+            <br/>&nbsp;&nbsp;&ndash; <i>Language:</i> +20 pts for Superior English (PTE 79+ / IELTS 8.0+).
+            <br/>&nbsp;&nbsp;&ndash; <i>Risk Score:</i> Low Risk (75–100), Moderate (50–74), High Risk (0–49).</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">NOC 2021 & ANZSCO Occupational Intel</div>
+        <ul>
+          <li><b>Canada NOC 2021:</b> Indexes all 516 unit groups with 5-digit codes and TEER categories (0–5). Evaluates Express Entry category-based selection and Provincial Nominee (PNP) priority streams.</li>
+          <li><b>Australia ANZSCO:</b> Maps 6-digit occupation codes to assessing bodies (ACS, VETASSESS, Engineers Australia, TRA) and skilled occupation lists (MLTSSL, STSOL, ROL).</li>
+          <li><b>Partner Tagging:</b> Partner selects suggested occupation code and assessing authority via PaOccupationSelector.jsx before submission.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Next Stage Connection:</b> Partner clicks 'Submit to Admin', moving stage to 'documents_submitted' (Stage 8).</div>
+  </div>
+
+  <!-- SLIDE 11: ADMIN FIRST APPROVAL -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 8: COMPLIANCE</div>
+    <div class="slide-title">Forwarding to Admin & First Approval Workflow</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Admin Review Queue (/admin/queue)</div>
+        <ul>
+          <li>Compliance officers audit candidate qualifications, verified experience, and uploaded credential PDFs.</li>
+          <li>Cross-references partner's suggested occupation code (NOC/ANZSCO) against official statutory tables.</li>
+          <li>Reviews system risk score and checklist completion metrics.</li>
+          <li>Submissions locked from partner modification while undergoing administrative compliance review.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Two Legally Binding Outcomes</div>
+        <ul>
+          <li><b>Outcome A: Approval ('approved')</b>
+            <br/>Endorses eligibility and suggested occupation. Automated alert dispatched to partner to forward service packages to client.</li>
+          <li><b>Outcome B: Rejection ('rejected')</b>
+            <br/>Triggered if candidate fails statutory criteria. Stage shifts to 'rejected' → 'refund_initiated'.
+            <br/><b>Automated Refund Engine:</b> ₹5,100 screening deposit is automatically queued for refund via refunds collection. Express sales move to 'express_rejected' without financial overhead.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Workflow Handoff:</b> Approved status unlocks proposal package forwarding and payment term finalization (Stage 9).</div>
+  </div>
+
+  <!-- SLIDE 12: PROPOSALS & E-SIGN -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 9: PROPOSALS</div>
+    <div class="slide-title">Proposal Generation, Digital E-Signature & Payment</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Branded PDF Generation (proposal_docs.py)</div>
+        <ul>
+          <li><b>Service Proposal PDF:</b> Official corporate letterhead detailing scope of representation, milestones, and statutory disclaimers.</li>
+          <li><b>Tax Invoice PDF:</b> GST-compliant invoice detailing taxable value, CGST/SGST/IGST breakdown, GSTIN numbers, and bank coordinates.</li>
+          <li><b>Digital E-Signature:</b> Candidate executes retainer agreement via touchscreen/mouse canvas. Base64 signature cryptographically bound with IP, user agent, and timestamp.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Payment Clearance & Action Required</div>
+        <ul>
+          <li>Candidate remits initial payment tranche (online gateway or bank transfer).</li>
+          <li>Pre-assessment shifts to stage: 'proposal_paid'.</li>
+          <li><b>Mandatory Partner Action:</b> Partner must upload:
+            <br/>1. Proof of Payment (Bank transfer slip / gateway voucher).
+            <br/>2. Countersigned Retainer Agreement.</li>
+          <li>Partner clicks 'Submit for Final Approval', moving stage to 'awaiting_final_approval'.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Compliance Checkpoint:</b> Ensures no case is activated without cleared funds and a legally executed contract.</div>
+  </div>
+
+  <!-- SLIDE 13: CASE CREATION -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 10: CASE ACTIVATION</div>
+    <div class="slide-title">Case Creation & Case Manager Assignment</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Automated Case Provisioning</div>
+        <ul>
+          <li>Admin executes Final Approval via /approve-installment-and-activate-case.</li>
+          <li><b>Permanent Case Code Issued:</b> Formatted as CASE-YYYYMMDD-XXXX (e.g. CASE-20261206-W84B).</li>
+          <li><b>Workflow Steps Cloned:</b> Product workflow template cloned into case_steps (e.g. Skills Assessment → EOI Filing → Visa Lodgement → Grant).</li>
+          <li>Parent pre-assessment locked with stage: 'case_created'.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Casework Team Allocation</div>
+        <ul>
+          <li><b>Direct CM Assignment:</b> Admin assigns designated Case Manager based on workload capacity and jurisdiction expertise.</li>
+          <li><b>Pending Assignment Queue:</b> Workload balancing queue for team lead distribution.</li>
+          <li><b>Linked Spouse Case:</b> System automatically provisions a linked secondary case record (spouse_case_id) with unique client credentials.</li>
+          <li><b>Multi-Role Broadcast:</b> Automated alerts dispatched to Client, Partner, Admin, and assigned Case Manager.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Operational Milestone:</b> Transition from Sales Intake to Active Legal Casework Execution.</div>
+  </div>
+
+  <!-- SLIDE 14: COMMISSIONS -->
+  <div class="slide">
+    <div class="slide-kicker">STAGE 11: COMMISSIONS</div>
+    <div class="slide-title">Partner Commissions, Financial Accounting & CSV Reports</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Cash-Basis Commission Accounting</div>
+        <ul>
+          <li>Commissions calculated strictly on cash received (amount_received in INR), NEVER on uncollected or deferred balances.</li>
+          <li><b>Formula:</b> Commission = Round(Amount_Received_INR * (Rate / 100), 2).</li>
+          <li>For 50:50 milestone plans, partner receives commission pro-rata as each tranche clears.</li>
+          <li><b>3-Tier Rate Resolution:</b> Custom Partner-Product override → Product catalog rate → Partner baseline rate (10%–20%).</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Ledger Management & Reporting</div>
+        <ul>
+          <li><b>Partner Ledger (MyCommission.jsx):</b> Period filtering by Weekly, Monthly, Quarterly, Yearly, and All-Time.</li>
+          <li>Status breakdown across Paid, Approved / Pending Payout, and Projected balances.</li>
+          <li><b>CSV Ledger Export:</b> Instant generation of formatted financial statements (my_commissions_YYYY-MM-DD.csv) for tax accounting.</li>
+          <li>Gamified performance tracking with conversion funnels and milestone bonus targets.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Integrity:</b> Eliminates bad debt commission exposure by paying only against cleared funds.</div>
+  </div>
+
+  <!-- SLIDE 15: RACI MATRIX -->
+  <div class="slide">
+    <div class="slide-kicker">GOVERNANCE & ACCOUNTABILITY</div>
+    <div class="slide-title">Complete Multi-Role RACI Governance Matrix</div>
+    <table class="pres-tbl">
+      <thead>
+        <tr>
+          <th>Workflow Stage / Milestone</th>
+          <th>Partner / Sales</th>
+          <th>Client (Applicant)</th>
+          <th>Admin Compliance</th>
+          <th>Case Manager</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>1. Lead Intake & Qualification</td><td><b>Responsible / Accountable</b></td><td>Informed</td><td>Informed</td><td>Not Involved</td></tr>
+        <tr><td>2. Standard Pre-Assessment Creation</td><td><b>Responsible / Accountable</b></td><td>Informed</td><td>Informed</td><td>Not Involved</td></tr>
+        <tr><td>3. Express Sale Submission & Quota</td><td><b>Responsible</b></td><td>Informed</td><td><b>Accountable / Approver</b></td><td>Not Involved</td></tr>
+        <tr><td>4. Upfront Screening Deposit (₹5,100)</td><td>Responsible (Dispatches Link)</td><td><b>Accountable (Payer)</b></td><td>Informed (Reconciles)</td><td>Not Involved</td></tr>
+        <tr><td>5. Document Upload via Portal</td><td>Consulted (Guides)</td><td><b>Responsible / Accountable</b></td><td>Informed</td><td>Not Involved</td></tr>
+        <tr><td>6. Document Review & Occupation Tagging</td><td><b>Responsible / Accountable</b></td><td>Informed</td><td>Consulted</td><td>Not Involved</td></tr>
+        <tr><td>7. First Review Submission to Admin</td><td><b>Responsible</b></td><td>Informed</td><td><b>Accountable (Approver)</b></td><td>Not Involved</td></tr>
+        <tr><td>8. First Review Determination (Approve/Reject)</td><td>Informed</td><td>Informed (Refund if Reject)</td><td><b>Responsible / Accountable</b></td><td>Not Involved</td></tr>
+        <tr><td>9. Package Forwarding & Selection</td><td>Responsible (Forwards)</td><td><b>Accountable (Selects Tier)</b></td><td>Informed</td><td>Not Involved</td></tr>
+        <tr><td>10. Payment Terms Setup (50:50 / Installments)</td><td><b>Responsible / Accountable</b></td><td>Consulted</td><td>Informed (Audits)</td><td>Not Involved</td></tr>
+        <tr><td>11. Retainer Signing & Proposal Payment</td><td>Responsible (Collects)</td><td><b>Accountable (Signs & Pays)</b></td><td>Informed</td><td>Not Involved</td></tr>
+        <tr><td>12. Final Approval & Case Activation</td><td>Informed (Receives Comm.)</td><td>Informed (Receives Code)</td><td><b>Responsible / Accountable</b></td><td><b>Responsible (Casework)</b></td></tr>
+      </tbody>
+    </table>
+    <div class="slide-banner"><b>Legend:</b> <b>R</b> = Responsible (Does the work), <b>A</b> = Accountable (Approves), <b>C</b> = Consulted, <b>I</b> = Informed.</div>
+  </div>
+
+  <!-- SLIDE 16: WALKTHROUGH -->
+  <div class="slide">
+    <div class="slide-kicker">PRACTICAL IMPLEMENTATION</div>
+    <div class="slide-title">Realistic End-to-End Walkthrough: Rajesh Sharma</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Candidate Profile & Financial Trace</div>
+        <ul>
+          <li><b>Candidate:</b> Rajesh Sharma (31 yrs old), Senior Software Engineer (7 yrs exp), Pune, India.</li>
+          <li><b>Target Visa:</b> Australia Skilled Independent (Subclass 189) – ANZSCO 261313 (ACS).</li>
+          <li><b>Package Selected:</b> Smart Package (Base Catalog Price: ₹1,50,000).</li>
+          <li>Promotional Coupon (PROMO10): -₹15,000 | Pre-Assessment Deposit Credit: -₹5,100.</li>
+          <li>Net Taxable Service Fee: ₹1,29,900 | Statutory 18% GST: ₹23,382.</li>
+          <li><b>Total Contract Value:</b> ₹1,53,282.</li>
+          <li><b>Tranche 1 (Due Now):</b> ₹76,641 | <b>Tranche 2 (Step 4 Milestone):</b> ₹76,641.</li>
+          <li><b>Partner Commission:</b> ₹11,496 (15% cash-basis on Tranche 1).</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">6-Day Operational Journey</div>
+        <ul>
+          <li><b>Day 1:</b> Partner creates PA-20261130-R71A. Rajesh pays ₹5,100 via Razorpay UPI; receives Magic Link.</li>
+          <li><b>Day 2:</b> Rajesh uploads Passport, Degree, Transcripts, ACS letters, PTE TRF. Risk Score: 85/100 (Low Risk).</li>
+          <li><b>Day 3:</b> Compliance officer audits dossier in Admin Queue; endorses ANZSCO 261313; marks Approved.</li>
+          <li><b>Day 4:</b> Partner forwards Smart & Premium tiers. Rajesh selects Smart Package. Partner finalizes 50:50 plan.</li>
+          <li><b>Day 5:</b> Rajesh signs digital retainer; remits Tranche 1 (₹76,641). Partner submits proof.</li>
+          <li><b>Day 6:</b> Admin grants Final Approval. System creates case CASE-20261206-W84B. CM Priya Nair assigned.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Outcome:</b> Seamless transition from initial inquiry to active petition execution with full compliance auditing and verified revenue recognition.</div>
+  </div>
+
+  <!-- SLIDE 17: SUMMARY & DELIVERABLES -->
+  <div class="slide">
+    <div class="slide-kicker">SUMMARY & ACCESS</div>
+    <div class="slide-title">Executive Summary & Deliverables Index</div>
+    <div class="grid-2">
+      <div class="card card-highlight">
+        <div class="card-header">Architectural Guarantees</div>
+        <ul>
+          <li><b>Zero Code Modification:</b> Documentation verified strictly against operational repository code, schemas, and endpoints.</li>
+          <li><b>Complete Consumer Protection:</b> Screening fee credits and 100% Protection Policy refund guarantees ensure regulatory compliance.</li>
+          <li><b>Financial Safety:</b> Cash-basis commissions ensure partner earnings are backed by reconciled bank receipts.</li>
+        </ul>
+      </div>
+      <div class="card card-highlight">
+        <div class="card-header">Complete Deliverables Package</div>
+        <ul>
+          <li><b>Widescreen Presentation PDF:</b> LEAMSS_Partner_Portal_Presentation_Slides.pdf (Landscape A4, 17 Slides).</li>
+          <li><b>Reference Manual PDF:</b> LEAMSS_Partner_Portal_Complete_Workflow.pdf (Portrait A4, 16 Pages).</li>
+          <li><b>Editable Word Document:</b> LEAMSS_Partner_Portal_Complete_Workflow.docx (Fully formatted for Microsoft Word / Google Docs).</li>
+          <li><b>Interactive Web Deck:</b> LEAMSS_Partner_Portal_Presentation.html (Self-contained HTML openable in Chrome/Safari).</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-banner"><b>Sign-Off:</b> LEAMSS System Architecture & Business Operations | Enterprise Release 2.4.</div>
+  </div>
+
+</div>
+
+<script>
+  let currentSlide = 0;
+  const slides = document.querySelectorAll('.slide');
+  const counter = document.getElementById('counter');
+
+  function showSlide(index) {
+    slides.forEach((s, i) => {
+      s.classList.toggle('active', i === index);
+    });
+    counter.textContent = (index + 1) + " / " + slides.length;
+  }
+
+  function nextSlide() {
+    if (currentSlide < slides.length - 1) {
+      currentSlide++;
+      showSlide(currentSlide);
+    }
+  }
+
+  function prevSlide() {
+    if (currentSlide > 0) {
+      currentSlide--;
+      showSlide(currentSlide);
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === ' ') nextSlide();
+    if (e.key === 'ArrowLeft') prevSlide();
+  });
+</script>
+</body>
+</html>

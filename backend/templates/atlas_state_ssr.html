@@ -74,9 +74,9 @@ body{margin:0;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,sans-
       <span style="color:var(--teal)">LE</span><span style="color:var(--burnt)">AM</span><span style="color:var(--red)">SS</span> Atlas
     </a>
     <nav>
-      <a href="/atlas/au/">🇦🇺 AU</a>
-      <a href="/atlas/ca/">🇨🇦 CA</a>
-      <a href="/atlas/nz/">🇳🇿 NZ</a>
+      <a href="/atlas/au/"><img src="https://flagcdn.com/w20/au.png" srcset="https://flagcdn.com/w40/au.png 2x" width="20" height="15" alt="AU" style="vertical-align:-2px;border-radius:2px;margin-right:5px;display:inline-block">AU</a>
+      <a href="/atlas/ca/"><img src="https://flagcdn.com/w20/ca.png" srcset="https://flagcdn.com/w40/ca.png 2x" width="20" height="15" alt="CA" style="vertical-align:-2px;border-radius:2px;margin-right:5px;display:inline-block">CA</a>
+      <a href="/atlas/nz/"><img src="https://flagcdn.com/w20/nz.png" srcset="https://flagcdn.com/w40/nz.png 2x" width="20" height="15" alt="NZ" style="vertical-align:-2px;border-radius:2px;margin-right:5px;display:inline-block">NZ</a>
       <a class="btn btn-primary" href="/start">Free Eligibility Check</a>
     </nav>
   </div>
@@ -92,7 +92,7 @@ body{margin:0;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,sans-
     <div class="hero">
       <div class="eyebrow">🇦🇺 Australian State / Territory · {{ state.state_code }}</div>
       <h1 class="h1">{{ state.state_name }}{% if state.immigration_friendly_score %}<span class="score-chip">⭐ {{ state.immigration_friendly_score }}/10 Migration-Friendly</span>{% endif %}</h1>
-      <p class="lead">{{ state.tagline or 'Premier Australian migration and employment destination' }} · Capital: <strong>{{ state.capital_city or 'Major City' }}</strong> · Population: <strong>{{ '{:,.0f}'.format(state.population or 0) }}</strong></p>
+      <p class="lead">{{ state.tagline }} · Capital: <strong>{{ state.capital_city }}</strong> · Population: <strong>{{ '{:,.0f}'.format(state.population) }}</strong></p>
       <div class="tags">
         {% for v in state.primary_visa_subclasses %}<span class="tag">Subclass {{ v }}</span>{% endfor %}
         {% if state.cost_of_living_index %}<span class="tag">Cost-of-living {{ state.cost_of_living_index }}</span>{% endif %}
@@ -105,7 +105,7 @@ body{margin:0;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,sans-
     <div class="stat-grid">
       <div class="stat">
         <div class="sl">Active job ads</div>
-        <div class="sv">{{ '{:,.0f}'.format(state.vacancy_data.monthly_ads or 0) }}{% if state.vacancy_data.national_monthly_change_pct is defined and state.vacancy_data.national_monthly_change_pct is not none %}<span class="delta">{{ '+{:.1f}'.format(state.vacancy_data.national_monthly_change_pct) }}% nat.</span>{% endif %}</div>
+        <div class="sv">{{ '{:,.0f}'.format(state.vacancy_data.monthly_ads) }}{% if state.vacancy_data.national_monthly_change_pct %}<span class="delta">{{ '+{:.1f}'.format(state.vacancy_data.national_monthly_change_pct) }}% nat.</span>{% endif %}</div>
       </div>
       <div class="stat">
         <div class="sl">Period</div>
@@ -208,11 +208,11 @@ body{margin:0;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,sans-
       {% endif %}
       <div class="stat">
         <div class="sl">Area</div>
-        <div class="sv">{{ '{:,.0f}'.format(state.area_sq_km or 0) }} km²</div>
+        <div class="sv">{{ '{:,.0f}'.format(state.area_sq_km) }} km²</div>
       </div>
       <div class="stat">
         <div class="sl">Population</div>
-        <div class="sv">{{ '{:,.0f}'.format(state.population or 0) }}</div>
+        <div class="sv">{{ '{:,.0f}'.format(state.population) }}</div>
       </div>
     </div>
     {% if state.lifestyle_highlights %}
@@ -235,7 +235,7 @@ body{margin:0;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,sans-
               <li style="padding:4px 0">✓ Top-3 occupation match against your CV</li>
             </ul>
           </div>
-          <form id="lead-form-state" action="/api/public-atlas/lead" method="post" data-state="{{ state.state_code }}" data-testid="lead-form-state">
+          <form id="lead-form-state" action="https://app.leamss.com/api/public-atlas/lead" method="post" data-state="{{ state.state_code }}" data-testid="lead-form-state">
             <label style="display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;letter-spacing:.04em">Full name *</label>
             <input name="name" type="text" required autocomplete="name" placeholder="Rahul Sharma" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:14px;color:var(--ink);margin-bottom:10px;background:#fffdf8" data-testid="lead-state-name">
             <label style="display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;letter-spacing:.04em">Email *</label>
@@ -272,13 +272,32 @@ body{margin:0;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,sans-
           var btn = f.querySelector('button[type="submit"]');
           var orig = btn.textContent;
           btn.disabled = true; btn.textContent = 'Submitting…';
-          try {
-            var r = await fetch('/api/public-atlas/lead', {
-              method:'POST',
-              headers:{'Content-Type':'application/json'},
+          
+          async function sendPayload(url) {
+            var res = await fetch(url, {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
               body: JSON.stringify(data)
             });
-            if (r.ok) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          }
+
+          try {
+            var ok = false;
+            try {
+              await sendPayload('https://app.leamss.com/api/public-atlas/lead');
+              ok = true;
+            } catch(e1) {
+              try {
+                await sendPayload('https://api.leamss.com/api/public-atlas/lead');
+                ok = true;
+              } catch(e2) {
+                await sendPayload('/api/public-atlas/lead');
+                ok = true;
+              }
+            }
+            if (ok) {
               document.getElementById('lead-success-state').style.display='block';
               document.getElementById('lead-error-state').style.display='none';
               f.querySelectorAll('input[type=text],input[type=email],input[type=tel],textarea').forEach(function(el){el.value='';});

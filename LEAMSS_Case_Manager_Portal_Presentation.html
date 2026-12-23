@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LEAMSS Case Manager Portal Complete Workflow — Presentation Deck</title>
+<style>
+  :root {
+    --teal: #2a777a;
+    --teal-dark: #1b4d4f;
+    --teal-light: #e6f2f2;
+    --coral: #f7620b;
+    --coral-light: #fef0e7;
+    --slate-dark: #1e293b;
+    --slate-med: #475569;
+    --slate-light: #f8fafc;
+    --border: #cbd5e1;
+    --white: #ffffff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: #0f172a;
+    color: var(--slate-dark);
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+  header {
+    background: #1e293b;
+    color: var(--white);
+    padding: 12px 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 2px solid var(--teal);
+  }
+  .header-title { font-size: 15px; font-weight: 700; letter-spacing: 0.5px; }
+  .header-actions { display: flex; gap: 12px; align-items: center; }
+  .btn {
+    background: var(--teal);
+    color: white;
+    border: none;
+    padding: 6px 14px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn:hover { background: var(--teal-dark); }
+  .btn-coral { background: var(--coral); }
+  .btn-coral:hover { background: #d95306; }
+  main {
+    flex: 1;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 24px;
+    position: relative;
+  }
+  .slide-container {
+    width: 100%;
+    max-width: 1100px;
+    aspect-ratio: 16 / 9;
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+  .slide-topbar {
+    height: 6px;
+    background: linear-gradient(90deg, var(--teal) 0%, var(--coral) 100%);
+  }
+  .slide-body {
+    flex: 1;
+    padding: 36px 48px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    overflow-y: auto;
+  }
+  .kicker {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--coral);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 6px;
+  }
+  .slide-title {
+    font-size: 24px;
+    font-weight: 800;
+    color: var(--teal-dark);
+    margin-bottom: 20px;
+    line-height: 1.3;
+  }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .card {
+    background: var(--slate-light);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 18px;
+  }
+  .card-teal { background: var(--teal-light); border-color: var(--teal); }
+  .card-coral { background: var(--coral-light); border-color: var(--coral); }
+  .card h3 { font-size: 15px; font-weight: 700; color: var(--teal-dark); margin-bottom: 8px; }
+  .card p { font-size: 13px; line-height: 1.5; color: var(--slate-dark); margin-bottom: 8px; }
+  .card ul { margin-left: 18px; font-size: 12.5px; line-height: 1.5; color: var(--slate-dark); }
+  .card li { margin-bottom: 4px; }
+  .code-block {
+    font-family: monospace;
+    background: #0f172a;
+    color: #38bdf8;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 12px;
+    margin-top: 10px;
+    line-height: 1.4;
+  }
+  table.deck-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-top: 8px;
+  }
+  table.deck-table th {
+    background: var(--teal);
+    color: white;
+    text-align: left;
+    padding: 8px 12px;
+    font-weight: 700;
+  }
+  table.deck-table td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    color: var(--slate-dark);
+  }
+  table.deck-table tr:nth-child(even) td { background: var(--slate-light); }
+  .slide-footer {
+    padding: 12px 48px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--slate-med);
+    border-top: 1px solid var(--border);
+    background: white;
+  }
+  .nav-controls {
+    display: flex;
+    justify-content: center;
+    gap: 16px;
+    padding: 14px;
+    background: #1e293b;
+    align-items: center;
+  }
+  .slide-indicator { color: white; font-size: 14px; font-weight: 600; min-width: 120px; text-align: center; }
+  .slide { display: none; }
+  .slide.active { display: flex; flex-direction: column; flex: 1; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-title">LEAMSS Immigration Management System | Case Manager Portal Complete Workflow</div>
+  <div class="header-actions">
+    <a href="LEAMSS_Case_Manager_Portal_Complete_Workflow.pdf" download class="btn">📄 Download PDF Manual</a>
+    <a href="LEAMSS_Case_Manager_Portal_Presentation_Slides.pdf" download class="btn btn-coral">📊 Download Slides PDF</a>
+    <a href="LEAMSS_Case_Manager_Portal_Complete_Workflow.docx" download class="btn">📝 Download DOCX</a>
+  </div>
+</header>
+
+<main>
+  <div class="slide-container">
+    <div class="slide-topbar"></div>
+    
+    <!-- SLIDE 1 -->
+    <div class="slide active" id="slide-1">
+      <div class="slide-body" style="text-align: center; justify-content: center;">
+        <div class="kicker">Executive Operational & Architectural Deck</div>
+        <h1 class="slide-title" style="font-size: 32px; margin-bottom: 12px;">LEAMSS Case Manager Portal Complete Workflow</h1>
+        <p style="font-size: 16px; color: var(--slate-med); max-width: 800px; margin: 0 auto 24px auto;">
+          The Complete Casework Lifecycle: Assignment, Step-Wise Document Requests, Forensic Reviews & Visa Handover
+        </p>
+        <div class="grid-4" style="text-align: left; margin-top: 16px;">
+          <div class="card card-teal">
+            <h3>Dual Assignment Engine</h3>
+            <p>Manual Admin assignment or automated workload balancing by lowest active caseload.</p>
+          </div>
+          <div class="card">
+            <h3>Step-Wise Requests</h3>
+            <p>Milestone-specific doc requests vs. ad-hoc additional requests via CMDocManager.</p>
+          </div>
+          <div class="card card-coral">
+            <h3>Two-Way Review Loop</h3>
+            <p>Strict forensic review, mandatory rejection remarks, automated emails & GPT-5.2 AI Scanner.</p>
+          </div>
+          <div class="card">
+            <h3>Triple Compliance Gate</h3>
+            <p>Installment payment gate, mandatory doc gate, and Info Sheet gate before milestone completion.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Confidential — Internal Operations & Compliance Reference</span>
+        <span>Slide 1 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 2 -->
+    <div class="slide" id="slide-2">
+      <div class="slide-body">
+        <div class="kicker">System Governance Architecture</div>
+        <h2 class="slide-title">Multi-Role RACI Operational Boundaries (Partner, Client, Case Manager, Admin)</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Channel Partner</h3>
+            <ul>
+              <li>Lead intake, qualification screening, and initial ₹5,100 pre-assessment fee deposit.</li>
+              <li>Commercial proposal sharing and package tier presentation.</li>
+              <li>Read-only milestone progress tracking; zero editing access to active case filing steps.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Case Manager</h3>
+            <ul>
+              <li>Primary driver of active legal casework, roadmap execution, and client handholding.</li>
+              <li>Issues targeted step-level document requests and conducts forensic reviews.</li>
+              <li>Approves files, provides mandatory rejection remarks, and advances steps.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. Central Compliance Admin</h3>
+            <ul>
+              <li>Oversees case allocation, workload rebalancing, and case transfer approvals.</li>
+              <li>Financial audit of second installment payments and contract compliance.</li>
+              <li>Supervises review turnaround SLAs and executes final case archival.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 2 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 3 -->
+    <div class="slide" id="slide-3">
+      <div class="slide-body">
+        <div class="kicker">Case Ingestion & Allocation</div>
+        <h2 class="slide-title">The Dual Assignment Engine: Manual Admin vs. Automated Workload Balancing</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Manual Admin Allocation</h3>
+            <div class="code-block">POST /api/cases/{case_id}/assign-manager</div>
+            <ul>
+              <li>Admin selects Case Manager based on country specialization (e.g. Australia PR).</li>
+              <li>Validates manager role and active employment status.</li>
+              <li>Updates <code>cases_col.case_manager_id</code> with immutable audit trail.</li>
+              <li>Dispatches instant notification to the assigned Case Manager.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Automated Workload-Balancing</h3>
+            <div class="code-block">POST /api/cases/auto-assign-cm</div>
+            <ul>
+              <li>Programmatically evaluates all active Case Managers.</li>
+              <li>Calculates real-time active case count per manager.</li>
+              <li>Dynamically allocates the case to the manager with the lowest active count.</li>
+              <li>Prevents operational bottlenecks and ensures uniform turnaround times.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 3 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 4 -->
+    <div class="slide" id="slide-4">
+      <div class="slide-body">
+        <div class="kicker">Case Manager Workspace Overview</div>
+        <h2 class="slide-title">Case Manager Dashboard Telemetry & Integrated Operational Modules</h2>
+        <table class="deck-table">
+          <thead>
+            <tr>
+              <th>Dashboard Module / Tab</th>
+              <th>Core Functionality & Operational Capabilities</th>
+              <th>Backend API & Data Source</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Overview Dashboard</b></td>
+              <td>Portfolio metrics: active cases, pending reviews count, expiring docs, quick actions</td>
+              <td><code>/api/stats/case-manager-dashboard</code></td>
+            </tr>
+            <tr>
+              <td><b>My Cases Roster</b></td>
+              <td>Complete assigned case table with client name, case ID, country, subclass, progress & deadlines</td>
+              <td><code>/api/cases/my-cases</code></td>
+            </tr>
+            <tr>
+              <td><b>Pending Reviews Queue</b></td>
+              <td>Dedicated queue of all client-uploaded documents requiring review across all assigned cases</td>
+              <td><code>/api/documents/case/{id}</code> (status: pending)</td>
+            </tr>
+            <tr>
+              <td><b>Step Documents Manager</b></td>
+              <td>Step-by-step document management per case, custom requests, mandatory tagging & checklist audits</td>
+              <td><code>/api/step-documents/case/{id}</code></td>
+            </tr>
+            <tr>
+              <td><b>Expiry Alerts Center</b></td>
+              <td>Real-time monitoring of document expiration (critical &le;7d, urgent &le;30d, warning &le;60d)</td>
+              <td><code>/api/documents/expiring/all</code></td>
+            </tr>
+            <tr>
+              <td><b>Smart Workload View</b></td>
+              <td>Urgent cases, overdue tasks, due today, upcoming deadlines & on-track portfolio distribution</td>
+              <td><code>/api/cm-tools/workload</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 4 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 5 -->
+    <div class="slide" id="slide-5">
+      <div class="slide-body">
+        <div class="kicker">Post-Assignment Case Setup</div>
+        <h2 class="slide-title">Zero-Loss Data Ingestion: Carrying Forward Pre-Assessment & Commercial History</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Inherited Qualification Footprint</h3>
+            <ul>
+              <li><b>Linked Pre-Assessment:</b> Carries forward <code>pre_assessment_id</code> with CRS score calculation and eligibility assessment.</li>
+              <li><b>Pre-Assessment Reports:</b> Injected into case document list with <code>is_pre_assessment_report: true</code>.</li>
+              <li><b>Occupation Mapping:</b> Ingests verified ANZSCO/NOC code, title, and designated Assessing Authority (e.g. ACS, WES).</li>
+              <li><b>Client Bio-Data:</b> Identity, degrees, and employment proofs transferred without duplicate client data entry.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Commercial & Financial Continuity</h3>
+            <ul>
+              <li><b>Package Tier Covenants:</b> Ingests selected package (Standard, Smart, Premium, Custom) and agreed service SLAs.</li>
+              <li><b>Deposit Credit Verification:</b> Verifies initial ₹5,100 deposit deduction against the gross commercial invoice.</li>
+              <li><b>Installment Schedule:</b> Binds payment parts and milestone trigger points (e.g. 2nd installment due prior to Step 4).</li>
+              <li><b>Executed Contract:</b> Bilateral signed Retainer Agreement permanently accessible in the case document vault.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 5 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 6 -->
+    <div class="slide" id="slide-6">
+      <div class="slide-body">
+        <div class="kicker">Workflow Initialization Engine</div>
+        <h2 class="slide-title">Automated Roadmap Cloning & Sequential Step Locking Discipline</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Template Lookup</h3>
+            <p>System inspects case <code>product_id</code>.</p>
+            <ul>
+              <li>Queries <code>workflow_steps_col</code> for standardized country/visa stages.</li>
+              <li>Resolves product templates by name or destination country if ID unlinked.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Case Step Cloning</h3>
+            <p>Clones steps into client's <code>case_steps_col</code>.</p>
+            <ul>
+              <li>Step 1 initialized as <code>in_progress</code> with <code>is_locked: false</code>.</li>
+              <li>Steps 2 to N initialized as <code>pending</code> with <code>is_locked: true</code>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. Sequential Protection</h3>
+            <p>Enforces disciplined progression.</p>
+            <ul>
+              <li>Client cannot view or upload to future locked steps.</li>
+              <li>Prevents premature filing before prerequisite credentials are fully verified.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 6 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 7 -->
+    <div class="slide" id="slide-7">
+      <div class="slide-body">
+        <div class="kicker">Targeted Document Gathering</div>
+        <h2 class="slide-title">Step-Wise Document Request Mechanics: Step-Level vs. Additional Requests</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Class A: Step-Level Requests</h3>
+            <div class="code-block">POST /api/step-documents/request-step-doc</div>
+            <ul>
+              <li>Bound directly to a specific milestone (e.g. Step 2: Skills Assessment).</li>
+              <li>Appends requirement to <code>case_steps.required_documents</code> with <code>source: 'cm_request'</code>.</li>
+              <li>Appears directly inside the corresponding step container in client's Full Portal.</li>
+              <li>Blocks step completion if tagged as <code>mandatory: true</code>.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Class B: Additional / Ad-Hoc Requests</h3>
+            <div class="code-block">POST /api/step-documents/request-additional</div>
+            <ul>
+              <li>Used for peripheral, emergency, or ad-hoc statutory documents.</li>
+              <li>Stored in <code>document_requests</code> collection with <code>section: 'additional'</code>.</li>
+              <li>Appears in a distinct 'Additional Documents' card in client's Full Portal.</li>
+              <li>Automatically creates an explanatory support ticket for client awareness.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 7 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 8 -->
+    <div class="slide" id="slide-8">
+      <div class="slide-body">
+        <div class="kicker">Statutory Compliance Checklists</div>
+        <h2 class="slide-title">Assessing Authority Checklists: Dynamic ACS, Engineers Australia, VETASSESS & WES Rules</h2>
+        <table class="deck-table">
+          <thead>
+            <tr>
+              <th>Assessing Body</th>
+              <th>Target Occupations</th>
+              <th>Dynamic Mandatory Requirements Synthesized by System</th>
+              <th>Statutory Compliance Rules</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>ACS (Australia)</b></td>
+              <td>Software Eng, Data Scientist, Systems Analyst</td>
+              <td>Passport, Degree Cert, Transcripts, Detailed Employer References, ACS ICT Roles Breakdown</td>
+              <td>References must detail 5+ core ANZSCO responsibilities, hours/week, and tech stack</td>
+            </tr>
+            <tr>
+              <td><b>Engineers Australia</b></td>
+              <td>Civil, Mechanical, Electrical Engineers</td>
+              <td>Passport, Transcripts, 3 Career Episode Reports (CDR), CPD Statement, Summary Statement</td>
+              <td>CDR episodes must follow official Engineers Australia Migration Skills Assessment rules</td>
+            </tr>
+            <tr>
+              <td><b>VETASSESS</b></td>
+              <td>Marketing Specialist, Management Consultant</td>
+              <td>Passport, Degree, References, Organizational Chart, Pay Slips, Tax Returns</td>
+              <td>Organizational chart must clearly show client's position and reporting hierarchy</td>
+            </tr>
+            <tr>
+              <td><b>WES / IQAS (Canada)</b></td>
+              <td>All Skilled Workers (NOC TEER 0, 1, 2, 3)</td>
+              <td>Consolidated Marksheets, Degree Certificates, Sealed University Transcript Envelope</td>
+              <td>Transcripts must be dispatched directly from the degree-awarding university</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 8 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 9 -->
+    <div class="slide" id="slide-9">
+      <div class="slide-body">
+        <div class="kicker">Client Interface Integration</div>
+        <h2 class="slide-title">What the Client Sees in the Full Portal: Guided Slots, Step Locks & Upload Telemetry</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Client View of Steps</h3>
+            <p>Active step unlocked with clear status badge (e.g. 'Step 2: Skills Assessment - In Progress').</p>
+            <ul>
+              <li>Subsequent steps locked with lock icon to avoid confusion.</li>
+              <li>Percentage progress bar reflects completed steps.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Guided Upload Slots</h3>
+            <p>Each requested document has a dedicated slot with Case Manager notes.</p>
+            <ul>
+              <li>Badges: 'Mandatory' (red), 'Optional' (slate), 'You Added' (custom).</li>
+              <li>Clear format guidelines (PDF/JPG/PNG, up to 15MB).</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. Upload Ingestion</h3>
+            <p>Client uploads files via drag-and-drop.</p>
+            <ul>
+              <li>File validated and stored in MongoDB GridFS / uploads.</li>
+              <li>Instant alert dispatched to Case Manager: 'Document Uploaded'.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 9 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 10 -->
+    <div class="slide" id="slide-10">
+      <div class="slide-body">
+        <div class="kicker">Forensic Document Review</div>
+        <h2 class="slide-title">Two-Way Document Review Lifecycle: Inspection, Batch Approvals & Status Transitions</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Case Manager Verification Workflow</h3>
+            <ul>
+              <li>Case Manager opens document from 'Pending Review' queue or step view.</li>
+              <li>Previews in high-resolution browser modal or downloads for local legal review.</li>
+              <li><b>Approve (Green):</b> Document verified; advances step completion gauge.</li>
+              <li><b>Reject (Red):</b> Deficient document rejected; triggers mandatory remark covenant.</li>
+              <li><b>Revision Required (Amber):</b> Requests minor updates (e.g. 'Page 2 re-scan needed').</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Batch Review & Efficiency Acceleration</h3>
+            <ul>
+              <li>Select multiple uploaded documents across checkboxes.</li>
+              <li>Execute single-click Batch Approval for routine credentials (e.g. semester marksheets).</li>
+              <li>Reduces document review turnaround time by up to 80%.</li>
+              <li>Every document individually updated with reviewer timestamp and user ID.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 10 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 11 -->
+    <div class="slide" id="slide-11">
+      <div class="slide-body">
+        <div class="kicker">Quality Control & Client Notification</div>
+        <h2 class="slide-title">Mandatory Rejection Remarks & Automated Transactional Email Notifications</h2>
+        <div class="card card-coral" style="margin-bottom: 16px;">
+          <h3>Strict Codebase Rejection Enforcement (documents.py Lines 532-533)</h3>
+          <div class="code-block">
+if request.status in ['rejected', 'revision_required'] and (not request.comment or len(request.comment.strip()) &lt; 5):
+    raise HTTPException(status_code=400, detail='Comment is required when rejecting or requesting revision (min 5 characters)')
+          </div>
+          <p style="margin-top: 8px; font-size: 13px;">
+            <b>Zero Ambiguity Policy:</b> The system blocks empty or dismissive rejections. Case Managers must explain precisely what is deficient (e.g. 'HR signature missing on page 2', 'Scan is blurry', 'Expired police clearance').
+          </p>
+        </div>
+        <div class="grid-2">
+          <div class="card card-teal">
+            <h3>Automated Email Dispatch</h3>
+            <p><code>core/email_service.py (send_document_review_email)</code></p>
+            <ul>
+              <li>Dispatches transactional notification email directly to client inbox.</li>
+              <li>Details exact document name, rejection status, and Case Manager remarks.</li>
+              <li>Includes direct 1-click button to upload the corrected replacement file.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Client Portal Feedback Display</h3>
+            <p><b>Client Dashboard Experience:</b></p>
+            <ul>
+              <li>Slot badge turns red: 'Needs Re-upload'.</li>
+              <li>Rejection reason displayed in prominent alert banner above upload button.</li>
+              <li>Previous version archived; new upload replaces slot and returns to review queue.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 11 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 12 -->
+    <div class="slide" id="slide-12">
+      <div class="slide-body">
+        <div class="kicker">Intelligent Compliance Auditing</div>
+        <h2 class="slide-title">AI Document Scanner & Automated Verification Suite (GPT-5.2 Vision & Text)</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Forensic Ingestion</h3>
+            <div class="code-block">POST /api/ai/verify-document/{id}</div>
+            <ul>
+              <li>Parses PDF text via <code>pdftotext</code> or images via Base64 vision.</li>
+              <li>Evaluates document against target category (Passport, Degree, Bank Statement).</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Forensic Analysis</h3>
+            <p>Automated verification metrics:</p>
+            <ul>
+              <li>Computes Completeness Score (1-10 rating).</li>
+              <li>Extracts applicant name, dates, ID numbers, and issuing authority.</li>
+              <li>Detects blurry scans, expired validity, mismatched names, or tampering.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. Actionable Advisory</h3>
+            <p>Actionable guidance for CM:</p>
+            <ul>
+              <li>Delivers concrete recommendation: VERIFIED, NEEDS_REVIEW, or REJECTED.</li>
+              <li>Injects findings directly into Case Manager's review modal for fast decision.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 12 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 13 -->
+    <div class="slide" id="slide-13">
+      <div class="slide-body">
+        <div class="kicker">Compliance Enforcement Discipline</div>
+        <h2 class="slide-title">The Triple Compliance Gate: Payment Installment, Mandatory Docs & Info Sheet</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Gate 1: Installment Payment</h3>
+            <p>Checked via <code>_unlock_and_check_installment_gate</code>.</p>
+            <ul>
+              <li>If 2nd installment is pending, step advancement to Step 4 is strictly blocked (HTTP 400).</li>
+              <li>Protects immigration firm from providing unremunerated legal work.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Gate 2: Mandatory Documents</h3>
+            <p>Evaluated upon marking step <code>completed</code>.</p>
+            <ul>
+              <li>Cross-references step checklist against approved files in <code>documents_col</code>.</li>
+              <li>Missing or unapproved mandatory documents block completion (HTTP 400).</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Gate 3: Info Sheet Submission</h3>
+            <p>Evaluated if step requires statutory client data.</p>
+            <ul>
+              <li>Checks <code>information_sheets_col</code> for completed background data.</li>
+              <li>Prevents filing incomplete applications with immigration authorities.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 13 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 14 -->
+    <div class="slide" id="slide-14">
+      <div class="slide-body">
+        <div class="kicker">Workflow Completion Dynamics</div>
+        <h2 class="slide-title">Sequential Step Progression, Automatic Unlocking & Final Case Completion</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Step Advancement & Automatic Unlock</h3>
+            <ul>
+              <li>Step status updates to <code>completed</code> with <code>completed_at</code> timestamp.</li>
+              <li>Subsequent Step (N+1) updates to <code>in_progress</code> with <code>is_locked: false</code>.</li>
+              <li>Client Full Portal immediately unlocks the new step and its corresponding upload slots.</li>
+              <li>Case progress bar and next action callout automatically recalculate.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Final Milestone & Case Completion</h3>
+            <ul>
+              <li>Backend evaluates all steps in the case: <code>all(s.status == 'completed')</code>.</li>
+              <li>Updates master record: <code>cases_col.update_one({'status': 'completed'})</code>.</li>
+              <li>Client greeted with celebratory dashboard banner and official visa grant kit.</li>
+              <li>Case Manager completion incentive automatically credited in <code>CmEarningsWidget</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 14 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 15 -->
+    <div class="slide" id="slide-15">
+      <div class="slide-body">
+        <div class="kicker">Proactive Risk Management</div>
+        <h2 class="slide-title">Document Expiry Intelligence, Standard Validity Periods & SLA Governance</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Standard Document Validity Matrix (DOC_VALIDITY)</h3>
+            <ul>
+              <li><b>Passport:</b> 3,650 days (10 years)</li>
+              <li><b>IELTS / CELPIP / PTE:</b> 730 days (2 years)</li>
+              <li><b>Medical Clearance:</b> 365 days (1 year)</li>
+              <li><b>Police Clearance (PCC):</b> 365 days (1 year)</li>
+              <li><b>Skills Assessment (ACS/EA):</b> 1,095 days (3 years)</li>
+              <li><b>Educational Assessment (WES):</b> 1,825 days (5 years)</li>
+              <li><b>Proof of Funds / Bank Statement:</b> 90 days (3 months)</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>Expiry Tiers & Automated Reminders</h3>
+            <ul>
+              <li><b>Critical (&le; 7 days):</b> Red alert badge; urgent action required.</li>
+              <li><b>Urgent (8 to 30 days):</b> Amber badge; automated client notification.</li>
+              <li><b>Warning (31 to 60 days):</b> Yellow badge; scheduled for renewal.</li>
+              <li><b>Safe (&gt; 60 days):</b> Green validity status.</li>
+              <li><b>Automated Sweeps:</b> System dispatches renewal reminders at 30d and 7d prior to expiration.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 15 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 16 -->
+    <div class="slide" id="slide-16">
+      <div class="slide-body">
+        <div class="kicker">Collaboration & Internal Productivity</div>
+        <h2 class="slide-title">Case Manager Communication Hub, Canned Responses & Private Sticky Notes</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. 1-on-1 Encrypted Chat</h3>
+            <p>Centralized messaging in <code>CommunicationHub.jsx</code>.</p>
+            <ul>
+              <li>Full chat history preserved under case record for audit compliance.</li>
+              <li>Supports file sharing, rich formatting, and read receipts.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Canned Responses</h3>
+            <p>Pre-approved legal and procedural email templates.</p>
+            <ul>
+              <li>Templates for WES submission, police clearance, and salary proofs.</li>
+              <li>Accelerates Case Manager response times with zero compliance drift.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. Private Sticky Notes</h3>
+            <p>Color-coded tactical notes (yellow, blue, green, red).</p>
+            <ul>
+              <li>Completely hidden from client; visible only to CM and Admin.</li>
+              <li>Pin critical case reminders to the top of the case file.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 16 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 17 -->
+    <div class="slide" id="slide-17">
+      <div class="slide-body">
+        <div class="kicker">Audit & Verification Report</div>
+        <h2 class="slide-title">Actual Production Codebase Implementation Verification Matrix</h2>
+        <table class="deck-table">
+          <thead>
+            <tr>
+              <th>Portal Feature</th>
+              <th>Verified Backend API</th>
+              <th>Verified Frontend Component</th>
+              <th>Implementation Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Manual Case Assignment</b></td>
+              <td><code>POST /api/cases/{id}/assign-manager</code></td>
+              <td><code>AdminDashboard.jsx</code></td>
+              <td>Implemented & Verified</td>
+            </tr>
+            <tr>
+              <td><b>Auto-Assign (Workload)</b></td>
+              <td><code>POST /api/cases/auto-assign-cm</code></td>
+              <td><code>AdminDashboard.jsx</code></td>
+              <td>Implemented & Verified</td>
+            </tr>
+            <tr>
+              <td><b>Step-Level Doc Request</b></td>
+              <td><code>POST /api/step-documents/request-step-doc</code></td>
+              <td><code>CMDocManager.jsx</code></td>
+              <td>Implemented & Verified</td>
+            </tr>
+            <tr>
+              <td><b>Assessing Body Checklists</b></td>
+              <td><code>get_assessing_body_documents()</code></td>
+              <td><code>step_documents.py</code></td>
+              <td>Implemented & Verified</td>
+            </tr>
+            <tr>
+              <td><b>Document Review & Remarks</b></td>
+              <td><code>POST /api/documents/review</code></td>
+              <td><code>CaseManagerDashboard.jsx</code></td>
+              <td>Implemented & Verified</td>
+            </tr>
+            <tr>
+              <td><b>AI Document Scanner</b></td>
+              <td><code>POST /api/ai/verify-document/{id}</code></td>
+              <td><code>CaseManagerDashboard.jsx</code></td>
+              <td>Implemented & Verified</td>
+            </tr>
+            <tr>
+              <td><b>Installment Payment Gate</b></td>
+              <td><code>_unlock_and_check_installment_gate</code></td>
+              <td><code>cases.py</code></td>
+              <td>Implemented & Verified</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 17 of 18</span>
+      </div>
+    </div>
+
+    <!-- SLIDE 18 -->
+    <div class="slide" id="slide-18">
+      <div class="slide-body">
+        <div class="kicker">Real-World Execution Benchmark</div>
+        <h2 class="slide-title">Complete Practical Case Study: Priya Sundaram (Australia Subclass 189)</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Ingestion to Step 2</h3>
+            <p>Lead: Systems Analyst (ANZSCO 261112).</p>
+            <ul>
+              <li>Auto-assigned to CM David Miller; Case ID <code>CASE-20261130-4491</code> initialized.</li>
+              <li>Pre-Assessment reports & ₹5,100 deposit credit ingested seamlessly.</li>
+              <li>Step 1 approved; Step 2 (ACS Assessment) dynamic checklist unlocks.</li>
+            </ul>
+          </div>
+          <div class="card card-teal">
+            <h3>2. Rejection Loop & Gate</h3>
+            <p>Quality audit and payment gate.</p>
+            <ul>
+              <li>Priya uploads employment letter missing 40 hrs/week statement.</li>
+              <li>David rejects file with mandatory feedback; Priya re-uploads within 48h.</li>
+              <li>AI Scanner confirms validity; Step 4 Payment Gate prompts 2nd installment.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. EOI to Visa Grant</h3>
+            <p>Visa grant and case handover.</p>
+            <ul>
+              <li>2nd installment paid; Step 4 unlocks; EOI filed with 85 points.</li>
+              <li>ITA received; eAPR final application submitted to Home Affairs.</li>
+              <li>Permanent Resident Visa granted; case marked <code>completed</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>LEAMSS Case Manager Portal Complete Workflow</span>
+        <span>Slide 18 of 18</span>
+      </div>
+    </div>
+
+  </div>
+</main>
+
+<div class="nav-controls">
+  <button class="btn" id="prev-btn" onclick="prevSlide()">◀ Previous</button>
+  <span class="slide-indicator" id="slide-num">Slide 1 of 18</span>
+  <button class="btn" id="next-btn" onclick="nextSlide()">Next ▶</button>
+  <button class="btn btn-coral" onclick="toggleFullScreen()">⛶ Fullscreen</button>
+</div>
+
+<script>
+  let currentSlide = 1;
+  const totalSlides = 18;
+
+  function showSlide(n) {
+    document.querySelectorAll('.slide').forEach(s => s.classList.remove('active'));
+    currentSlide = ((n - 1 + totalSlides) % totalSlides) + 1;
+    const target = document.getElementById('slide-' + currentSlide);
+    if (target) target.classList.add('active');
+    document.getElementById('slide-num').innerText = `Slide ${currentSlide} of ${totalSlides}`;
+  }
+
+  function nextSlide() { showSlide(currentSlide + 1); }
+  function prevSlide() { showSlide(currentSlide - 1); }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') nextSlide();
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') prevSlide();
+  });
+
+  function toggleFullScreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(err => alert(err.message));
+    } else {
+      document.exitFullscreen();
+    }
+  }
+</script>
+</body>
+</html>

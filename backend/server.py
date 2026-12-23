@@ -11,12 +11,23 @@ if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+
+# On Windows, register native library directories for WeasyPrint (Pango/Cairo/GLib)
+if sys.platform == "win32":
+    _dll_cand = os.path.join(os.path.dirname(__file__), "bin", "weasyprint", "onedir", "weasyprint", "_internal")
+    if os.path.exists(_dll_cand) and hasattr(os, "add_dll_directory"):
+        try:
+            os.add_dll_directory(_dll_cand)
+        except Exception:
+            pass
+
 from dotenv import load_dotenv
 load_dotenv()
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
-from fastapi import FastAPI, Request
+from typing import Optional
+from fastapi import FastAPI, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from core.database import init_db
 from services.atlas_country_service import seed_atlas_countries
@@ -85,6 +96,7 @@ from routers.sales_occupations import router as sales_occupations_router
 from routers.sales_calculator import router as sales_calculator_router
 from routers.sales_ai_helpers import router as sales_ai_helpers_router
 from routers.sales_assessments import router as sales_assessments_router
+from routers.au_classification_versions import router as au_classification_versions_router
 from routers.occupation_master import router as occupation_master_router, bodies_router as skill_body_master_router
 from routers.occupation_master_import import router as occupation_master_import_router
 from routers.kb_settings import router as kb_settings_router
@@ -103,8 +115,12 @@ from routers.departments import router as departments_router
 from routers.rbac_admin import router as rbac_admin_router
 from routers.admin_users import router as admin_users_router
 from routers.attendance import router as attendance_router
+from routers.policy6 import router as policy6_router
 from routers.leaves import router as leaves_router
+from routers.performance import router as performance_router
+from routers.growth_pool import router as growth_pool_router
 from routers.hr_admin import router as hr_admin_router
+from routers.totp import router as totp_router
 from routers.targets import router as targets_router
 from routers.express_sales import router as express_sales_router
 from routers.vendors import router as vendors_router
@@ -114,11 +130,11 @@ from routers.sales_commission import router as sales_commission_router
 from routers.sales_incentive_portal import router as sales_incentive_portal_router
 from routers.cm_earnings import router as cm_earnings_router
 from routers.partner_earnings import router as partner_earnings_router
-from routers.growth_pool import router as growth_pool_router
 from routers.vendor_portal import router as vendor_portal_router
 from routers.payouts import router as payouts_router
 from routers.people import router as people_router
 from routers.cockpit import router as cockpit_router
+from routers.website_sync import router as website_sync_router
 from routers.anz_intel import router as anz_intel_router
 from routers.public_atlas import router as public_atlas_router
 from routers.admin_public_pages import router as admin_public_pages_router, public_router as public_pages_read_router
@@ -177,10 +193,12 @@ from routers.internal_chat import router as internal_chat_router
 from routers.support_tickets import router as support_tickets_router
 from routers.rbac_v2 import router as rbac_v2_router
 from routers.country_workflows import router as country_workflows_router  # Sweep B.1
-from routers.case_workspace import router as case_workspace_router
-from routers.case_mailbox import router as case_mailbox_router
 # Phase 19 — SEO SSG generator
-from routers.seo_ssg import router as seo_ssg_router, regenerate_all as ssg_regenerate_all
+from routers.seo_ssg import (
+    router as seo_ssg_router,
+    public_ssr_router as atlas_public_ssr_router,
+    regenerate_all as ssg_regenerate_all,
+)
 # Phase 18.7 — Notification channels + digest scheduler
 from routers.notification_channels import (
     router as notification_channels_router,
@@ -194,13 +212,11 @@ from routers.bulk_assessments import router as bulk_assessments_router
 from routers.fee_master import router as fee_master_router
 from routers.email_settings import router as email_settings_router
 from routers.email_templates import router as email_templates_router
+from routers.whatsapp_templates import router as whatsapp_templates_router
+from routers.whatsapp_chat import router as whatsapp_chat_router
 from routers.public_resume import router as public_resume_router
 from routers.migroto import router as migroto_router
 from routers.product_master import router as product_master_router
-# Restored CRM & WhatsApp routers from main
-from routers.website_sync import router as website_sync_router
-from routers.whatsapp_templates import router as whatsapp_templates_router
-from routers.whatsapp_chat import router as whatsapp_chat_router
 from routers.crm_communication import router as crm_communication_router
 from routers.crm_telephony import router as crm_telephony_router
 from routers.crm_activities import router as crm_activities_router
@@ -208,26 +224,56 @@ from routers.crm_sales import router as crm_sales_router
 from routers.crm_website_leads import router as crm_website_leads_router
 from routers.salesperson_activity import router as salesperson_activity_router
 from routers.integrations import router as integrations_router
+from routers.case_workspace import router as case_workspace_router
+from routers.case_mailbox import router as case_mailbox_router
 
 app = FastAPI(title="LEAMSS Portal API", version="3.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "https://app.leamss.com",
+        "https://api.leamss.com",
+        "https://leamss.com",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:8001",
+        "http://127.0.0.1:8001",
+    ],
+    allow_origin_regex=r"^https?://((localhost|127\.0\.0\.1)(:\d+)?|([a-zA-Z0-9-]+\.)?leamss\.com)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    import logging
+    from fastapi.responses import JSONResponse
+    logging.getLogger("leamss.server").exception("Unhandled server exception on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
 @app.on_event("startup")
 async def startup():
     import asyncio
     from core.database import client, db
-    client.get_io_loop = asyncio.get_running_loop
-    await init_db()
+    try:
+        client.get_io_loop = asyncio.get_running_loop
+    except Exception:
+        pass
 
-    await seed_atlas_countries(db)
+    try:
+        await init_db()
+    except Exception as e:
+        print(f"[Init DB WARN] {e}")
+
+    try:
+        await seed_atlas_countries(db)
+    except Exception as e:
+        print(f"[Seed Atlas Countries WARN] {e}")
+
     try:
         from seeds.assessing_authorities_au import ensure_seeded_in_db
         await ensure_seeded_in_db(db)
@@ -240,17 +286,17 @@ async def startup():
         await seed_banks()
     except Exception as e:
         print(f"[Bank Seeder WARN] {e}")
-    # Auto-seed if database is empty (only in development or test environments)
-    from core.database import users_col
-    count = await users_col.count_documents({})
-    if count == 0:
-        env = os.environ.get("ENVIRONMENT", "development").lower()
-        if env not in ("production", "prod"):
-            print(f"[{env.upper()}] Database empty, seeding default demo users...")
+
+    try:
+        # Auto-seed if database is empty
+        from core.database import users_col
+        count = await users_col.count_documents({})
+        if count == 0:
+            print("Database empty, seeding...")
             await seed_database()
             print("Database seeded successfully!")
-        else:
-            print("[SECURITY] Production environment detected; skipping auto-seeding of default demo users.")
+    except Exception as e:
+        print(f"[Database Seeder WARN] {e}")
     
     # Run RBAC Phase 1 migration (idempotent — safe on every boot)
     try:
@@ -266,6 +312,36 @@ async def startup():
                 print(f"[RBAC WARN] {w}")
     except Exception as e:
         print(f"[RBAC ERROR] {e}")
+
+    # Idempotent non-disruptive sync: ensure Compliance & Legal role and existing users
+    # include case_manager_portal in ui_modules (never touches attendance logs or sessions).
+    try:
+        from core.auth import is_compliance_or_legal_user
+        await db["roles"].update_many(
+            {
+                "$or": [
+                    {"key": "compliance_officer"},
+                    {"key": {"$regex": "compliance|legal", "$options": "i"}},
+                    {"department": {"$regex": "compliance|legal", "$options": "i"}},
+                ]
+            },
+            {"$addToSet": {"ui_modules": "case_manager_portal"}},
+        )
+        synced_cm_users = 0
+        async for u in db["users"].find(
+            {"user_type": {"$nin": ["client", "external"]}},
+            {"_id": 0, "id": 1, "user_type": 1, "role": 1, "rbac_role": 1, "department": 1, "designation": 1, "ui_modules": 1},
+        ):
+            if is_compliance_or_legal_user(u) and "case_manager_portal" not in (u.get("ui_modules") or []):
+                await db["users"].update_one(
+                    {"id": u["id"]},
+                    {"$addToSet": {"ui_modules": "case_manager_portal"}},
+                )
+                synced_cm_users += 1
+        if synced_cm_users:
+            print(f"[RBAC] Synced case_manager_portal ui_module for {synced_cm_users} Compliance & Legal user(s)")
+    except Exception as e:
+        print(f"[RBAC WARN] Compliance case_manager_portal sync skipped: {e}")
 
     # Run Phase 3A Attendance & Leave migration (idempotent)
     try:
@@ -426,21 +502,12 @@ async def startup():
         except Exception as e:
             print(f"[Fee Master auto-seed ERROR — non-fatal] {e}")
 
-        # Auto-seed complete Australian ANZSCO Skilled Occupations (2013 GSM + 2022 Core Skills) — 100% of all 931 AU occupations
+        # Auto-populate and verify all official 1,236 ANZSCO occupations on server startup
         try:
-            from scripts.enrich_all_931_au_occupations import enrich_and_verify_all_931_au_occupations
-            await enrich_and_verify_all_931_au_occupations()
-            print("[ANZSCO AU] 100% Complete Australian skilled occupations enriched and verified on startup.")
+            from scripts.populate_all_1236_anzsco import run_population
+            await run_population()
         except Exception as e:
-            print(f"[ANZSCO AU WARN — non-fatal] {e}")
-
-        # Auto-seed SkillSelect EOI Backlog data for all AU occupations
-        try:
-            from scripts.seed_eoi_backlog import seed_eoi_backlog
-            await seed_eoi_backlog()
-            print("[EOI Backlog] SkillSelect pool data seeded on startup.")
-        except Exception as e:
-            print(f"[EOI Backlog WARN — non-fatal] {e}")
+            print(f"[ANZSCO 1236 auto-population ERROR — non-fatal] {e}")
         # Start APScheduler (every 30 min). Disabled in tests via LEAMSS_DISABLE_SCHEDULER env.
         if not os.environ.get("LEAMSS_DISABLE_SCHEDULER"):
             try:
@@ -470,7 +537,117 @@ async def startup():
                         )
                 except Exception:  # noqa: BLE001
                     pass
-                # Client Case Mailbox — automatic 30-second live Google Workspace sync
+                async def periodic_meeting_reminders_and_followups():
+                    try:
+                        from services.integrations.calendly_service import (
+                            process_due_meeting_reminders,
+                            auto_complete_past_meetings_and_create_tasks
+                        )
+                        await process_due_meeting_reminders(db)
+                        await auto_complete_past_meetings_and_create_tasks(db)
+                    except Exception as m_err:
+                        print(f"[Meeting Reminders Job WARN] {m_err}")
+
+                _digest_scheduler.add_job(
+                    periodic_meeting_reminders_and_followups,
+                    "interval",
+                    minutes=1,
+                    id="meeting_reminders_and_followups",
+                    replace_existing=True,
+                )
+
+                async def periodic_calendly_sync():
+                    try:
+                        from services.integrations.calendly_service import sync_calendly_integration
+                        cursor = db["integrations"].find({"provider": "calendly", "status": "connected"})
+                        async for integ in cursor:
+                            await sync_calendly_integration(
+                                company_id=integ.get("company_id", "comp_leamss_primary"),
+                                integration_id=integ["id"]
+                            )
+                    except Exception as c_err:
+                        print(f"[Calendly Sync Job WARN] {c_err}")
+
+                _digest_scheduler.add_job(
+                    periodic_calendly_sync,
+                    "interval",
+                    seconds=45,
+                    id="calendly_leads_auto_sync",
+                    replace_existing=True,
+                )
+
+                # Recurring Leave Quota Crediting
+                try:
+                    from routers.hr_admin import auto_credit_recurring_leave_quotas
+                    _digest_scheduler.add_job(
+                        auto_credit_recurring_leave_quotas,
+                        CronTrigger(hour=0, minute=5, timezone="UTC"),
+                        id="auto_credit_leave_quotas_nightly",
+                        replace_existing=True,
+                    )
+                    import asyncio
+                    asyncio.create_task(auto_credit_recurring_leave_quotas())
+                except Exception as e:
+                    print(f"[HR Leave Scheduler ERROR] {e}")
+
+                # Automated Monthly Payroll
+                try:
+                    from routers.payroll import auto_generate_monthly_payslips
+                    _digest_scheduler.add_job(
+                        auto_generate_monthly_payslips,
+                        CronTrigger(day=1, hour=1, minute=0, timezone="UTC"),
+                        id="monthly_auto_payslips",
+                        replace_existing=True,
+                    )
+                except Exception as e:
+                    print(f"[Payroll Scheduler ERROR] {e}")
+
+                # Continuous Growth Pool Expense & NRR Auto-Sync
+                try:
+                    from routers.growth_pool import auto_sync_all_open_nrr_pools
+                    _digest_scheduler.add_job(
+                        auto_sync_all_open_nrr_pools,
+                        "interval",
+                        minutes=5,
+                        id="growth_pool_auto_sync",
+                        replace_existing=True,
+                    )
+                    import asyncio
+                    asyncio.create_task(auto_sync_all_open_nrr_pools(reason="Startup Expense & NRR Sync"))
+                    print("[Growth Pool Automation] 5-min Expense & NRR sync active")
+                except Exception as e:
+                    print(f"[Growth Pool Automation ERROR] {e}")
+
+                # Daily 11:00 PM IST Auto Punch-Out + 15-min safety catch-up for unclosed employee shifts
+                try:
+                    from core.attendance_logic import auto_punch_out_unclosed_shifts
+
+                    async def _nightly_auto_punch_out_job():
+                        return await auto_punch_out_unclosed_shifts(force=True)
+
+                    async def _auto_punch_out_sweep_job():
+                        return await auto_punch_out_unclosed_shifts(force=False)
+
+                    _digest_scheduler.add_job(
+                        _nightly_auto_punch_out_job,
+                        CronTrigger(hour=23, minute=0, timezone="Asia/Kolkata"),
+                        id="attendance_auto_punch_out_11pm_ist",
+                        replace_existing=True,
+                    )
+                    _digest_scheduler.add_job(
+                        _auto_punch_out_sweep_job,
+                        "interval",
+                        minutes=15,
+                        id="attendance_auto_punch_out_sweep",
+                        replace_existing=True,
+                    )
+                    import asyncio
+                    asyncio.create_task(auto_punch_out_unclosed_shifts(force=False))
+                    print("[Attendance Scheduler] Daily 11:00 PM IST Auto Punch-Out + 15-min safety sweep active")
+                except Exception as e:
+                    print(f"[Attendance Scheduler ERROR] {e}")
+
+                # Client Case Mailbox — automatic 30-second live Google Workspace / SES S3 sync
                 try:
                     from services.case_mailbox_service import CaseMailboxService
                     _digest_scheduler.add_job(
@@ -483,14 +660,109 @@ async def startup():
                     )
                 except Exception:  # noqa: BLE001
                     pass
+
                 _digest_scheduler.start()
                 app.state.digest_scheduler = _digest_scheduler
+                try:
+                    asyncio.create_task(periodic_calendly_sync())
+                except Exception:
+                    pass
                 print("[Phase18.7] Client-error digest scheduler started (30 min interval)")
-                print("[CaseMailbox] Live Google Workspace auto-sync scheduler active (30s interval)")
+                print("[CaseMailbox] Live auto-sync scheduler active (30s interval)")
             except Exception as e:
                 print(f"[Phase18.7 scheduler ERROR] {e}")
     except Exception as e:
         print(f"[Phase17.0 ERROR] {e}")
+
+    # Automated continuous background sync & reconciliation for Navratri website registrations & payments
+    try:
+        import asyncio
+
+        async def _navratri_background_sync_loop():
+            await asyncio.sleep(2)
+            try:
+                from core.website_sync import reconcile_navratri_leads
+                await reconcile_navratri_leads()
+            except Exception:
+                pass
+
+            while True:
+                try:
+                    from core.website_sync import sync_from_mysql_database, reconcile_navratri_leads
+                    await reconcile_navratri_leads()
+                    res = await sync_from_mysql_database()
+                    if res.get("total_synced", 0) > 0:
+                        print(f"[Auto-Sync Navratri] Synced {res.get('total_synced')} leads")
+                except Exception:
+                    pass
+                await asyncio.sleep(60)
+
+        asyncio.create_task(_navratri_background_sync_loop())
+        print("[Navratri Sync] Automated continuous background sync & reconciliation daemon started (60s loop)")
+
+        async def _google_sheets_background_sync_loop():
+            await asyncio.sleep(10)
+            while True:
+                try:
+                    from core.database import db
+                    from services.integrations.google_services import fetch_sheets_leads
+                    from services.integrations.lead_ingestion_service import ingest_lead
+
+                    integrations = await db["integrations"].find({
+                        "provider": "google_sheets",
+                        "status": "connected"
+                    }).to_list(50)
+
+                    for integ in integrations:
+                        creds = integ.get("credentials") or {}
+                        company_id = integ.get("company_id") or "comp_leamss_primary"
+                        leads = await fetch_sheets_leads(creds, max_rows=50)
+                        synced_any = 0
+                        for l in leads:
+                            try:
+                                ingest_res = await ingest_lead(company_id, integ.get("id"), "google_sheets", l)
+                                if ingest_res.get("status") in ("created", "updated"):
+                                    synced_any += 1
+                            except Exception as e_row:
+                                print(f"[Google Sheets Sync Row Error] {e_row}")
+                        if synced_any > 0:
+                            await db["integrations"].update_one(
+                                {"id": integ.get("id")},
+                                {"$inc": {"total_leads_synced": synced_any}, "$set": {"last_synced_at": datetime.now(timezone.utc)}}
+                            )
+                except Exception as e_loop:
+                    print(f"[Google Sheets Loop Error] {e_loop}")
+                    pass
+                await asyncio.sleep(15)
+
+        asyncio.create_task(_google_sheets_background_sync_loop())
+        print("[Google Sheets Sync] Automated background sync daemon started (15s loop)")
+
+        async def _website_leads_background_sync_loop():
+            await asyncio.sleep(5)
+            while True:
+                try:
+                    from services.website_mysql_sync import sync_live_website_export
+                    res = await sync_live_website_export("https://leamss.com/api/crm-website-leads-export")
+                    if res.get("total_new_leads", 0) > 0:
+                        print(f"[Auto-Sync Website Leads] Ingested {res.get('total_new_leads')} new leads from https://leamss.com")
+                except Exception as e_w:
+                    print(f"[Website Leads Sync Loop Error] {e_w}")
+                await asyncio.sleep(30)
+
+        asyncio.create_task(_website_leads_background_sync_loop())
+        print("[Website Leads Sync] Automated continuous background sync daemon started (30s loop)")
+    except Exception as e:
+        print(f"[Website Sync WARN] {e}")
+
+    try:
+        from migrations.phase20261125_verify_all_au_occupations import run_phase20261125_verify_all_au_occupations
+        await run_phase20261125_verify_all_au_occupations(db)
+        print("[Migration] Verified all AU occupations in occupation_master")
+    except Exception as e:
+        print(f"[Migration WARN] phase20261125_verify_all_au_occupations: {e}")
+
+
 
 
 # Phase 18.7 — module-level handle to the scheduler so shutdown can stop it
@@ -652,6 +924,7 @@ async def seed_database():
 for r in [targets_router, cost_structures_router, auth_router, users_router, products_router,
           # Smart Sales Helper (Phase 6 v2) — MUST be before legacy sales_router so /sales/* paths resolve correctly
           sales_occupations_router, sales_calculator_router, sales_ai_helpers_router, sales_assessments_router,
+          au_classification_versions_router,
           occupation_master_router, skill_body_master_router, occupation_master_import_router,
           kb_settings_router, country_templates_router, country_guides_router,
           protection_policies_router, kb_unified_router, sales_wizard_v2_router,
@@ -674,10 +947,10 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           legal_archive_router, agreement_templates_router, pa_agreements_router,
           eligibility_router, eligibility_kb_router, eligibility_profiles_router, eligibility_info_sheet_router, doc_expiry_router, visa_compare_router, share_links_router, audit_insights_router,
           employees_router, departments_router, rbac_admin_router, admin_users_router,
-          attendance_router, leaves_router, hr_admin_router, express_sales_router, vendors_router,
+          policy6_router, attendance_router, leaves_router, performance_router, growth_pool_router, hr_admin_router, totp_router, express_sales_router, vendors_router,
           pa_allocations_router, sales_commission_router, sales_incentive_portal_router,
           cm_earnings_router, partner_earnings_router, vendor_portal_router, payouts_router, people_router,
-          cockpit_router, anz_intel_router, public_atlas_router,
+          cockpit_router, website_sync_router, anz_intel_router, public_atlas_router,
           admin_public_pages_router, public_pages_read_router,
           feedback_requests_router, sales_compare_router, client_errors_router,
           notification_channels_router, seo_ssg_router, scrapers_router,
@@ -694,13 +967,15 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           reimbursements_router, hr_analytics_router, content_studio_router, website_blogs_router,
           site_audit_router, dev_tracker_router,
           internal_chat_router, support_tickets_router, rbac_v2_router, country_workflows_router,atlas_countries_router,atlas_country_admin_router,
-          eoi_backlog_router, bulk_assessments_router, fee_master_router, email_settings_router, email_templates_router, public_resume_router,
-          migroto_router, case_workspace_router, case_mailbox_router,
-          website_sync_router, whatsapp_templates_router, whatsapp_chat_router,
-          crm_communication_router, crm_telephony_router, crm_activities_router,
-          crm_sales_router, crm_website_leads_router, salesperson_activity_router,
-          integrations_router, product_master_router, growth_pool_router]:
+          eoi_backlog_router, bulk_assessments_router, fee_master_router, email_settings_router, email_templates_router, whatsapp_templates_router, whatsapp_chat_router, public_resume_router, migroto_router,
+          product_master_router,
+          crm_communication_router, crm_telephony_router, crm_activities_router, crm_sales_router,
+          crm_website_leads_router, salesperson_activity_router, integrations_router,
+          case_workspace_router, case_mailbox_router]:
     app.include_router(r, prefix="/api")
+
+# Live /atlas SSR & /sitemap.xml routes (serves fresh HTML when Nginx proxies /atlas)
+app.include_router(atlas_public_ssr_router)
 
 
 @app.get("/api/health")
@@ -708,7 +983,13 @@ async def health():
     from core.database import client as mongo_client
     try:
         await mongo_client.admin.command("ping")
-        return {"status": "healthy", "database": "connected", "service": "LEAMSS Portal API v3.0 (MongoDB)"}
+        return {
+            "status": "healthy",
+            "database": "connected",
+            "service": "LEAMSS Portal API v3.0 (MongoDB)",
+            "version": "3.1.2",
+            "provider": "twilio",
+        }
     except Exception:
         return {"status": "unhealthy", "database": "disconnected"}
 
@@ -759,8 +1040,8 @@ async def stripe_webhook(request: Request):
 @app.post("/api/payments/razorpay/webhook")
 @app.post("/api/payments/razorpay/webhookpayment.captured")
 @app.post("/api/payments/razorpay/webhookpayment.captur")
-async def server_razorpay_webhook(request: Request):
-    """Direct server-level Razorpay Webhook listener for real-time payment capture."""
+async def razorpay_global_webhook(request: Request):
+    """Global webhook handler alias for Razorpay payments and events."""
     from routers.payments import razorpay_payment_webhook
     return await razorpay_payment_webhook(request)
 
@@ -804,6 +1085,20 @@ async def get_expiring_documents():
     
     # For now return empty list as we don't have expiry tracking yet
     return {"documents": [], "count": 0}
+
+
+@app.get("/cockpit/resume-proxy")
+async def direct_cockpit_resume_proxy(url: str = Query(...), filename: Optional[str] = Query(None)):
+    """Direct root fallback to proxy cockpit resume without /api prefix."""
+    from routers.cockpit import proxy_resume_endpoint
+    return await proxy_resume_endpoint(url=url, filename=filename)
+
+
+@app.get("/cockpit/resume/{file_id}")
+async def direct_cockpit_resume(file_id: str):
+    """Direct root fallback to stream cockpit resume file without /api prefix."""
+    from routers.cockpit import get_cockpit_resume
+    return await get_cockpit_resume(file_id)
 
 
 if __name__ == "__main__":

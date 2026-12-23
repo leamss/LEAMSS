@@ -9,7 +9,7 @@ import {
   Plus, Send, CheckCircle, Clock, XCircle, FileText, Upload, 
   CreditCard, Eye, ChevronDown, ChevronUp, Search,
   Edit3,
-  AlertTriangle, RefreshCw, Filter, Bell
+  AlertTriangle, RefreshCw, Filter, Bell, MessageSquare, Mail, Phone
 } from 'lucide-react';
 import FunnelProgress from '@/components/FunnelProgress';
 import PaymentHistoryTimeline from '@/components/PaymentHistoryTimeline';
@@ -29,7 +29,8 @@ import AgreementViewerModal from '@/components/AgreementViewerModal';
 import PaFinalizePaymentForm from '@/components/pa/PaFinalizePaymentForm';
 import PaOccupationSelector from '@/components/pa/PaOccupationSelector';
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
+const API = `${BACKEND_URL}/api`;
 
 const STAGE_CONFIG = {
   new: { label: 'New Lead', color: 'bg-slate-500', textColor: 'text-slate-700', bgColor: 'bg-slate-50', icon: Plus },
@@ -64,6 +65,7 @@ const PreAssessmentPipeline = ({ initialFilter = null, initialPaId = null }) => 
   const [loading, setLoading] = useState(true);
   const [sendPaymentModalPa, setSendPaymentModalPa] = useState(null); // PA object
   const [sendPaymentGst, setSendPaymentGst] = useState(false);
+  const [emailSendingId, setEmailSendingId] = useState(null);
 
   // Apply initial filter when provided
   useEffect(() => {
@@ -184,7 +186,9 @@ const PreAssessmentPipeline = ({ initialFilter = null, initialPaId = null }) => 
     }
     try {
       const res = await axios.post(`${API}/pre-assessment/create`, {
-        ...form, client_age: parseInt(form.client_age) || 0
+        ...form,
+        client_age: parseInt(form.client_age) || 0,
+        base_url: window.location.origin,
       }, getAuthHeader());
       toast.success(res.data.message || 'Pre-assessment created!');
       setShowCreate(false);
@@ -202,11 +206,18 @@ const PreAssessmentPipeline = ({ initialFilter = null, initialPaId = null }) => 
 
   const handleSendPayment = async (paId) => {
     try {
-      // Generate public share-token link (new client-facing flow)
-      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, { pa_id: paId }, getAuthHeader());
+      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+        pa_id: paId,
+        send_email: true,
+        base_url: window.location.origin,
+      }, getAuthHeader());
       const publicUrl = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
       try { await navigator.clipboard.writeText(publicUrl); } catch (_) { /* ignore */ }
-      toast.success('Public payment link generated & copied to clipboard');
+      if (res.data?.email_sent && res.data?.email_sent_to) {
+        toast.success(`Payment link & client login details emailed to ${res.data.email_sent_to}`);
+      } else {
+        toast.success('Public payment link generated & copied to clipboard');
+      }
       window.open(publicUrl, '_blank');
       loadData();
     } catch (e) {
@@ -225,11 +236,19 @@ const confirmSendPayment = async () => {
   try {
     const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
       pa_id: paId,
-      include_gst: sendPaymentGst,     // 👈 नवीन
+      include_gst: sendPaymentGst,
+      send_email: true,
+      base_url: window.location.origin,
     }, getAuthHeader());
     const publicUrl = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
     try { await navigator.clipboard.writeText(publicUrl); } catch (_) {}
-    toast.success(`Payment link generated (${res.data.amount_label}) & copied`);
+    if (res.data?.email_sent && res.data?.email_sent_to) {
+      toast.success(`Payment link (${res.data.amount_label}) & client login details emailed to ${res.data.email_sent_to}`);
+    } else if (res.data?.email_sent_to) {
+      toast.warning(`Payment link generated (${res.data.amount_label}) & copied. Email to ${res.data.email_sent_to} failed: ${res.data?.email_error || 'Check mailbox configuration'}`);
+    } else {
+      toast.success(`Payment link generated (${res.data.amount_label}) & copied`);
+    }
     window.open(publicUrl, '_blank');
     setSendPaymentModalPa(null);
     loadData();
@@ -238,12 +257,60 @@ const confirmSendPayment = async () => {
   }
 };
 
+  const handleSendEmailWithLinkAndLogin = async (pa) => {
+    if (!pa?.id) return;
+    if (!pa.client_email) {
+      toast.error('Client email ID is missing. Please add client email first.');
+      return;
+    }
+    const isDirectOrPackageStage = Boolean(
+      pa.direct_package_flow || ['approved', 'awaiting_package_selection', 'package_selected'].includes(pa.stage)
+    );
+    setEmailSendingId(pa.id);
+    const toastId = toast.loading(
+      isDirectOrPackageStage
+        ? `Sending package selection link & portal login details to ${pa.client_email}...`
+        : `Sending payment link & portal login details to ${pa.client_email}...`
+    );
+    try {
+      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+        pa_id: pa.id,
+        include_gst: Boolean(pa.step1_gst_included),
+        send_email: true,
+        base_url: window.location.origin,
+      }, getAuthHeader());
+      if (res.data?.email_sent) {
+        toast.success(
+          isDirectOrPackageStage
+            ? `Package link & client login details emailed to ${res.data.email_sent_to || pa.client_email}`
+            : `Payment link & client login details emailed to ${res.data.email_sent_to || pa.client_email}`,
+          { id: toastId }
+        );
+      } else {
+        toast.warning(res.data?.email_error || `Could not deliver email to ${pa.client_email}. Check email configuration.`, { id: toastId });
+      }
+      loadData();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to email client', { id: toastId });
+    } finally {
+      setEmailSendingId(null);
+    }
+  };
+
   const handleCopyPublicLink = async (paId) => {
     try {
-      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, { pa_id: paId }, getAuthHeader());
+      const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+        pa_id: paId,
+        send_email: false,
+        base_url: window.location.origin,
+      }, getAuthHeader());
       const publicUrl = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
       await navigator.clipboard.writeText(publicUrl);
-      toast.success('Public payment link copied — share via WhatsApp/Email');
+      toast.success(
+        res.data?.link_type === 'magic_portal'
+          ? 'Client portal link copied — share via WhatsApp/Email'
+          : 'Public payment link copied — share via WhatsApp/Email'
+      );
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed');
     }
@@ -253,9 +320,15 @@ const confirmSendPayment = async () => {
     try {
       const pa = assessments.find(a => a.id === paId);
       if (!pa) return;
-      // If client hasn't paid yet → open public payment page
-      if (['new', 'payment_pending'].includes(pa.stage) || pa.fee_payment_status !== 'paid') {
-        const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, { pa_id: paId }, getAuthHeader());
+      const isExpressTokenUnpaid = pa.sale_type === 'express' && (pa.express_mode || 'direct') === 'token' && !pa.express_token_paid;
+      const isDirectOrSkipped = Boolean(pa.direct_package_flow || (pa.fee_payment_status === 'skipped' && pa.sale_type !== 'express'));
+      // If client hasn't paid Step-1 PA fee (or Express token) yet → open public payment page
+      if (isExpressTokenUnpaid || (!isDirectOrSkipped && (['new', 'payment_pending'].includes(pa.stage) || pa.fee_payment_status !== 'paid'))) {
+        const res = await axios.post(`${API}/pre-assess-portal/generate-public-link`, {
+          pa_id: paId,
+          send_email: false,
+          base_url: window.location.origin,
+        }, getAuthHeader());
         const url = res.data.public_url?.startsWith('http') ? res.data.public_url : `${window.location.origin}${res.data.public_url}`;
         window.open(url, '_blank');
         toast.success('Opening public payment page (what client sees before paying)');
@@ -300,8 +373,13 @@ const confirmSendPayment = async () => {
       await axios.post(`${API}/pre-assessment/${paId}/upload-document`, fd, getAuthHeader());
       toast.success('Document uploaded!');
       loadData();
-    } catch (e) { toast.error('Upload failed'); }
-    setUploading(false);
+      return true;
+    } catch (e) {
+      toast.error('Upload failed');
+      return false;
+    } finally {
+      setUploading(false);
+    }
   };
 
   // Stage a file for upload (explicit two-step flow)
@@ -320,10 +398,12 @@ const confirmSendPayment = async () => {
 
   const confirmUpload = async (paId) => {
     const entry = pendingUpload[paId];
-    if (!entry || !entry.file) { toast.error('Select a file first'); return; }
-    await handleUploadDoc(paId, entry.file, entry.docType);
-    clearPendingFile(paId);     
+    if (!entry || !entry.file) { toast.error('Select a file first'); return false; }
+    const ok = await handleUploadDoc(paId, entry.file, entry.docType);
+    if (!ok) return false;
+    clearPendingFile(paId);
     await loadDocsAndActivity(paId);
+    return true;
   };
 
 const handleSendProposal = async (paId) => {
@@ -393,11 +473,20 @@ const handleSendProposal = async (paId) => {
   };
 
 const openFinalizePaymentForm = (pa) => {
+    const feeSkipped = Boolean(pa.pa_fees_skipped || pa.fee_payment_status === 'skipped' || pa.direct_package_flow);
     setFinalizingPaymentId(pa.id);
     setPaymentMethodForm({
-      payment_method_type: 'full_payment',
-      installment_schedule: null,
-      include_gst: false,
+      payment_method_type: pa.proposal_payment_method_type || 'full_payment',
+      installment_schedule: pa.proposal_installment_schedule || null,
+      include_gst: pa.proposal_gst_included ?? false,
+      deduct_pre_assessment_fee: feeSkipped ? false : (pa.proposal_deduct_pa_fee ?? pa.deduct_pre_assessment_fee ?? false),
+      coupon_code: pa.assigned_promo_code || pa.proposal_coupon_code || pa.proposal_promo_code || null,
+      promo_code: pa.assigned_promo_code || pa.proposal_coupon_code || pa.proposal_promo_code || null,
+      promo_enabled: pa.promo_enabled !== false,
+      second_installment_trigger_type: pa.second_installment_trigger_type || 'step',
+      second_installment_step_order: pa.second_installment_step_order || null,
+      second_installment_step_name: pa.second_installment_step_name || null,
+      second_installment_due_date: pa.second_installment_due_date || null,
     });
 };
 
@@ -419,8 +508,16 @@ const openFinalizePaymentForm = (pa) => {
       const res = await axios.post(`${API}/pre-assessment/${paId}/finalize-payment-method`, {
         payment_method_type: formCopy.payment_method_type,
         installment_schedule: formCopy.installment_schedule || null,
-        include_gst: formCopy.include_gst || false,
-        coupon_code: formCopy.coupon_code || null,
+        include_gst: Boolean(formCopy.include_gst),
+        coupon_code: formCopy.coupon_code || formCopy.promo_code || null,
+        promo_code: formCopy.promo_code || formCopy.coupon_code || null,
+        promo_enabled: formCopy.promo_enabled !== false,
+        deduct_pre_assessment_fee: Boolean(formCopy.deduct_pre_assessment_fee),
+        deduct_pa_fee: Boolean(formCopy.deduct_pre_assessment_fee),
+        second_installment_trigger_type: formCopy.second_installment_trigger_type || 'step',
+        second_installment_step_order: formCopy.second_installment_step_order || null,
+        second_installment_step_name: formCopy.second_installment_step_name || null,
+        second_installment_due_date: formCopy.second_installment_due_date || null,
       }, getAuthHeader());
       toast.success(res.data.message || 'Payment method set — client can now pay');
       loadData();
@@ -446,6 +543,10 @@ const openFinalizePaymentForm = (pa) => {
   };
 
   const handleSubmitFinal = async (paId) => {
+    if (pendingUpload[paId]?.file) {
+      const uploaded = await confirmUpload(paId);
+      if (!uploaded) return;
+    }
     // Optimistic: stage → awaiting_final_approval
     const snapshot = [...assessments];
     setAssessments(p => p.map(x => x.id === paId ? { ...x, stage: 'awaiting_final_approval' } : x));
@@ -589,7 +690,52 @@ const openFinalizePaymentForm = (pa) => {
 
   const getStageInfo = (stage) => STAGE_CONFIG[stage] || STAGE_CONFIG.new;
 
+  const getPaFee = (paItem) => {
+    if (!paItem) return 5100;
+    if (paItem.fee_payment_status === 'paid') {
+      const paidVal = paItem.fee_base_amount ?? paItem.fee_amount_paid ?? paItem.pre_assessment_fee;
+      if (paidVal != null) return Number(paidVal);
+    }
+    const matchedProduct = products.find(p => p.id === paItem.product_id);
+    if (matchedProduct && matchedProduct.pre_assessment_fee_inr != null) {
+      return Number(matchedProduct.pre_assessment_fee_inr);
+    }
+    if (paItem.pre_assessment_fee != null) {
+      return Number(paItem.pre_assessment_fee);
+    }
+    return 5100;
+  };
+
+  const formatFee = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
 const getNextAction = (pa) => {
+  // If client requested alternate occupation code change
+  if (pa.client_occupation_review_status === "rejected_by_client") {
+    return {
+      label: `Submit Client Code (${pa.client_suggested_occupation_code || 'Change'}) to Admin`,
+      action: async () => {
+        try {
+          await axios.post(`${API}/pre-assessment/${pa.id}/submit-client-suggestion-to-admin`, {}, getAuthHeader());
+          toast.success('Submitted client suggested code to Admin for approval!');
+          loadData();
+        } catch (err) {
+          toast.error(err.response?.data?.detail || 'Failed to submit to Admin');
+        }
+      },
+      color: "bg-[#f7620b] hover:bg-[#e55a09]",
+      icon: Send,
+    };
+  }
+
+  if (pa.client_occupation_review_status === "pending_admin_approval") {
+    return {
+      label: "Awaiting Admin Approval (Code Change)",
+      action: null,
+      color: "bg-amber-500 cursor-not-allowed",
+      icon: Clock,
+    };
+  }
+
   // Show resend button when rejected by admin
   if (
     pa.admin_decision === "rejected" ||
@@ -606,7 +752,7 @@ const getNextAction = (pa) => {
   switch (pa.stage) {
     case "new":
       return {
-        label: "Send Payment Link (₹5,100)",
+        label: `Send Payment Link (₹${formatFee(getPaFee(pa))})`,
         action: () => openSendPaymentModal(pa),
         // action: () => handleSendPayment(pa.id),
         color: "bg-amber-500 hover:bg-amber-600",
@@ -655,6 +801,13 @@ const getNextAction = (pa) => {
       };
 
     case "proposal_sent":
+      if (!pa.proposal_amount_paid || pa.proposal_amount_paid === 0) {
+        return {
+          label: `Edit Payment Method (${pa.selected_package_snapshot?.name || 'Proposal'})`,
+          action: () => openFinalizePaymentForm(pa),
+          color: "bg-fuchsia-600 hover:bg-fuchsia-700",
+        };
+      }
       return {
         label: "Waiting for client payment…",
         action: null,
@@ -798,10 +951,51 @@ const getNextAction = (pa) => {
                           Awaiting Approval
                         </Badge>
                       )}
+                      {pa.client_occupation_review_status === 'rejected_by_client' && (
+                        <Badge className="bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-bold uppercase animate-pulse">
+                          🚨 Client Requested Code: {pa.client_suggested_occupation_code || 'Change'}
+                        </Badge>
+                      )}
+                      {pa.client_occupation_review_status === 'pending_admin_approval' && (
+                        <Badge className="bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold uppercase">
+                          ⏳ Code Under Admin Review
+                        </Badge>
+                      )}
                     </div>
                     <p className="text-sm text-slate-500">{pa.country} — {pa.service_type} {pa.product_name ? `(${pa.product_name})` : ''}</p>
                   </div>
                   <Badge className={`${stageInfo.bgColor} ${stageInfo.textColor} border-0`}>{stageInfo.label}</Badge>
+                  {pa.client_mobile && (
+                    <a
+                      href={`https://wa.me/${(pa.client_mobile.replace(/[^\d+]/g, '').startsWith('+') ? pa.client_mobile.replace(/[^\d+]/g, '').slice(1) : pa.client_mobile.replace(/[^\d+]/g, '').length === 10 ? '91' + pa.client_mobile.replace(/[^\d+]/g, '') : pa.client_mobile.replace(/[^\d+]/g, ''))}?text=${encodeURIComponent(`Hi ${pa.client_name}, this is Team LEAMSS following up on your ${pa.country || ''} ${pa.service_type || 'immigration'} application (Ref: ${pa.pa_number || ''}).`)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="hidden sm:inline-flex"
+                      title="Follow up on WhatsApp"
+                    >
+                      <Button variant="outline" size="sm" className="h-8 text-emerald-700 border-emerald-300 hover:bg-emerald-50">
+                        <MessageSquare className="h-3.5 w-3.5 mr-1 text-emerald-600" /> WhatsApp
+                      </Button>
+                    </a>
+                  )}
+                  {pa.client_email && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={emailSendingId === pa.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSendEmailWithLinkAndLogin(pa);
+                      }}
+                      className="hidden sm:inline-flex h-8 text-sky-700 border-sky-300 hover:bg-sky-50"
+                      data-testid={`send-email-header-${pa.id}`}
+                      title="Send Payment Link & Client Portal Login Details to client email"
+                    >
+                      <Mail className="h-3.5 w-3.5 mr-1 text-sky-600" />
+                      {emailSendingId === pa.id ? 'Sending...' : 'Email'}
+                    </Button>
+                  )}
                   <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); handlePreviewAsClient(pa.id); }}
                     className="hidden md:inline-flex border-[#f7620b]/40 text-[#f7620b] hover:bg-[#f7620b]/5"
                     data-testid={`preview-client-header-${pa.id}`} title="Open client's portal view in a new tab">
@@ -830,7 +1024,7 @@ const getNextAction = (pa) => {
                       <div><span className="text-slate-500">Age:</span> <span className="font-medium">{pa.client_age || 'N/A'}</span></div>
                       <div><span className="text-slate-500">Education:</span> <span className="font-medium">{pa.education || 'N/A'}</span></div>
                       <div><span className="text-slate-500">Experience:</span> <span className="font-medium">{pa.work_experience || 'N/A'}</span></div>
-                      <div><span className="text-slate-500">Payment:</span> <Badge className={pa.fee_payment_status === 'paid' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}>{pa.fee_payment_status === 'paid' ? '₹5,100 Paid' : 'Unpaid'}</Badge></div>
+                      <div><span className="text-slate-500">Payment:</span> <Badge className={pa.fee_payment_status === 'paid' ? 'bg-emerald-100 text-emerald-700' : (pa.fee_payment_status === 'skipped' || pa.direct_package_flow) ? 'bg-teal-100 text-teal-700' : 'bg-amber-100 text-amber-700'}>{pa.fee_payment_status === 'paid' ? `₹${Number(pa.fee_amount_paid ?? pa.fee_base_amount ?? pa.pre_assessment_fee ?? 5100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Paid` : (pa.fee_payment_status === 'skipped' || pa.direct_package_flow) ? 'No PA Fee (Direct Package)' : 'Unpaid'}</Badge></div>
                       <div><span className="text-slate-500">Docs:</span> <span className="font-medium">{pa.documents_count || 0} uploaded</span></div>
                       {pa.admin_decision && (
                         <div><span className="text-slate-500">Decision:</span> <Badge className={pa.admin_decision === 'approved' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}>{pa.admin_decision}</Badge></div>
@@ -890,7 +1084,7 @@ const getNextAction = (pa) => {
                     )}
 
                     {/* Uploaded Docs + Activity (always visible when expanded) */}
-                    {['payment_received', 'partner_review', 'documents_submitted', 'under_review', 'approved', 'rejected', 'standard_rejected', 'refund_initiated', 'refunded', 'proposal_sent', 'proposal_paid', 'case_created'].includes(pa.stage) && (
+                    {['payment_received', 'partner_review', 'documents_submitted', 'under_review', 'approved', 'awaiting_package_selection', 'package_selected', 'proposal_sent', 'installment_pending_approval', 'proposal_paid', 'awaiting_final_approval', 'case_created', 'rejected', 'standard_rejected', 'refund_initiated', 'refunded'].includes(pa.stage) && (
                       <div className="space-y-3">
                         <PaOccupationSelector
                           pa={pa}
@@ -1136,19 +1330,24 @@ const getNextAction = (pa) => {
           loadData();
         }}
       />
-{sendPaymentModalPa && (
+{sendPaymentModalPa && (() => {
+  const modalBaseFee = getPaFee(sendPaymentModalPa);
+  const modalGst = sendPaymentGst ? Math.round(modalBaseFee * 0.18 * 100) / 100 : 0;
+  const modalTotal = Math.round((modalBaseFee + modalGst) * 100) / 100;
+  const fmt = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  return (
   <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
     <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 space-y-4">
       <h3 className="text-lg font-bold text-slate-800">
         Send Payment Link — {sendPaymentModalPa.client_name}
       </h3>
       <div className="bg-slate-50 rounded-lg p-3 text-sm">
-        <div className="flex justify-between"><span>Pre-Assessment Fee</span><span>₹5,100</span></div>
+        <div className="flex justify-between"><span>Pre-Assessment Fee</span><span>₹{fmt(modalBaseFee)}</span></div>
         {sendPaymentGst && (
-          <div className="flex justify-between text-emerald-700"><span>GST (18%)</span><span>₹918</span></div>
+          <div className="flex justify-between text-emerald-700"><span>GST (18%)</span><span>₹{fmt(modalGst)}</span></div>
         )}
         <div className="flex justify-between font-bold border-t pt-1 mt-1">
-          <span>Total</span><span>₹{sendPaymentGst ? '6,018' : '5,100'}</span>
+          <span>Total</span><span>₹{fmt(modalTotal)}</span>
         </div>
       </div>
       <label className="flex items-center gap-2 cursor-pointer">
@@ -1164,7 +1363,8 @@ const getNextAction = (pa) => {
       </div>
     </div>
   </div>
-)}
+  );
+})()}
     </div>
   );
 };

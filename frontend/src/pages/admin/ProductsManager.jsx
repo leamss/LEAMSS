@@ -28,6 +28,7 @@ import {
   Layers, Trash2, Save, Edit, Globe, Briefcase, TrendingUp, AlertCircle, CheckCircle2,
   Workflow as WorkflowIcon
 } from 'lucide-react';
+import PackageRefundPolicyEditor from '@/components/admin/product-master/PackageRefundPolicyEditor';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -40,15 +41,17 @@ const formatINR = (n) => {
 };
 
 const VENDOR_CATS = [
-  { key: 'sales_commission', label: 'Sales Commission', internal: true, color: 'emerald' },
-  { key: 'case_manager',     label: 'Case Manager',     internal: true, color: 'blue' },
-  { key: 'tutor',            label: 'Tutor (IELTS/PTE)',           color: 'amber' },
-  { key: 'lawyer',           label: 'Lawyer',                       color: 'purple' },
-  { key: 'translator',       label: 'Translator',                   color: 'rose' },
-  { key: 'consultant',       label: 'Consultant',                   color: 'cyan' },
-  { key: 'medical_examiner', label: 'Medical Examiner',             color: 'orange' },
-  { key: 'courier',          label: 'Courier',                      color: 'slate' },
-  { key: 'other',            label: 'Other',                        color: 'slate' },
+  { key: 'internal_partner', label: 'Internal Salesperson (Employee)', internal: true, color: 'emerald' },
+  { key: 'external_partner', label: 'External Salesperson / Partner', color: 'purple' },
+  { key: 'case_manager',     label: 'Case Manager Fee',      internal: true, color: 'blue' },
+  { key: 'sales_commission', label: 'Legacy Sales Commission', internal: true, color: 'slate' },
+  { key: 'tutor',            label: 'Tutor (IELTS/PTE)',     color: 'amber' },
+  { key: 'lawyer',           label: 'Lawyer',                color: 'purple' },
+  { key: 'translator',       label: 'Translator',            color: 'rose' },
+  { key: 'consultant',       label: 'Consultant',            color: 'cyan' },
+  { key: 'medical_examiner', label: 'Medical Examiner',      color: 'orange' },
+  { key: 'courier',          label: 'Courier',               color: 'slate' },
+  { key: 'other',            label: 'Other',                 color: 'slate' },
 ];
 
 const catColor = (key) => (VENDOR_CATS.find(c => c.key === key) || {}).color || 'slate';
@@ -111,8 +114,9 @@ function AllocationsEditor({ product, allocations, onChange }) {
     const sp = parseFloat(product?.service_price || product?.base_fee || 0);
     return allocations.reduce((acc, a) => {
       if (a.is_optional) return acc;
-      if (a.payment_type === 'percentage') return acc + (sp * (parseFloat(a.rate) || 0) / 100);
-      return acc + (parseFloat(a.amount) || 0);
+      const rateVal = parseFloat(a.rate !== undefined && a.rate !== null && a.rate !== '' ? a.rate : a.amount) || 0;
+      if (a.payment_type === 'percentage') return acc + (sp * rateVal / 100);
+      return acc + (parseFloat(a.amount !== undefined && a.amount !== null && a.amount !== '' ? a.amount : a.rate) || 0);
     }, 0);
   }, [allocations, product]);
 
@@ -126,6 +130,24 @@ function AllocationsEditor({ product, allocations, onChange }) {
       is_optional: false,
     }]);
   };
+
+  const addRole = (catKey, defaultLabel, defaultType = 'percentage', defaultVal = 5) => {
+    const existing = allocations.find(a => a.vendor_category === catKey);
+    if (existing) {
+      toast.info(`${defaultLabel} is already in the allocations list.`);
+      return;
+    }
+    onChange([...allocations, {
+      vendor_category: catKey,
+      label: defaultLabel,
+      payment_type: defaultType,
+      amount: defaultType === 'flat' ? defaultVal : 0,
+      rate: defaultType === 'percentage' ? defaultVal : 0,
+      is_optional: false,
+    }]);
+    toast.success(`Added ${defaultLabel}`);
+  };
+
   const updateRow = (i, patch) => {
     const next = [...allocations];
     next[i] = { ...next[i], ...patch };
@@ -137,9 +159,25 @@ function AllocationsEditor({ product, allocations, onChange }) {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-slate-700 flex items-center gap-2"><Layers className="h-4 w-4 text-leamss-teal" />Cost Allocations</h3>
-        <Button size="sm" onClick={addRow} variant="outline" data-testid="add-allocation"><Plus className="h-3.5 w-3.5 mr-1" />Add</Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-slate-700 flex items-center gap-2"><Layers className="h-4 w-4 text-leamss-teal" />Cost Allocations & Commission</h3>
+          <p className="text-[11px] text-slate-500">Configure separate commission amounts or percentages per role.</p>
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <Button size="sm" onClick={() => addRole('internal_partner', 'Internal Salesperson Commission', 'percentage', 10)} variant="outline" className="h-7 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50" data-testid="add-role-internal-salesperson">
+            <Plus className="h-3 w-3 mr-0.5" />Internal Salesperson
+          </Button>
+          <Button size="sm" onClick={() => addRole('external_partner', 'External Partner Commission', 'percentage', 8)} variant="outline" className="h-7 text-xs border-purple-300 text-purple-700 hover:bg-purple-50" data-testid="add-role-external-partner">
+            <Plus className="h-3 w-3 mr-0.5" />External Partner
+          </Button>
+          <Button size="sm" onClick={() => addRole('case_manager', 'Case Manager Fee', 'flat', 5000)} variant="outline" className="h-7 text-xs border-blue-300 text-blue-700 hover:bg-blue-50" data-testid="add-role-cm">
+            <Plus className="h-3 w-3 mr-0.5" />Case Manager
+          </Button>
+          <Button size="sm" onClick={addRow} variant="outline" className="h-7 text-xs" data-testid="add-allocation">
+            <Plus className="h-3 w-3 mr-0.5" />Custom
+          </Button>
+        </div>
       </div>
       {allocations.length === 0 ? (
         <Card className="p-8 text-center bg-slate-50">
@@ -150,6 +188,14 @@ function AllocationsEditor({ product, allocations, onChange }) {
         <div className="space-y-2">
           {allocations.map((a, i) => {
             const c = catColor(a.vendor_category);
+            const currentVal = a.payment_type === 'percentage'
+              ? (a.rate !== undefined && a.rate !== null ? a.rate : (a.amount !== undefined ? a.amount : ''))
+              : (a.amount !== undefined && a.amount !== null ? a.amount : (a.rate !== undefined ? a.rate : ''));
+            const sp = parseFloat(product?.service_price || product?.base_fee || 0);
+            const estCalc = a.payment_type === 'percentage' && sp > 0
+              ? (sp * (parseFloat(currentVal) || 0) / 100)
+              : null;
+
             return (
               <Card key={i} className={`p-3 border-l-4 border-${c}-400`} data-testid={`alloc-row-${i}`}>
                 <div className="grid grid-cols-12 gap-2 items-center">
@@ -160,7 +206,9 @@ function AllocationsEditor({ product, allocations, onChange }) {
                       {VENDOR_CATS.map(c => <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>)}
                     </SelectContent>
                   </Select>
-                  <Select value={a.payment_type || 'flat'} onValueChange={v => updateRow(i, { payment_type: v })}>
+                  <Select value={a.payment_type || 'flat'} onValueChange={v => {
+                    updateRow(i, { payment_type: v, rate: currentVal, amount: currentVal });
+                  }}>
                     <SelectTrigger className="col-span-2 h-8 text-xs" data-testid={`alloc-type-${i}`}><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="flat">Flat ₹</SelectItem>
@@ -168,9 +216,26 @@ function AllocationsEditor({ product, allocations, onChange }) {
                     </SelectContent>
                   </Select>
                   {a.payment_type === 'percentage' ? (
-                    <Input type="number" className="col-span-2 h-8" value={a.rate || ''} onChange={e => updateRow(i, { rate: e.target.value })} placeholder="%" data-testid={`alloc-rate-${i}`} />
+                    <div className="col-span-2 relative flex items-center">
+                      <Input
+                        type="number"
+                        className="h-8 pr-6 text-xs font-semibold"
+                        value={currentVal}
+                        onChange={e => updateRow(i, { rate: e.target.value, amount: e.target.value })}
+                        placeholder="%"
+                        data-testid={`alloc-rate-${i}`}
+                      />
+                      <span className="absolute right-2 text-xs font-bold text-slate-400 pointer-events-none">%</span>
+                    </div>
                   ) : (
-                    <Input type="number" className="col-span-2 h-8" value={a.amount || ''} onChange={e => updateRow(i, { amount: e.target.value })} placeholder="₹" data-testid={`alloc-amount-${i}`} />
+                    <Input
+                      type="number"
+                      className="col-span-2 h-8 text-xs font-semibold"
+                      value={currentVal}
+                      onChange={e => updateRow(i, { amount: e.target.value, rate: e.target.value })}
+                      placeholder="₹"
+                      data-testid={`alloc-amount-${i}`}
+                    />
                   )}
                   <div className="col-span-2 flex items-center gap-1 text-[11px]">
                     <input type="checkbox" checked={!!a.is_optional} onChange={e => updateRow(i, { is_optional: e.target.checked })} data-testid={`alloc-optional-${i}`} />
@@ -178,6 +243,11 @@ function AllocationsEditor({ product, allocations, onChange }) {
                   </div>
                   <Button size="sm" variant="ghost" className="col-span-1 text-rose-500 hover:bg-rose-50 h-8" onClick={() => removeRow(i)} data-testid={`alloc-del-${i}`}><Trash2 className="h-3.5 w-3.5" /></Button>
                 </div>
+                {estCalc !== null && (
+                  <p className="text-[10px] text-slate-500 mt-1 text-right font-medium">
+                    {currentVal}% of {formatINR(sp)} = <strong className="text-emerald-700">{formatINR(estCalc)}</strong>
+                  </p>
+                )}
               </Card>
             );
           })}
@@ -405,6 +475,39 @@ const PKG_TYPES_DEFAULT = [
 
 const CUSTOM_TYPE_VALUE = '__create_new__';
 
+const DEFAULT_PAYMENT_METHODS = {
+  full_payment: { enabled: true },
+  split_50_50: { enabled: false, first_pct: 50, trigger_condition: '' },
+  installments: { enabled: false, max_installments: 5 },
+};
+
+function normalizePaymentMethods(pm) {
+  const src = pm && typeof pm === 'object' && !Array.isArray(pm) ? pm : {};
+  const fullEnabled = src.full_payment?.enabled !== undefined ? Boolean(src.full_payment.enabled) : true;
+  const splitObj = src.split_50_50 && typeof src.split_50_50 === 'object' ? src.split_50_50 : {};
+  const instObj = src.installments && typeof src.installments === 'object' ? src.installments : {};
+  return {
+    full_payment: { enabled: fullEnabled },
+    split_50_50: {
+      enabled: Boolean(splitObj.enabled),
+      first_pct: splitObj.first_pct ?? 50,
+      trigger_condition: splitObj.trigger_condition ?? '',
+    },
+    installments: {
+      enabled: Boolean(instObj.enabled),
+      max_installments: instObj.max_installments ?? 5,
+    },
+  };
+}
+
+function normalizePackages(packages) {
+  return (Array.isArray(packages) ? packages : []).map((pkg) => ({
+    ...pkg,
+    id: pkg?.id || crypto.randomUUID(),
+    payment_methods: normalizePaymentMethods(pkg?.payment_methods),
+  }));
+}
+
 function PackagesEditor({ packages, onChange }) {
   //  NEW — combine default types with any custom types already used in existing packages
   const [customTypes, setCustomTypes] = useState([]);
@@ -431,12 +534,14 @@ function PackagesEditor({ packages, onChange }) {
   };
   const updatePM = (i, method, patch) => {
     const next = [...packages];
+    const currentPM = normalizePaymentMethods(next[i]?.payment_methods);
     next[i] = {
       ...next[i],
+      id: next[i]?.id || crypto.randomUUID(),
       payment_methods: {
-        ...next[i].payment_methods,
-        [method]: { ...next[i].payment_methods[method], ...patch }
-      }
+        ...currentPM,
+        [method]: { ...currentPM[method], ...patch },
+      },
     };
     onChange(next);
   };
@@ -445,11 +550,8 @@ function PackagesEditor({ packages, onChange }) {
       id: crypto.randomUUID(), package_type: 'standard', name: 'New Package',
       price: 0, description: '', is_active: true,
       document_url: null, document_name: null,   // 👈 NEW
-      payment_methods: {
-        full_payment: { enabled: true },
-        split_50_50: { enabled: false, first_pct: 50, trigger_condition: '' },
-        installments: { enabled: false, max_installments: 5 },
-      },
+      refund_policy: null,
+      payment_methods: normalizePaymentMethods(DEFAULT_PAYMENT_METHODS),
     }]);
   };
   const removePkg = (i) => onChange(packages.filter((_, idx) => idx !== i));
@@ -603,58 +705,73 @@ function PackagesEditor({ packages, onChange }) {
             </div>
 
             {/* Payment methods for this package */}
-            <div className="bg-slate-50 rounded-lg p-3 space-y-2">
-              <p className="text-[10px] uppercase font-bold text-slate-500">Payment Methods Available</p>
+            {(() => {
+              const pm = normalizePaymentMethods(pkg.payment_methods);
+              return (
+                <div className="bg-slate-50 rounded-lg p-3 space-y-2">
+                  <p className="text-[10px] uppercase font-bold text-slate-500">Payment Methods Available</p>
 
-              {/* Full payment */}
-              <div className="flex items-center gap-2 bg-white rounded p-2 border">
-                <input type="checkbox" checked={pkg.payment_methods?.full_payment?.enabled}
-                  onChange={e => updatePM(i, 'full_payment', { enabled: e.target.checked })} />
-                <span className="text-xs font-semibold flex-1">Full Payment — client pays 100% at once</span>
-              </div>
+                  {/* Full payment */}
+                  <label className="flex items-center gap-2 bg-white rounded p-2 border cursor-pointer">
+                    <input type="checkbox" checked={!!pm.full_payment.enabled}
+                      onChange={e => updatePM(i, 'full_payment', { enabled: e.target.checked })}
+                      data-testid={`pm-full-${i}`} />
+                    <span className="text-xs font-semibold flex-1">Full Payment — client pays 100% at once</span>
+                  </label>
 
-              {/* 50-50 split */}
-              <div className="bg-white rounded p-2 border">
-                <div className="flex items-center gap-2">
-                  <input type="checkbox" checked={pkg.payment_methods?.split_50_50?.enabled}
-                    onChange={e => updatePM(i, 'split_50_50', { enabled: e.target.checked })} />
-                  <span className="text-xs font-semibold flex-1">50-50 Split Payment</span>
-                </div>
-                {pkg.payment_methods?.split_50_50?.enabled && (
-                  <div className="grid grid-cols-2 gap-2 mt-2 pl-6">
-                    <div>
-                      <Label className="text-[10px]">1st Installment %</Label>
-                      <Input type="number" className="h-7 text-xs" value={pkg.payment_methods.split_50_50.first_pct || 50}
-                        onChange={e => updatePM(i, 'split_50_50', { first_pct: parseFloat(e.target.value) || 50 })} />
-                    </div>
-                    <div>
-                      <Label className="text-[10px]">2nd Installment Trigger</Label>
-                      <Input className="h-7 text-xs" placeholder="e.g. After positive skill assessment"
-                        value={pkg.payment_methods.split_50_50.trigger_condition || ''}
-                        onChange={e => updatePM(i, 'split_50_50', { trigger_condition: e.target.value })} />
-                    </div>
+                  {/* 50-50 split */}
+                  <div className="bg-white rounded p-2 border">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={!!pm.split_50_50.enabled}
+                        onChange={e => updatePM(i, 'split_50_50', { enabled: e.target.checked })}
+                        data-testid={`pm-split-${i}`} />
+                      <span className="text-xs font-semibold flex-1">50-50 Split Payment</span>
+                    </label>
+                    {pm.split_50_50.enabled && (
+                      <div className="grid grid-cols-2 gap-2 mt-2 pl-6">
+                        <div>
+                          <Label className="text-[10px]">1st Installment %</Label>
+                          <Input type="number" className="h-7 text-xs" value={pm.split_50_50.first_pct ?? 50}
+                            onChange={e => updatePM(i, 'split_50_50', { first_pct: parseFloat(e.target.value) || 50 })} />
+                        </div>
+                        <div>
+                          <Label className="text-[10px]">2nd Installment Trigger</Label>
+                          <Input className="h-7 text-xs" placeholder="e.g. After positive skill assessment"
+                            value={pm.split_50_50.trigger_condition || ''}
+                            onChange={e => updatePM(i, 'split_50_50', { trigger_condition: e.target.value })} />
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
 
-              {/* Installments */}
-              <div className="bg-white rounded p-2 border">
-                <div className="flex items-center gap-2">
-                  <input type="checkbox" checked={pkg.payment_methods?.installments?.enabled}
-                    onChange={e => updatePM(i, 'installments', { enabled: e.target.checked })} />
-                  <span className="text-xs font-semibold flex-1">Custom Installments — requires admin approval</span>
-                </div>
-                {pkg.payment_methods?.installments?.enabled && (
-                  <div className="pl-6 mt-2">
-                    <Label className="text-[10px]">Max Installments Allowed</Label>
-                    <Input type="number" className="h-7 text-xs w-24" min={2} max={5}
-                      value={pkg.payment_methods.installments.max_installments || 5}
-                      onChange={e => updatePM(i, 'installments', { max_installments: Math.min(5, Math.max(2, parseInt(e.target.value) || 5)) })} />
-                    <p className="text-[10px] text-slate-400 mt-1">Exact amounts & due dates set by partner/admin at assessment time.</p>
+                  {/* Installments */}
+                  <div className="bg-white rounded p-2 border">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={!!pm.installments.enabled}
+                        onChange={e => updatePM(i, 'installments', { enabled: e.target.checked })}
+                        data-testid={`pm-installments-${i}`} />
+                      <span className="text-xs font-semibold flex-1">Custom Installments — requires admin approval</span>
+                    </label>
+                    {pm.installments.enabled && (
+                      <div className="pl-6 mt-2">
+                        <Label className="text-[10px]">Max Installments Allowed</Label>
+                        <Input type="number" className="h-7 text-xs w-24" min={2} max={5}
+                          value={pm.installments.max_installments ?? 5}
+                          onChange={e => updatePM(i, 'installments', { max_installments: Math.min(5, Math.max(2, parseInt(e.target.value) || 5)) })} />
+                        <p className="text-[10px] text-slate-400 mt-1">Exact amounts & due dates set by partner/admin at assessment time.</p>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            </div>
+                </div>
+              );
+            })()}
+
+            {/* Refund Policy for this Package */}
+            <PackageRefundPolicyEditor
+              packagePrice={pkg.price}
+              refundPolicy={pkg.refund_policy}
+              onChange={(updatedPolicy) => updatePkg(i, { refund_policy: updatedPolicy })}
+            />
           </Card>
         ))
       )}
@@ -865,27 +982,47 @@ function ProductDetail({ product, onSaved, onDeleted }) {
       country: product.country || '',
       visa_type: product.visa_type || '',
       category: product.category || 'immigration',
+      _category_v2: product._category_v2 || product.category || 'immigration',
       service_price: product.service_price || product.base_fee || 0,
       status: product.status || 'active',
       cost_allocations: product.cost_allocations || [],
       success_bonuses: product.success_bonuses || [],
-      packages: product.packages || [],
-      discount_coupons: product.discount_coupons || [],   // 👈 NEW
-      requires_partner_info: product.requires_partner_info || false,
+      packages: normalizePackages(product.packages),
+      discount_coupons: product.discount_coupons || [],
+      requires_partner_info: !!product.requires_partner_info,
+      // Phase 20.2 — Sales Flow Settings
+      is_pre_assessment: !!product.is_pre_assessment,
+      pre_assessment_fee_inr: product.pre_assessment_fee_inr ?? null,
+      pre_assessment_fee_currency: product.pre_assessment_fee_currency || 'INR',
+      visa_subclass: product.visa_subclass || '',
+      assessing_body_code: product.assessing_body_code || '',
+      workflow_id: product.workflow_id || null,
+      workflow_steps_count: product.workflow_steps_count || 0,
     });
     setDirty(false);
     setActiveTab('overview');
   }, [product?.id]);  // eslint-disable-line
 
-  const patch = (p) => { setForm({ ...form, ...p }); setDirty(true); };
+  const patch = (p) => { setForm((prev) => ({ ...prev, ...p })); setDirty(true); };
 
   const save = async () => {
     setSaving(true);
     try {
       const token = localStorage.getItem('token');
+      const normalizedPkgs = normalizePackages(form.packages);
+      const payload = {
+        ...form,
+        packages: normalizedPkgs,
+        service_price: parseFloat(form.service_price) || 0,
+        is_pre_assessment: !!form.is_pre_assessment,
+        pre_assessment_fee_inr: form.is_pre_assessment && form.pre_assessment_fee_inr != null && form.pre_assessment_fee_inr !== ''
+          ? Number(form.pre_assessment_fee_inr)
+          : null,
+      };
       await axios.put(`${API}/products/${product.id}`,
-        { ...form, service_price: parseFloat(form.service_price) || 0 },
+        payload,
         { headers: { Authorization: `Bearer ${token}` } });
+      setForm((prev) => (prev ? { ...prev, packages: normalizedPkgs } : prev));
       toast.success('Product saved');
       setDirty(false);
       onSaved();
@@ -1099,6 +1236,15 @@ function ProductDetail({ product, onSaved, onDeleted }) {
         </TabsContent>
       </Tabs>
 
+      {dirty && (
+        <div className="mt-4 pt-3 border-t flex items-center justify-between bg-amber-50/70 border-amber-200 rounded-lg px-3 py-2">
+          <span className="text-xs font-medium text-amber-800">Unsaved changes</span>
+          <Button onClick={save} disabled={saving} size="sm" className="bg-leamss-teal hover:bg-leamss-teal" data-testid="save-product-bottom">
+            <Save className="h-3.5 w-3.5 mr-1" />{saving ? 'Saving…' : 'Save Changes'}
+          </Button>
+        </div>
+      )}
+
       {(product.workflow_steps || []).length > 0 && (
         <Card className="p-3 mt-4 bg-slate-50 text-xs">
           <p className="font-bold text-slate-700 flex items-center gap-1 mb-1"><WorkflowIcon className="h-3.5 w-3.5" />AI Workflow Steps: {product.workflow_steps.length}</p>
@@ -1113,9 +1259,14 @@ function ProductDetail({ product, onSaved, onDeleted }) {
 // PAGE
 // ═══════════════════════════════════════════════════════════════════════
 function NewProductDialog({ open, onClose, onCreated }) {
-  const [form, setForm] = useState({ name: '', country: '', visa_type: '', service_price: 0, description: '' });
+  const initialForm = {
+    name: '', country: '', visa_type: '', service_price: 0, description: '',
+    is_pre_assessment: false, pre_assessment_fee_inr: '', pre_assessment_fee_currency: 'INR',
+    requires_partner_info: false,
+  };
+  const [form, setForm] = useState(initialForm);
   const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) setForm({ name: '', country: '', visa_type: '', service_price: 0, description: '' }); }, [open]);
+  useEffect(() => { if (open) setForm(initialForm); }, [open]); // eslint-disable-line
 
   const save = async () => {
     if (!form.name.trim()) { toast.error('Name required'); return; }
@@ -1123,7 +1274,15 @@ function NewProductDialog({ open, onClose, onCreated }) {
     try {
       const token = localStorage.getItem('token');
       const r = await axios.post(`${API}/products`,
-        { ...form, service_price: parseFloat(form.service_price) || 0, category: 'immigration' },
+        {
+          ...form,
+          service_price: parseFloat(form.service_price) || 0,
+          is_pre_assessment: !!form.is_pre_assessment,
+          pre_assessment_fee_inr: form.is_pre_assessment && form.pre_assessment_fee_inr !== '' && form.pre_assessment_fee_inr != null
+            ? Number(form.pre_assessment_fee_inr)
+            : null,
+          category: 'immigration',
+        },
         { headers: { Authorization: `Bearer ${token}` } });
       toast.success('Product created');
       onCreated(r.data.id);
@@ -1143,8 +1302,55 @@ function NewProductDialog({ open, onClose, onCreated }) {
             <div><Label className="text-xs font-bold">Visa Type</Label><Input value={form.visa_type} onChange={e => setForm({ ...form, visa_type: e.target.value })} placeholder="PR" data-testid="new-visa" /></div>
           </div>
           <div><Label className="text-xs font-bold">Service Price (₹)</Label><Input type="number" value={form.service_price} onChange={e => setForm({ ...form, service_price: e.target.value })} data-testid="new-price" /></div>
+
+          {/* Pre-Assessment Flow Settings in New Product Dialog */}
+          <div className="p-3 rounded-lg bg-leamss-orange_50 border border-leamss-orange/30 space-y-2.5">
+            <div className="flex items-center gap-2 bg-white rounded p-2 border border-leamss-orange/20">
+              <input
+                type="checkbox"
+                id="new-pa-toggle"
+                checked={!!form.is_pre_assessment}
+                onChange={e => setForm({ ...form, is_pre_assessment: e.target.checked })}
+                data-testid="new-product-pa-toggle"
+                className="h-4 w-4"
+              />
+              <label htmlFor="new-pa-toggle" className="text-xs font-semibold text-slate-700 cursor-pointer">
+                Pre-Assessment Flow Required?
+              </label>
+              <span className="text-[10px] text-slate-500 ml-auto">Enable custom PA fee</span>
+            </div>
+            {form.is_pre_assessment && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label className="text-xs font-bold">Pre-Assessment Fee (₹)</Label>
+                  <Input
+                    type="number"
+                    value={form.pre_assessment_fee_inr}
+                    onChange={e => setForm({ ...form, pre_assessment_fee_inr: e.target.value ? Number(e.target.value) : '' })}
+                    placeholder="e.g., 2100"
+                    data-testid="new-product-pa-fee"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs font-bold">Fee Currency</Label>
+                  <Select
+                    value={form.pre_assessment_fee_currency || 'INR'}
+                    onValueChange={v => setForm({ ...form, pre_assessment_fee_currency: v })}
+                  >
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="INR">INR</SelectItem>
+                      <SelectItem value="USD">USD</SelectItem>
+                      <SelectItem value="AUD">AUD</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div><Label className="text-xs font-bold">Description</Label><Textarea value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} rows={2} data-testid="new-desc" /></div>
-          <p className="text-[11px] text-slate-500 italic">💡 You can configure cost allocations and success bonuses after creation, in the product&apos;s edit screen.</p>
+          <p className="text-[11px] text-slate-500 italic">💡 You can configure cost allocations, packages, and success bonuses after creation, in the product&apos;s edit screen.</p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>

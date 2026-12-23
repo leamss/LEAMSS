@@ -34,7 +34,7 @@ const ActionCard = ({ icon: Icon, title, count, description, cta, color, onClick
   </Card>
 );
 
-export default function PartnerHome({ user, onNavigate }) {
+export default function PartnerHome({ user, mode = 'partner', onNavigate }) {
   const [data, setData] = useState({
     partner_review: 0,
     approved: 0,
@@ -94,7 +94,7 @@ export default function PartnerHome({ user, onNavigate }) {
       <div className="bg-gradient-to-r from-[#2a777a] to-[#1f5c5f] rounded-2xl p-6 text-white shadow-xl">
         <div className="flex items-start justify-between flex-wrap gap-3">
           <div>
-            <p className="text-sm opacity-80">{greeting}, Partner 👋</p>
+            <p className="text-sm opacity-80">{greeting}, {mode === 'sales' ? 'Sales' : 'Partner'} 👋</p>
             <h1 className="text-3xl font-bold mt-1">{user?.name?.split(' ')[0] || 'there'}!</h1>
             <p className="text-sm opacity-90 mt-2">
               {totalActions > 0

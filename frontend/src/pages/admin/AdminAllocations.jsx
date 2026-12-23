@@ -118,7 +118,15 @@ function AllocationRow({ paId, allocation, onChanged, isAdmin = true }) {
     <div className="grid grid-cols-12 gap-2 items-center py-2 border-b last:border-b-0 text-sm" data-testid={`alloc-row-${allocation.allocation_id}`}>
       <div className="col-span-3">
         <p className="font-medium text-slate-800">{allocation.label}</p>
-        <p className="text-[11px] text-slate-500">{allocation.vendor_category}{allocation.is_optional && ' · Optional'}</p>
+        <p className="text-[11px] text-slate-500">
+          {allocation.vendor_category}
+          {allocation.payment_type === 'percentage' && (
+            <span className="ml-1 text-leamss-teal-700 font-semibold bg-leamss-teal-50 px-1 py-0.2 rounded border border-leamss-teal-200">
+              {allocation.rate !== undefined && allocation.rate !== null ? allocation.rate : allocation.base_amount}%
+            </span>
+          )}
+          {allocation.is_optional && ' · Optional'}
+        </p>
       </div>
       <div className="col-span-3">
         {allocation.vendor_name ? (
@@ -128,7 +136,12 @@ function AllocationRow({ paId, allocation, onChanged, isAdmin = true }) {
         )}
       </div>
       <div className="col-span-2 text-right">
-        <p className="text-sm font-bold">{formatINR(allocation.total_amount)}</p>
+        <p className="text-sm font-bold text-slate-800">{formatINR(allocation.total_amount)}</p>
+        {allocation.payment_type === 'percentage' && (
+          <p className="text-[10px] text-slate-500 font-medium">
+            {allocation.rate !== undefined && allocation.rate !== null ? allocation.rate : allocation.base_amount}% of revenue
+          </p>
+        )}
         {allocation.bonus_amount > 0 && <p className="text-[10px] text-amber-600">incl. {formatINR(allocation.bonus_amount)} bonus</p>}
       </div>
       <div className="col-span-2">
@@ -213,7 +226,7 @@ function PaAllocationCard({ pa, onChanged, isAdmin = true }) {
         </div>
         <div className="text-right">
           <p className="text-xs text-slate-500">Revenue</p>
-          <p className="text-base font-bold text-emerald-700">{formatINR(pa.proposal_fee || pa.final_amount)}</p>
+          <p className="text-base font-bold text-emerald-700">{formatINR(pa.proposal_total_fee || pa.proposal_fee || pa.final_amount || pa.total_amount)}</p>
         </div>
       </div>
       {expanded && (

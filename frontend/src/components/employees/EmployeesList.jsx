@@ -5,8 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Search, Download, Plus, Filter, Eye, ArrowRightLeft } from 'lucide-react';
-import { toast } from 'sonner';
+import { Search, Download, Plus, Filter, Eye } from 'lucide-react';
 import EmployeeDetailModal from './EmployeeDetailModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -38,11 +37,21 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState({
     department: initialFilter?.department || 'all',
-    role: 'all',
-    status: 'all',
+    role: initialFilter?.role || 'all',
+    status: initialFilter?.status || 'all',
   });
   const [selectedId, setSelectedId] = useState(initialFilter?.employeeId || null);
   const token = localStorage.getItem('token');
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    setFilters(prev => ({
+      department: initialFilter.department ?? prev.department,
+      role: initialFilter.role ?? prev.role,
+      status: initialFilter.status ?? prev.status,
+    }));
+    if (initialFilter.employeeId) setSelectedId(initialFilter.employeeId);
+  }, [initialFilter]);
 
   const load = async () => {
     setLoading(true);
@@ -88,37 +97,6 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
     URL.revokeObjectURL(url);
   };
 
-  const handleImpersonate = async (targetUser) => {
-    try {
-      const token = localStorage.getItem('token');
-      const currentUser = localStorage.getItem('user');
-      localStorage.setItem('admin_token', token);
-      localStorage.setItem('admin_user', currentUser);
-
-      const res = await axios.post(`${API}/auth/impersonate/${targetUser.id}`, {}, { headers: { Authorization: `Bearer ${token}` } });
-      localStorage.setItem('token', res.data.token);
-      localStorage.setItem('user', JSON.stringify(res.data.user));
-
-      const u = res.data.user;
-      const routes = {
-        admin: '/admin', admin_owner: '/admin',
-        partner: '/partner',
-        case_manager: '/case-manager',
-        client: '/client',
-        sales_executive: '/sales/dashboard',
-        sr_sales_executive: '/sales/dashboard',
-        sales_manager: '/sales/dashboard',
-        sales_head: '/sales/dashboard',
-      };
-      const target = routes[u.role] || routes[u.rbac_role] || '/portal/welcome';
-      toast.success(`Switched to ${targetUser.name}'s account`);
-      setTimeout(() => { window.location.assign(target); }, 100);
-    } catch (err) {
-      const msg = err?.response?.data?.detail || 'Failed to switch account';
-      toast.error(typeof msg === 'string' ? msg : JSON.stringify(msg));
-    }
-  };
-
   return (
     <div className="space-y-6 p-6" data-testid="employees-list-page">
       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -142,6 +120,7 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
             <SelectTrigger className="w-44" data-testid="filter-dept"><Filter className="h-3 w-3 mr-1" /><SelectValue placeholder="Department" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Departments</SelectItem>
+              <SelectItem value="unassigned">Unassigned</SelectItem>
               {departments.map(d => <SelectItem key={d.key} value={d.key}>{d.name}</SelectItem>)}
             </SelectContent>
           </Select>
@@ -149,7 +128,7 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
             <SelectTrigger className="w-44" data-testid="filter-role"><SelectValue placeholder="Role" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Roles</SelectItem>
-              {roles.filter(r => filters.department === 'all' || r.department === filters.department).map(r => <SelectItem key={r.key} value={r.key}>{r.name}</SelectItem>)}
+              {roles.filter(r => filters.department === 'all' || filters.department === 'unassigned' || r.department === filters.department).map(r => <SelectItem key={r.key} value={r.key}>{r.name}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={filters.status} onValueChange={(v) => setFilters({ ...filters, status: v })}>
@@ -157,6 +136,7 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
             <SelectContent>
               <SelectItem value="all">All Status</SelectItem>
               <SelectItem value="active">Active</SelectItem>
+              <SelectItem value="on_leave">On Leave</SelectItem>
               <SelectItem value="inactive">Inactive</SelectItem>
             </SelectContent>
           </Select>
@@ -207,12 +187,7 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
                       <Badge variant="outline" className={STATUS_COLORS[u.employment_status] || STATUS_COLORS.active}>{u.employment_status || 'active'}</Badge>
                     </td>
                     <td className="p-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <Button size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white text-xs" onClick={(e) => { e.stopPropagation(); handleImpersonate(u); }} title="Switch to employee account">
-                          <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Switch
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); setSelectedId(u.id); }} data-testid={`view-emp-${u.id}`}><Eye className="h-3.5 w-3.5 mr-1" /> View</Button>
-                      </div>
+                      <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); setSelectedId(u.id); }} data-testid={`view-emp-${u.id}`}><Eye className="h-3.5 w-3.5 mr-1" /> View</Button>
                     </td>
                   </tr>
                 ))}

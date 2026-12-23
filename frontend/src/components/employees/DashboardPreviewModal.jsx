@@ -4,6 +4,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { isComplianceOrLegalUser } from '@/utils/complianceAccess';
 import {
   X, Eye, Sparkles, Bell, Clock, CheckSquare,
   Shield, TrendingUp, Megaphone, Briefcase, Users, Receipt, Server, ScrollText,
@@ -54,7 +55,12 @@ export default function DashboardPreviewModal({ userId, onClose }) {
   const role = preview.role_info;
   const dept = preview.department_info;
   const DeptIcon = DEPT_ICONS[dept.icon] || Building2;
-  const modules = preview.ui_modules || [];
+  const rawModules = preview.ui_modules || [];
+  const isComplianceUser = isComplianceOrLegalUser({ ...u, ui_modules: rawModules });
+  const modules = isComplianceUser && !rawModules.includes('case_manager_portal')
+    ? [...rawModules, 'case_manager_portal']
+    : rawModules;
+  const effectiveModulesCount = Math.max(Number(preview.stats?.modules_count || 0), modules.length);
 
   return (
     <Dialog open onOpenChange={onClose}>
@@ -95,7 +101,7 @@ export default function DashboardPreviewModal({ userId, onClose }) {
             <PreviewStat icon={CheckSquare} label="My Tasks" value={preview.stats.my_tasks} color="text-leamss-teal-600" />
             <PreviewStat icon={Bell} label="Notifications" value={preview.stats.unread_notifications} color="text-amber-600" />
             <PreviewStat icon={Clock} label="Attendance" value={preview.stats.attendance_this_month} color="text-emerald-600" />
-            <PreviewStat icon={Sparkles} label="Modules" value={preview.stats.modules_count} color="text-leamss-red-600" />
+            <PreviewStat icon={Sparkles} label="Modules" value={effectiveModulesCount} color="text-leamss-red-600" />
           </div>
 
           {/* Modules */}
@@ -120,7 +126,9 @@ export default function DashboardPreviewModal({ userId, onClose }) {
                       <div className="p-1.5 rounded" style={{ background: `${dept.color}15` }}>
                         <ChevronRight className="h-3 w-3" style={{ color: dept.color }} />
                       </div>
-                      <span className="text-xs font-medium text-slate-700 capitalize truncate">{m.replace(/_/g, ' ')}</span>
+                      <span className="text-xs font-medium text-slate-700 capitalize truncate">
+                        {m === 'case_manager_portal' ? 'Case Manager Portal' : m.replace(/_/g, ' ')}
+                      </span>
                     </div>
                   </button>
                 ))}

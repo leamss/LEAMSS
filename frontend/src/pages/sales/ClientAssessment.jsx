@@ -21,7 +21,7 @@ import { toast } from 'sonner';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
-  CheckCircle2, ChevronLeft, ChevronRight, Save, Sparkles,
+  CheckCircle2, ChevronLeft, ChevronRight, Save, Sparkles, FileText, ExternalLink, Bot,
 } from 'lucide-react';
 
 import { formatApiError } from '@/lib/apiErrors';
@@ -53,7 +53,21 @@ const INITIAL_DATA = {
   ielts_writing: '',
   ielts_speaking: '',
   years_experience_total: '',
+  raw_years_experience_total: '',
   years_experience_australia: '',
+  // Professional details & job duties (manual & extracted)
+  current_profession: '',
+  field_of_study: '',
+  employer_name: '',
+  employer_nature: '',
+  roles_and_responsibilities: '',
+  // Assessing Authority Deduction & Outcomes
+  skills_assessment_outcome: '',
+  skills_assessment_deducted_years: '',
+  skills_assessment_claimable_years: '',
+  skills_assessment_claimable_points: '',
+  skills_assessment_rpl_required: false,
+  skills_assessment_data: null,
   // Occupation
   occupation_country: 'AU',
   occupation_code: '',
@@ -104,7 +118,8 @@ const INITIAL_DATA = {
 
 // Phase 6.8.4 — fields that, when changed on Step 5, must trigger live recalc.
 const FACTOR_FIELDS = [
-  'years_experience_australia', 'canadian_work_years',
+  'years_experience_total', 'years_experience_australia', 'skills_assessment_deducted_years',
+  'skills_assessment_claimable_years', 'canadian_work_years',
   'australian_study_2_years', 'specialist_education_stem_au', 'professional_year_completed',
   'naati_accredited', 'regional_study_au', 'state_nominated', 'state_code',
   'provincial_nomination', 'job_offer_noc_00', 'job_offer_noc_0_a_b',
@@ -178,6 +193,69 @@ export default function ClientAssessment() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Pre-populate candidate profile & attached resume from CRM Lead / Website Registration
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const name = params.get('name');
+    const email = params.get('email');
+    const phone = params.get('phone');
+    const qual = params.get('qualification');
+    const exp = params.get('experience');
+    const dob = params.get('dob');
+    const marital = params.get('marital') || params.get('marital_status');
+    const resumeUrl = params.get('resume_url') || params.get('resume');
+
+    // Also check sessionStorage
+    let stored = null;
+    try {
+      const raw = sessionStorage.getItem('client_assessment_prefill');
+      if (raw) {
+        stored = JSON.parse(raw);
+        sessionStorage.removeItem('client_assessment_prefill');
+      }
+    } catch (e) { /* ignore */ }
+
+    const pName = name || stored?.name;
+    const pEmail = email || stored?.email;
+    const pPhone = phone || stored?.phone;
+    const pQual = qual || stored?.qualification;
+    const pExp = exp || stored?.experience;
+    const pDob = dob || stored?.dob;
+    const pMarital = marital || stored?.marital_status;
+    const pResume = resumeUrl || stored?.resume_url;
+
+    if (pName || pEmail || pResume) {
+      let ageVal = '';
+      if (pDob) {
+        const birthYear = new Date(pDob).getFullYear();
+        const currentYear = new Date().getFullYear();
+        if (!isNaN(birthYear) && birthYear > 1940 && birthYear <= currentYear) {
+          ageVal = String(Math.max(18, currentYear - birthYear));
+        }
+      }
+
+      setData(d => ({
+        ...d,
+        client_name: pName || d.client_name,
+        client_email: pEmail || d.client_email,
+        client_phone: pPhone || d.client_phone,
+        age: ageVal || d.age,
+        qualification: pQual || d.qualification,
+        years_experience_total: pExp ? String(pExp) : d.years_experience_total,
+        marital_status: pMarital || d.marital_status,
+        resume_url: pResume || d.resume_url,
+        approach: pResume ? 'resume_upload' : d.approach,
+      }));
+
+      if (pResume) {
+        toast.success(`Candidate profile & resume loaded: ${pName || 'Website Lead'}`);
+      } else if (pName) {
+        toast.success(`Candidate profile loaded: ${pName}`);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const update = (field, val) => setData(d => ({ ...d, [field]: val }));
   const goNext = () => setStep(s => Math.min(8, s + 1));
   const goBack = () => setStep(s => Math.max(1, s - 1));
@@ -189,7 +267,7 @@ export default function ClientAssessment() {
     [data],
   );
 
-  // Run calculation on step 5. Debounced so rapid toggles don't spam the API.
+  // Run calculation on step 5. Debounced so rapid toggles update smoothly and instantly.
   useEffect(() => {
     if (step !== 5) return;
     setCalculating(true);
@@ -202,7 +280,7 @@ export default function ClientAssessment() {
         .then(r => setCalcResults(r.data.results || []))
         .catch(e => toast.error(formatApiError(e, 'Calculation failed')))
         .finally(() => setCalculating(false));
-    }, 300);
+    }, 120);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, data.country_mode, data.specific_country, data.visa_subclass, data.custom_countries.join(','), factorHash, headers]);
@@ -211,9 +289,21 @@ export default function ClientAssessment() {
     try {
       const payload = {
         client_name: data.client_name || 'Unnamed client',
-        client_email: data.client_email,
-        client_phone: data.client_phone,
+        client_email: data.client_email || undefined,
+        client_phone: data.client_phone || undefined,
         profile: buildProfile(data),
+        current_profession: data.current_profession || undefined,
+        field_of_study: data.field_of_study || undefined,
+        employer_name: data.employer_name || undefined,
+        employer_nature: data.employer_nature || undefined,
+        roles_and_responsibilities: data.roles_and_responsibilities || undefined,
+        skills_assessment_outcome: data.skills_assessment_outcome || undefined,
+        skills_assessment_deducted_years: data.skills_assessment_deducted_years !== '' && data.skills_assessment_deducted_years !== undefined ? parseFloat(data.skills_assessment_deducted_years) : undefined,
+        skills_assessment_claimable_years: data.skills_assessment_claimable_years !== '' && data.skills_assessment_claimable_years !== undefined ? parseFloat(data.skills_assessment_claimable_years) : undefined,
+        skills_assessment_claimable_points: data.skills_assessment_claimable_points !== '' && data.skills_assessment_claimable_points !== undefined ? parseFloat(data.skills_assessment_claimable_points) : undefined,
+        skills_assessment: data.skills_assessment_data || undefined,
+        resume_file_id: data.resume_file_id || undefined,
+        resume_filename: data.resume_filename || undefined,
         occupation: data.occupation_code ? {
           country_code: data.occupation_country,
           code: data.occupation_code,
@@ -246,9 +336,15 @@ export default function ClientAssessment() {
         if (r.data?.id) setEditingId(r.data.id);
         if (advance) toast.success('Assessment saved');
       }
-      setSaved(r.data);
+      const savedDoc = {
+        ...r.data,
+        client_email: r.data?.client_email || data.client_email || '',
+        client_phone: r.data?.client_phone || data.client_phone || '',
+        client_name: r.data?.client_name || data.client_name || '',
+      };
+      setSaved(savedDoc);
       if (advance) setStep(8);
-      return r.data;
+      return savedDoc;
     } catch (e) {
       toast.error(formatApiError(e, 'Save failed'));
       throw e;
@@ -317,6 +413,36 @@ export default function ClientAssessment() {
             <Button variant="ghost" size="sm" onClick={() => navigate('/sales/occupations')}>Back to Search</Button>
           </div>
         </div>
+
+        {/* Attached Resume Banner if present */}
+        {data.resume_url && (
+          <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/80 flex items-center justify-between gap-4 shadow-sm" data-testid="lead-resume-banner">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                <FileText className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                  Uploaded Resume Attached from CRM Lead
+                  <span className="text-[10px] bg-indigo-200 text-indigo-800 font-semibold px-2 py-0.5 rounded-full">Active</span>
+                </p>
+                <p className="text-[11px] text-indigo-700 truncate max-w-md">
+                  {data.client_name ? `${data.client_name}'s resume is ready for report generation & AI analysis.` : 'Resume ready for report generation.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={data.resume_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-100 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm"
+              >
+                <ExternalLink className="h-3.5 w-3.5" /> View / Download PDF
+              </a>
+            </div>
+          </div>
+        )}
 
         {/* Stepper */}
         <Card className="p-3" data-testid="stepper">

@@ -152,11 +152,30 @@ const LeadPipeline = ({ onLeadClick, partnerId }) => {
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank');
   };
 
-  const handleEmail = (e, lead) => {
+  const handleEmail = async (e, lead) => {
     if (e) e.stopPropagation();
-    const email = lead.client_email || lead.email;
+    const email = lead?.client_email || lead?.email;
     if (!email) {
       toast.error('No email address available for this client');
+      return;
+    }
+    const paId = lead?.pa_id || (lead?.item_type === 'pre_assessment' ? lead?.id : null);
+    if (paId) {
+      const toastId = toast.loading(`Sending payment link & portal login details to ${email}...`);
+      try {
+        const res = await axios.post(
+          `${API}/pre-assess-portal/generate-public-link`,
+          { pa_id: paId, send_email: true, base_url: window.location.origin },
+          getAuthHeader()
+        );
+        if (res.data?.email_sent) {
+          toast.success(`Payment link & client login details emailed to ${res.data.email_sent_to || email}`, { id: toastId });
+        } else {
+          toast.warning(res.data?.email_error || `Could not deliver email to ${email}. Check email configuration.`, { id: toastId });
+        }
+      } catch (err) {
+        toast.error(err.response?.data?.detail || 'Failed to email client', { id: toastId });
+      }
       return;
     }
     const name = lead.client_name || 'Client';
@@ -294,7 +313,7 @@ const LeadPipeline = ({ onLeadClick, partnerId }) => {
 
                     <div>
                       <Badge className={`${stage.bg} ${stage.text} border-0 text-xs gap-1 font-medium`}>
-                        <StageIcon className="h-3 w-3" /> {lead.raw_stage === 'closed_won' ? 'Closed Won' : lead.raw_stage === 'won' ? 'Won' : stage.label}
+                        <StageIcon className="h-3 w-3" /> {stage.label}
                       </Badge>
                     </div>
 

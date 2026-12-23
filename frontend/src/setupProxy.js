@@ -46,14 +46,15 @@ function sendStaticFile(req, res, filePath, contentType) {
 }
 
 module.exports = function setupProxy(app) {
-  // Proxy /api to backend
+  // Proxy /api to FastAPI backend
+  const backendTarget = (process.env.REACT_APP_BACKEND_URL || 'http://127.0.0.1:8001').replace('localhost', '127.0.0.1');
   app.use(
-    '/api',
-    createProxyMiddleware({
-      target: 'http://localhost:8001',
+    createProxyMiddleware('/api', {
+      target: backendTarget,
       changeOrigin: true,
     })
   );
+
   // /sitemap.xml — static SSG-generated sitemap
   app.get('/sitemap.xml', (req, res, next) => {
     const f = path.join(PUBLIC_DIR, 'sitemap.xml');
@@ -72,38 +73,35 @@ module.exports = function setupProxy(app) {
     if (parts.some((p) => p.includes('..'))) return next();
     if (urlPath.match(/\.(js|css|map|png|jpg|jpeg|svg|webp|ico|woff2?|ttf)$/i)) return next();
 
-    const COUNTRY_MAP = {
-      'australia': 'au',
-      'canada': 'ca',
-      'new-zealand': 'nz',
-      'newzealand': 'nz',
-      'au': 'au',
-      'ca': 'ca',
-      'nz': 'nz',
-    };
-
     let target;
     if (parts.length === 1) {
       // /atlas
       target = path.join(ATLAS_DIR, 'index.html');
     } else if (parts.length === 2) {
       // /atlas/{country}
-      const rawCountry = parts[1].toLowerCase();
-      const country = COUNTRY_MAP[rawCountry] || rawCountry;
+      const country = parts[1].toLowerCase();
       if (!/^[a-z]{2}$/.test(country)) return next();
       target = path.join(ATLAS_DIR, country, 'index.html');
     } else if (parts.length === 3) {
       // /atlas/{country}/{code}
-      const rawCountry = parts[1].toLowerCase();
-      const country = COUNTRY_MAP[rawCountry] || rawCountry;
+      const country = parts[1].toLowerCase();
       const code = parts[2];
       if (!/^[a-z]{2}$/.test(country)) return next();
       if (!/^[a-zA-Z0-9_-]{1,20}$/.test(code)) return next();
+      if ((country === 'au' || country === 'nz') && !/^\d{6}$/.test(code)) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      if (country === 'ca' && !/^\d{5}$/.test(code)) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
       target = path.join(ATLAS_DIR, country, code, 'index.html');
     } else if (parts.length === 4 && parts[2] === 'industry') {
       // Phase 19.4c — /atlas/{country}/industry/{slug}
-      const rawCountry = parts[1].toLowerCase();
-      const country = COUNTRY_MAP[rawCountry] || rawCountry;
+      const country = parts[1].toLowerCase();
       const slug = parts[3];
       if (!/^[a-z]{2}$/.test(country)) return next();
       if (!/^[a-z0-9-]{1,80}$/.test(slug)) return next();

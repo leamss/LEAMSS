@@ -129,6 +129,8 @@ const WorkflowBuilder = () => {
         duration_days: s.duration_days || 7,
         required_documents: s.required_documents || [],
         sections: s.sections || [],
+        is_locked: Boolean(s.is_locked || s.is_locked_for_client),
+        is_locked_for_client: Boolean(s.is_locked || s.is_locked_for_client),
         is_active: s.is_active !== false
       }));
       await axios.put(`${API}/workflows/${selectedProductId}`, { steps: payload }, { headers });
@@ -279,6 +281,27 @@ const WorkflowBuilder = () => {
       </div>
     </div>
 
+    {/* Step Lock Bar */}
+    <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between">
+      <label className="flex items-center gap-2 cursor-pointer select-none bg-amber-50 hover:bg-amber-100/70 border border-amber-200 px-3 py-1.5 rounded-lg text-amber-900 text-xs font-semibold transition-colors">
+        <input
+          type="checkbox"
+          checked={Boolean(step.is_locked || step.is_locked_for_client)}
+          onChange={(e) => {
+            updateStep(idx, "is_locked", e.target.checked);
+            updateStep(idx, "is_locked_for_client", e.target.checked);
+          }}
+          className="rounded h-4 w-4 text-amber-600 focus:ring-amber-500"
+        />
+        <span>🔒 Lock this step for Client until previous step complete</span>
+      </label>
+      {Boolean(step.is_locked || step.is_locked_for_client) && (
+        <span className="text-[11px] text-amber-700 font-medium italic">
+          (Client will see step as locked until Case Manager finishes previous step)
+        </span>
+      )}
+    </div>
+
     {/* ================= Intake Form ================= */}
 
     <div className="mt-6 border-t pt-4">
@@ -291,19 +314,19 @@ const WorkflowBuilder = () => {
         </div>
 
         <Button
-    variant="outline"
-    size="sm"
-    onClick={() => toggleStep(step.id)}
->
-    {expandedSteps[step.id]
-        ? "Hide Intake Form"
-        : "Configure Intake Form"}
-</Button>
+          variant="outline"
+          size="sm"
+          onClick={() => toggleStep(step.id || idx)}
+        >
+          {expandedSteps[step.id || idx]
+            ? "Hide Intake Form"
+            : "Configure Intake Form"}
+        </Button>
       </div>
 
       <div className="mt-3 rounded-lg border border-dashed bg-slate-50 p-4">
 
-{!expandedSteps[step.id] ? (
+{!expandedSteps[step.id || idx] ? (
 
   <p className="text-sm text-slate-500">
     {step.sections?.length

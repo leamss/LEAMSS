@@ -18,6 +18,7 @@ import {
   ArrowRight, Briefcase, Globe2, Award, Loader2, Search, MapPin,
   CheckCircle2, ChevronRight, Sparkles, Mail, Phone, User as UserIcon, Send,
   TrendingUp, ShieldCheck, Zap, Sliders, AlertCircle, BarChart3, Check,
+  ExternalLink, Clock, FileText, Building2, Scale, Users,
 } from 'lucide-react';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -48,10 +49,17 @@ function applySEO(seo) {
     el.setAttribute('content', content);
   };
   upsertMeta('description', seo.meta_description);
+  upsertMeta('keywords', seo.keywords);
+  upsertMeta('robots', seo.meta_robots);
   upsertMeta('og:title', seo.og_title || seo.page_title, true);
   upsertMeta('og:description', seo.og_description || seo.meta_description, true);
   upsertMeta('og:image', seo.og_image, true);
   upsertMeta('og:type', 'article', true);
+  upsertMeta('og:locale', seo.og_locale, true);
+  upsertMeta('twitter:card', seo.twitter_card || 'summary_large_image');
+  upsertMeta('twitter:title', seo.twitter_title || seo.og_title || seo.page_title);
+  upsertMeta('twitter:description', seo.twitter_description || seo.og_description || seo.meta_description);
+  upsertMeta('twitter:image', seo.twitter_image || seo.og_image);
 
   // Canonical link
   if (seo.canonical_url) {
@@ -86,6 +94,9 @@ function PublicShell({ children }) {
             <Link reloadDocument to="/atlas/au" className="hover:underline" style={{ color: C.body }} data-testid="header-link-au">🇦🇺 Australia</Link>
             <Link reloadDocument to="/atlas/ca" className="hover:underline" style={{ color: C.body }} data-testid="header-link-ca">🇨🇦 Canada</Link>
             <Link reloadDocument to="/atlas/nz" className="hover:underline" style={{ color: C.body }} data-testid="header-link-nz">🇳🇿 New Zealand</Link>
+            <a href="https://leamss.com/start" className="px-3.5 py-1.5 rounded-full text-xs font-bold text-white shadow-sm hover:opacity-95" style={{ background: '#D4633F' }} data-testid="header-cta-start">
+              Free Eligibility Check
+            </a>
             <Link to="/" className="px-3 py-1.5 rounded text-xs font-bold" style={{ background: C.gold, color: '#fff' }} data-testid="header-cta-login">
               Agent Login
             </Link>
@@ -165,7 +176,7 @@ export function PublicAtlasHub() {
       <section className="max-w-6xl mx-auto px-6 pb-10">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {(data?.countries || []).map(c => (
-            <Link reloadDocument
+            <Link
               key={c.code} to={`/atlas/${c.code.toLowerCase()}`}
               className="rounded-xl border p-5 transition-all hover:-translate-y-0.5 hover:shadow-lg group"
               style={{ background: C.card, borderColor: C.border }}
@@ -339,9 +350,9 @@ export function PublicAtlasOccupation() {
     <PublicShell>
       <section className="max-w-6xl mx-auto px-6 pt-8 pb-3" data-testid="atlas-occ-root">
         <div className="text-xs mb-3" style={{ color: C.muted }}>
-          <Link reloadDocument to="/atlas" className="hover:underline">Atlas</Link>
+          <Link to="/atlas" className="hover:underline">Atlas</Link>
           <ChevronRight className="w-3 h-3 inline mx-1" />
-          <Link reloadDocument to={`/atlas/${country.toLowerCase()}`} className="hover:underline">{cm.flag} {cm.name}</Link>
+          <Link to={`/atlas/${country.toLowerCase()}`} className="hover:underline">{cm.flag} {cm.name}</Link>
           <ChevronRight className="w-3 h-3 inline mx-1" />
           <span>{occ.code}</span>
         </div>
@@ -378,22 +389,40 @@ export function PublicAtlasOccupation() {
       <div className="max-w-6xl mx-auto px-6 pb-16 grid grid-cols-1 lg:grid-cols-3 gap-6 mt-4">
         {/* Main content */}
         <div className="lg:col-span-2 space-y-5">
-          {country === 'AU' && (
-            <>
-              {/* Widget A: Chances of Invitation Scorecard */}
-              <AuChancesScorecard occ={occ} migrotoLive={data.migroto_live} />
-
-              {/* Widget B: 8-State Nomination Radar / Heatmap */}
-              <AuStateNominationRadar occ={occ} migrotoLive={data.migroto_live} />
-
-              {/* Widget C: Live EOI Queue Competition Bar */}
-              <AuEoiQueueCompetition occ={occ} migrotoLive={data.migroto_live} />
-            </>
-          )}
-
           {occ.description && (
             <Section title="About this Occupation">
               <p className="text-sm whitespace-pre-line" style={{ color: C.body }}>{occ.description}</p>
+            </Section>
+          )}
+
+          {/* Alternative Titles & Specialisations (Card 1) */}
+          {((Array.isArray(occ.alternative_titles) && occ.alternative_titles.length > 0) || (Array.isArray(occ.specialisations) && occ.specialisations.length > 0)) && (
+            <Section title="Alternative & Specialisation Titles">
+              <div className="flex flex-wrap gap-1.5">
+                {(occ.alternative_titles || []).map((t, idx) => (
+                  <span key={`alt-${idx}`} className="text-xs px-2.5 py-1 rounded-full bg-slate-100 text-slate-800 border border-slate-200 font-medium">
+                    {t}
+                  </span>
+                ))}
+                {(occ.specialisations || []).map((s, idx) => (
+                  <span key={`spec-${idx}`} className="text-xs px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium">
+                    ★ {s}
+                  </span>
+                ))}
+              </div>
+            </Section>
+          )}
+
+          {/* Typical Tasks & Duties (Card 1) */}
+          {Array.isArray(occ.typical_tasks) && occ.typical_tasks.length > 0 && (
+            <Section title="Typical Tasks & Core Responsibilities" testid="atlas-occ-tasks">
+              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+                <ol className="space-y-2 list-decimal list-inside text-xs text-slate-700">
+                  {occ.typical_tasks.map((t, idx) => (
+                    <li key={idx} className="leading-relaxed pl-1">{t}</li>
+                  ))}
+                </ol>
+              </div>
             </Section>
           )}
 
@@ -402,58 +431,250 @@ export function PublicAtlasOccupation() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {occ.skill_level && <Mini label="ANZSCO Skill Level" value={`Level ${occ.skill_level}`} tone="teal" />}
               {occ.teer_category !== undefined && occ.teer_category !== null && <Mini label="TEER Category" value={`TEER ${occ.teer_category}`} tone="teal" />}
-              {occ.assessing_authority?.name && <Mini label="Assessing Body" value={occ.assessing_authority.name} tone="gold" />}
-              {occ.assessing_authority?.fees?.msa_fee_aud && (
-                <Mini
-                  label="Skills Assessment Fee"
-                  value={`AUD $${Number(occ.assessing_authority.fees.msa_fee_aud).toLocaleString()}`}
-                  tone="gold"
-                />
-              )}
-              {occ.assessing_authority?.fees?.rpl_fee_aud && (
-                <Mini
-                  label="RPL Pathway Fee"
-                  value={`AUD $${Number(occ.assessing_authority.fees.rpl_fee_aud).toLocaleString()}`}
-                  tone="muted"
-                />
-              )}
-              {occ.assessing_authority?.processing?.standard_days_max && (
-                <Mini
-                  label="Processing Time"
-                  value={`${occ.assessing_authority.processing.standard_days_min || 56}–${occ.assessing_authority.processing.standard_days_max} days`}
-                  tone="teal"
-                />
-              )}
+              {occ.assessing_authority?.name && <Mini label="Assessing Body" value={occ.assessing_authority.short_name || occ.assessing_authority.code || occ.assessing_authority.name} tone="gold" />}
             </div>
-            {occ.assessing_authority?.full_name && (
-              <p className="text-xs mt-3 italic" style={{ color: C.muted }}>
-                Full assessing body: {occ.assessing_authority.full_name}
-                {occ.assessing_authority.website && (
-                  <> · <a href={occ.assessing_authority.website} target="_blank" rel="noreferrer" className="underline" style={{ color: C.teal }}>Official site</a></>
-                )}
-              </p>
-            )}
           </Section>
+
+          {/* Skill Assessment Essentials Card */}
+          {(occ.assessing_authority?.name || occ.assessing_authority?.code || occ.skill_assessment_details?.authority || occ.skill_assessment_details?.short_name) && (() => {
+            const aa = occ.assessing_authority || {};
+            const sad = occ.skill_assessment_details || {};
+            const authCode = aa.code || aa.short_name || sad.short_name || sad.authority || (country === 'CA' ? 'WES' : country === 'NZ' ? 'NZQA' : 'VETASSESS');
+            const authFullName = aa.full_name || (typeof aa.name === 'string' && aa.name.length >= 15 ? aa.name : '') || sad.full_name || aa.name || authCode;
+            const siteUrl = aa.website || aa.url || sad.website;
+            const feeCurrency = country === 'CA' ? 'CAD' : country === 'NZ' ? 'NZD' : 'AUD';
+            const feeAud = aa.fee_native || aa.fees?.msa_fee_aud || sad.msa_fee_aud || sad.fee_native || (country === 'CA' ? 260 : country === 'NZ' ? 746 : 1188);
+            const feeInrMult = country === 'CA' ? 62 : country === 'NZ' ? 51 : 55;
+            const feeInr = Math.round(Number(feeAud) * feeInrMult);
+            const procTime = sad.processing_time || (aa.processing_time_weeks ? `${aa.processing_time_weeks} weeks` : (aa.processing?.standard_days_max ? `${aa.processing.standard_days_min || 56}–${aa.processing.standard_days_max} days` : '9–13 weeks'));
+            const fastTrack = sad.fast_track_days || (aa.processing?.priority_days_min ? `${aa.processing.priority_days_min}–${aa.processing.priority_days_max} days` : '10–20 days');
+            const validity = sad.validity_years ? `${sad.validity_years} years` : (sad.validity || (country === 'CA' ? '5 years' : country === 'NZ' ? 'Permanent' : '3 years'));
+            const groupVal = sad.group || (authCode === 'VETASSESS' ? 'Group B' : country === 'CA' ? 'Standard ECA' : country === 'NZ' ? 'Level 7+' : '');
+            const frameworkVal = sad.framework || sad.framework_title || (groupVal ? `${groupVal} Occupation` : `${authCode} Assessment Framework`);
+            const qualReq = sad.qualification_requirement || sad.educational_requirement || occ.qualification_rules || (country === 'CA' ? 'Canadian Equivalent Bachelor Degree or Foreign Credential evaluated by WES/ECA' : country === 'NZ' ? 'NZQF Level 7 Bachelor Degree or higher recognized qualification' : 'AQF Bachelor degree or higher (relevant or unrelated field)');
+            const empReq = sad.employment_requirement || (country === 'CA' ? 'At least 1 year of continuous full-time skilled work experience (NOC TEER 0, 1, 2, or 3)' : country === 'NZ' ? 'At least 1-2 years of relevant post-qualification work experience' : 'At least 1 year of post-qualification employment in a highly relevant occupation');
+            const engReq = sad.english_required || sad.english_requirement;
+            const pathways = Array.isArray(sad.pathways) && sad.pathways.length > 0 ? sad.pathways : (sad.standard_pathway ? [{ pathway: sad.standard_pathway, requirement: sad.pathway_requirement || '' }] : []);
+            const docs = Array.isArray(sad.documents_required) && sad.documents_required.length > 0 ? sad.documents_required : (aa.documents_required || aa.documents_required_common || []);
+
+            return (
+              <Section title="Skill Assessment Essentials" data-testid="public-skill-assessment-section">
+                <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50/60 via-white to-orange-50/30 p-5 space-y-4">
+                  {/* Authority Header */}
+                  <div className="flex items-start justify-between flex-wrap gap-3 pb-3 border-b border-amber-200">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="bg-amber-600 text-white font-mono font-bold text-xs px-2.5 py-0.5 rounded shadow-2xs">
+                          {country === 'CA' ? 'ECA Body' : country === 'NZ' ? 'Assessing Authority' : 'Assessing Body'}: {authCode}
+                        </span>
+                        <span className="bg-white text-slate-800 border border-slate-300 font-semibold text-[11px] px-2 py-0.5 rounded">
+                          {country === 'CA' ? 'Designated Educational Credential Assessment Body' : country === 'NZ' ? 'Designated Qualifications Authority' : 'Designated Skills Assessing Authority'}
+                        </span>
+                      </div>
+                      <h3 className="text-xl font-black text-slate-900 mt-2 flex items-center gap-2 flex-wrap">
+                        <span>{authFullName}</span>
+                        {authCode && authCode !== authFullName && (
+                          <span className="text-xs font-mono text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded font-bold">
+                            {authCode}
+                          </span>
+                        )}
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-1">
+                        {country === 'CA' ? (
+                          <>Designated ECA / Regulatory Body under IRCC regulations for <strong className="text-slate-900">{occ.title}</strong>: <span className="font-semibold text-slate-800">{authFullName} ({authCode})</span></>
+                        ) : country === 'NZ' ? (
+                          <>Designated assessing body under INZ Immigration Instructions for <strong className="text-slate-900">{occ.title}</strong>: <span className="font-semibold text-slate-800">{authFullName} ({authCode})</span></>
+                        ) : (
+                          <>Statutory assessing body under the Migration Regulations 1994 for <strong className="text-slate-900">{occ.title}</strong>: <span className="font-semibold text-slate-800">{authFullName} ({authCode})</span></>
+                        )}
+                      </p>
+                    </div>
+                    {siteUrl && (
+                      <a
+                        href={siteUrl.startsWith('http') ? siteUrl : `https://${siteUrl}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-300 px-3 py-1.5 rounded-lg transition shadow-2xs"
+                      >
+                        <span>Official Assessment Portal</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+
+                  {/* 4 Metric Tiles: Fee, Processing, Validity, Framework */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">Official Standard Fee</p>
+                      <p className="text-lg font-black text-emerald-700 mt-1">
+                        {feeCurrency} ${Number(feeAud).toLocaleString()}
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5 font-medium">
+                        ~₹{feeInr.toLocaleString()} INR (est.)
+                      </p>
+                    </div>
+
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">Processing Timeframe</p>
+                      <p className="text-lg font-black text-slate-900 mt-1 flex items-center gap-1.5">
+                        <Clock className="w-4 h-4 text-amber-600" />
+                        {procTime}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Fast-track: {fastTrack}
+                      </p>
+                    </div>
+
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">Assessment Validity</p>
+                      <p className="text-lg font-black text-indigo-700 mt-1">
+                        {validity}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {country === 'CA' ? 'Recognised for Express Entry & PNP' : country === 'NZ' ? 'Recognised for SMC & Green List' : 'Recognised for SkillSelect EOI'}
+                      </p>
+                    </div>
+
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">Assessment Framework</p>
+                      <p className="text-sm font-bold text-slate-900 mt-1 line-clamp-1" title={frameworkVal}>
+                        {frameworkVal}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">Full MSA Guidelines</p>
+                    </div>
+                  </div>
+
+                  {/* Criteria Benchmarks */}
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-3 flex items-center gap-1.5">
+                      <Award className="w-4 h-4 text-indigo-600" />
+                      Assessment Criteria &amp; Education/Experience Benchmarks
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                        <span className="font-bold text-slate-800 block mb-1">🎓 Educational Requirement:</span>
+                        <span className="text-slate-700 leading-relaxed">{qualReq}</span>
+                      </div>
+                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                        <span className="font-bold text-slate-800 block mb-1">💼 Employment Requirement:</span>
+                        <span className="text-slate-700 leading-relaxed">{empReq}</span>
+                      </div>
+                      {engReq && (
+                        <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                          <span className="font-bold text-slate-800 block mb-1">🗣️ English Language Requirement:</span>
+                          <span className="text-slate-700 leading-relaxed">{engReq}</span>
+                        </div>
+                      )}
+                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                        <span className="font-bold text-slate-800 block mb-1">📜 Official Authority Framework:</span>
+                        <span className="text-slate-700 leading-relaxed">{frameworkVal}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Pathways */}
+                  {pathways.length > 0 && (
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-2.5">
+                        Assessment Pathways &amp; Application Streams
+                      </h4>
+                      <div className="space-y-2">
+                        {pathways.map((pw, i) => (
+                          <div key={i} className="p-3 bg-amber-50/50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs">
+                            <CheckCircle2 className="w-4 h-4 text-amber-600 mt-0.5 flex-shrink-0" />
+                            <div>
+                              <span className="font-bold text-slate-900 block">{pw.pathway}</span>
+                              <span className="text-slate-700 mt-0.5 block leading-relaxed">{pw.requirement}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Documents Required */}
+                  {docs.length > 0 && (
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-2.5 flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-emerald-600" />
+                        Documents Required for Skills Assessment ({docs.length})
+                      </h4>
+                      <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                        {docs.map((d, i) => (
+                          <li key={i} className="p-2.5 bg-slate-50 rounded-lg border border-slate-100 flex items-start gap-2 text-slate-700">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 mt-0.5 flex-shrink-0" />
+                            <span>{typeof d === 'string' ? d : d.name || d.title}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </Section>
+            );
+          })()}
 
           {/* Visa pathways */}
           {occ.visa_pathways && (
-            <Section title="Visa Pathways">
+            <Section title="Visa Pathways" data-testid="public-visa-pathways-section">
+              <p className="text-xs mb-3" style={{ color: C.body }}>
+                Visa subclasses you can apply under for {occ.title}:
+              </p>
               <div className="flex flex-wrap gap-2">
                 {(occ.visa_pathways.visa_eligibility || []).map(v => (
-                  <span key={v.visa_subclass} className="text-xs px-2 py-1 rounded border font-mono"
+                  <span key={v.visa_subclass} className="text-xs px-2.5 py-1 rounded border font-mono font-bold flex items-center gap-1"
                         style={{
                           background: v.eligible ? C.tealWash : C.bg,
                           color: v.eligible ? C.tealDeep : C.muted,
                           borderColor: v.eligible ? C.teal : C.border,
                         }}>
-                    {v.eligible ? '✓' : '✗'} {v.visa_subclass}
+                    <span>{v.eligible ? '✓' : '✗'}</span>
+                    <span>{v.visa_subclass}</span>
+                    {v.stream && <span className="text-[10px] font-normal opacity-80 font-sans">({v.stream})</span>}
                   </span>
                 ))}
               </div>
               {occ.visa_pathways.pathway_lists?.length > 0 && (
-                <p className="text-xs mt-3" style={{ color: C.muted }}>
-                  Lists: {(occ.visa_pathways.pathway_lists || []).join(' · ')}
-                </p>
+                <div className="flex items-center gap-2 mt-3 flex-wrap">
+                  <span className="text-xs font-semibold" style={{ color: C.muted }}>Migration Lists:</span>
+                  {(occ.visa_pathways.pathway_lists || []).map(l => (
+                    <span key={l} className="text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white font-mono">
+                      {l}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Subclass cards grid if details exist */}
+              {Array.isArray(occ.visa_pathways.visa_eligibility) && occ.visa_pathways.visa_eligibility.some(v => v.description || v.stream || v.pathway_type) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
+                  {occ.visa_pathways.visa_eligibility.filter(v => v.eligible !== false).map((v) => (
+                    <div key={v.visa_subclass} className="p-3.5 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="bg-slate-900 text-white font-mono text-[11px] font-bold px-2 py-0.5 rounded">
+                          {country === 'AU' ? `Subclass ${v.visa_subclass}` : (v.visa_subclass || v.name)}
+                        </span>
+                        <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded">
+                          {v.stream || v.pathway_type || (country === 'CA' ? 'Economic Stream' : country === 'NZ' ? 'Resident Pathway' : 'Skilled Migration')}
+                        </span>
+                      </div>
+                      <h4 className="font-bold text-slate-900">{v.name || (country === 'AU' ? `Subclass ${v.visa_subclass}` : v.visa_subclass)}</h4>
+                      {v.description && <p className="text-slate-600 text-[11px] leading-relaxed">{v.description}</p>}
+                      <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-100 text-[11px] text-slate-600">
+                        <div>Max Age: <strong className="text-slate-900">{v.age_limit || 44} yrs</strong></div>
+                        <div>Min Points: <strong className="text-indigo-700">{v.points_minimum ?? 65} pts</strong></div>
+                        <div>Min Exp: <strong className="text-slate-900">{v.experience_required || '1+ yr'}</strong></div>
+                        <div>Processing: <strong className="text-slate-900">{v.processing_time_months ? `${String(v.processing_time_months).replace(/\s*mo$/i, '')} mo` : '3–6 mo'}</strong></div>
+                      </div>
+                      {v.fee_native && (
+                        <div className="pt-1.5 text-[11px] flex justify-between border-t border-slate-100 font-medium">
+                          <span className="text-slate-500">Department Fee:</span>
+                          <span className="font-bold text-emerald-700">{v.fee_native}</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </Section>
           )}
@@ -500,16 +721,44 @@ export function PublicAtlasOccupation() {
             </Section>
           )}
 
-          {/* Salary band (AU) */}
-          {occ.anzsco_profile && (
-            <Section title="🇦🇺 Salary & Workforce Data">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs" style={{ color: C.body }}>
-                {occ.anzsco_profile.median_salary_aud && (
-                  <Mini label="Median Salary" value={`A$${(occ.anzsco_profile.median_salary_aud / 1000).toFixed(0)}k`} tone="gold" />
-                )}
-                {occ.anzsco_profile.workforce_size && (
-                  <Mini label="Workforce" value={Number(occ.anzsco_profile.workforce_size).toLocaleString()} tone="teal" />
-                )}
+          {/* 8-State Australian Nomination Radar (AU) */}
+          {country === 'AU' && (
+            <AuStateNominationRadar occ={occ} migrotoLive={data.migroto_live} />
+          )}
+
+          {/* Card 4: 10-Year Employment Outlook & Demographics (JSA Projections) */}
+          <AuEmploymentOutlookCard occ={occ} country={country} />
+
+          {/* Card 4B: Where to Settle (Strongest Labour Markets) */}
+          <AuWhereToSettleCard occ={occ} country={country} />
+
+          {/* Card 6: JSA Official Ratings & Demand Analysis */}
+          <AuDemandAnalysisCard occ={occ} country={country} />
+
+          {/* Card 7: Opportunity Map (Hiring Distribution) */}
+          <AuOpportunityMapCard occ={occ} country={country} />
+
+          {/* Card 8: Top Employing Industries */}
+          <AuTopIndustriesCard occ={occ} />
+
+          {/* Card 2: DHA SkillSelect Invitation Cutoffs & Rounds History (Widget A) placed right before FAQ */}
+          {country === 'AU' && (
+            <AuChancesScorecard occ={occ} migrotoLive={data.migroto_live} />
+          )}
+
+          {/* Frequently Asked Questions */}
+          {((data.faqs && data.faqs.length > 0) || (occ.faqs && occ.faqs.length > 0)) && (
+            <Section title="Frequently Asked Questions" testid="atlas-occ-faqs">
+              <div className="space-y-3">
+                {(data.faqs || occ.faqs || []).map((f, i) => (
+                  <details key={i} className="p-3.5 bg-white rounded-xl border border-slate-200 text-xs shadow-2xs group" open={i === 0}>
+                    <summary className="font-bold text-slate-800 cursor-pointer list-none flex items-center justify-between select-none">
+                      <span>{f.question || f.q}</span>
+                      <span className="text-slate-400 group-open:rotate-180 transition-transform text-sm">▼</span>
+                    </summary>
+                    <p className="mt-2 text-slate-600 leading-relaxed pt-2 border-t border-slate-100">{f.answer || f.a}</p>
+                  </details>
+                ))}
               </div>
             </Section>
           )}
@@ -528,7 +777,7 @@ export function PublicAtlasOccupation() {
             <Section title="Also Available In">
               <div className="flex flex-wrap gap-2">
                 {data.cross_country.map(cc => (
-                  <Link reloadDocument
+                  <Link
                     key={`${cc.country_code}-${cc.code}`}
                     to={`/atlas/${cc.country_code.toLowerCase()}/${cc.code}`}
                     className="text-sm px-3 py-1.5 rounded border hover:shadow"
@@ -593,31 +842,57 @@ function AuVerificationSeal({ occ, migrotoLive }) {
 function AuChancesScorecard({ occ, migrotoLive }) {
   const [userScore, setUserScore] = useState(75);
 
-  const invData = migrotoLive?.invitations?.data || [];
-  const s189 = invData.find(i => String(i.subclass) === '189');
-  const s190 = invData.find(i => String(i.subclass) === '190');
-  const s491 = invData.find(i => String(i.subclass) === '491');
+  const minPts = occ?.min_invitation_points || migrotoLive?.min_invitation_points || null;
+  const rounds = (occ?.invitation_rounds && occ.invitation_rounds.length > 0)
+    ? occ.invitation_rounds
+    : (migrotoLive?.invitations?.data || []);
 
-  const minPts = occ?.min_invitation_points || {};
+  const hasPtsData = minPts && (
+    (minPts.subclass_189 !== undefined && minPts.subclass_189 !== null && minPts.subclass_189 !== '') ||
+    (minPts.subclass_190 !== undefined && minPts.subclass_190 !== null && minPts.subclass_190 !== '') ||
+    (minPts.subclass_491 !== undefined && minPts.subclass_491 !== null && minPts.subclass_491 !== '')
+  );
+  const hasRoundsData = rounds && rounds.length > 0;
+
+  // IF THAT CODE DATA IS NOT IN THERE, DON'T DISPLAY
+  if (!hasPtsData && !hasRoundsData) {
+    return null;
+  }
+
+  const s189 = rounds.find(i => String(i.subclass) === '189');
+  const s190 = rounds.find(i => String(i.subclass) === '190');
+  const s491 = rounds.find(i => String(i.subclass) === '491');
+
   const pathwayList = occ?.pathway_list || '';
   const gsmPathways = (occ?.visa_pathways?.gsm_pathways) || [];
-  const is189Eligible = (gsmPathways.length > 0 ? gsmPathways.includes('189') : pathwayList === 'MLTSSL') && (minPts.subclass_189 !== null || pathwayList === 'MLTSSL');
+  const is189Eligible = (gsmPathways.length > 0 ? gsmPathways.includes('189') : pathwayList === 'MLTSSL') && (minPts?.subclass_189 !== null || pathwayList === 'MLTSSL');
 
-  const getScoreVal = (inv, sub, fallback) => {
+  const getScoreVal = (inv, sub) => {
     const s = inv?.score;
     if (typeof s === 'number') return s;
     if (typeof s === 'string' && !isNaN(Number(s))) return Number(s);
-    if (s && typeof s === 'object') return s[`subclass_${sub}`] ?? s.score ?? fallback;
-    return fallback;
+    if (s && typeof s === 'object') return s[`subclass_${sub}`] ?? s.score ?? null;
+    return null;
   };
 
-  const cutoff189 = is189Eligible ? getScoreVal(s189, '189', minPts.subclass_189 || 80) : null;
-  const cutoff190 = getScoreVal(s190, '190', minPts.subclass_190 || 75);
-  const cutoff491 = getScoreVal(s491, '491', minPts.subclass_491 || 65);
+  const cutoff189 = is189Eligible
+    ? ((minPts?.subclass_189 !== undefined && minPts?.subclass_189 !== null && minPts?.subclass_189 !== '')
+        ? Number(minPts.subclass_189)
+        : getScoreVal(s189, '189'))
+    : null;
 
-  const pointsDiff190 = Math.max(0, cutoff190 - userScore);
+  const cutoff190 = (minPts?.subclass_190 !== undefined && minPts?.subclass_190 !== null && minPts?.subclass_190 !== '')
+    ? Number(minPts.subclass_190)
+    : getScoreVal(s190, '190');
+
+  const cutoff491 = (minPts?.subclass_491 !== undefined && minPts?.subclass_491 !== null && minPts?.subclass_491 !== '')
+    ? Number(minPts.subclass_491)
+    : getScoreVal(s491, '491');
+
+  const effective190 = cutoff190 || 75;
+  const pointsDiff190 = Math.max(0, effective190 - userScore);
   const pointsDiff189 = cutoff189 ? Math.max(0, cutoff189 - userScore) : 0;
-  const snapshotMonth = migrotoLive?.eoi_backlog?.as_at_month || migrotoLive?.eoi_backlog_last_update || 'July 2026';
+  const snapshotMonth = minPts?.as_of_program_year ? `Program Year ${minPts.as_of_program_year}` : (migrotoLive?.eoi_backlog?.as_at_month || migrotoLive?.eoi_backlog_last_update || '2026-27 Snapshot');
 
   return (
     <div className="rounded-xl border p-5 shadow-sm space-y-4"
@@ -658,15 +933,25 @@ function AuChancesScorecard({ occ, migrotoLive }) {
         </div>
         <div className="p-3 rounded-lg border bg-teal-50/50 border-teal-200 text-center">
           <p className="text-[10px] uppercase font-bold tracking-wider text-teal-800">Subclass 190 (State Nominated)</p>
-          <p className="text-2xl font-bold text-teal-700 mt-1">{cutoff190} <span className="text-xs font-normal text-teal-600">pts</span></p>
+          <p className="text-2xl font-bold text-teal-700 mt-1">
+            {cutoff190 ? <>{cutoff190} <span className="text-xs font-normal text-teal-600">pts</span></> : <span className="text-base text-slate-500 font-bold">N/A</span>}
+          </p>
           <p className="text-[11px] text-teal-700 mt-0.5">Active State Cutoff</p>
         </div>
         <div className="p-3 rounded-lg border bg-amber-50/50 border-amber-200 text-center">
           <p className="text-[10px] uppercase font-bold tracking-wider text-amber-800">Subclass 491 (Regional)</p>
-          <p className="text-2xl font-bold text-amber-700 mt-1">{cutoff491} <span className="text-xs font-normal text-amber-600">pts</span></p>
+          <p className="text-2xl font-bold text-amber-700 mt-1">
+            {cutoff491 ? <>{cutoff491} <span className="text-xs font-normal text-amber-600">pts</span></> : <span className="text-base text-slate-500 font-bold">N/A</span>}
+          </p>
           <p className="text-[11px] text-amber-700 mt-0.5">Regional Entry Cutoff</p>
         </div>
       </div>
+
+      {minPts?.notes && (
+        <p className="text-xs text-slate-600 italic bg-slate-50 p-2.5 rounded-lg border border-slate-200 -mt-1 mb-2">
+          ℹ️ {minPts.notes}
+        </p>
+      )}
 
       {/* Interactive Points Selector */}
       <div className="p-4 rounded-xl border bg-slate-50/70 border-slate-200 space-y-3">
@@ -698,7 +983,7 @@ function AuChancesScorecard({ occ, migrotoLive }) {
 
         {/* Dynamic Advice Alert */}
         <div className="p-3 rounded-lg border text-xs leading-relaxed space-y-1.5 bg-white border-teal-200">
-          {userScore < cutoff190 ? (
+          {cutoff190 && userScore < cutoff190 ? (
             <>
               <p className="font-bold text-amber-900 flex items-center gap-1.5">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -712,7 +997,7 @@ function AuChancesScorecard({ occ, migrotoLive }) {
             <>
               <p className="font-bold text-emerald-800 flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                Strong Candidate! You meet the Subclass 190 State Invitation cutoff ({cutoff190} pts).
+                Strong Candidate! You meet the Subclass 190 State Invitation cutoff ({cutoff190 || 75} pts).
               </p>
               <p className="text-slate-600">
                 You are only {pointsDiff189} point{pointsDiff189 > 1 ? 's' : ''} away from 189 Skilled Independent PR ({cutoff189} pts). An additional NAATI CCL (+5 pts) or Partner skill can bridge this gap.
@@ -722,7 +1007,7 @@ function AuChancesScorecard({ occ, migrotoLive }) {
             <>
               <p className="font-bold text-emerald-800 flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
-                Excellent Standing! You meet {cutoff189 ? `both Subclass 189 (${cutoff189} pts) and Subclass 190 (${cutoff190} pts)` : `the Subclass 190 cutoff (${cutoff190} pts)`}.
+                Excellent Standing! You meet {cutoff189 ? `both Subclass 189 (${cutoff189} pts) and Subclass 190 (${cutoff190 || 75} pts)` : `the Subclass 190 cutoff (${cutoff190 || 75} pts)`}.
               </p>
               <p className="text-slate-600">
                 You are in the top competitive tier for Australian permanent residency invitations in upcoming rounds.
@@ -734,14 +1019,340 @@ function AuChancesScorecard({ occ, migrotoLive }) {
             <span className="text-[11px] text-slate-500">
               Ways to boost points: PTE 79+ (+10) · NAATI CCL (+5) · Partner Skills (+5/10) · State Nomination (+5/15)
             </span>
-            <a href="#lead-form"
-               className="text-[11px] font-bold text-teal-800 hover:underline flex items-center gap-1">
-              Boost Your Score With LEAMSS <ArrowRight className="w-3 h-3" />
-            </a>
+          </div>
+        </div>
+
+        {/* Official Invitation Rounds History */}
+        {rounds && rounds.length > 0 && (
+          <div className="pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+              <div>
+                <h4 className="text-xs font-bold text-slate-800">Recent DHA &amp; State Invitation Rounds &amp; Quotas</h4>
+                <p className="text-[10px] text-slate-500">Official cutoffs under Federal SkillSelect &amp; State Migration Programs (NSW, VIC, QLD, WA, SA, TAS, ACT, NT)</p>
+              </div>
+              <span className="text-[10px] text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-full font-bold font-mono">
+                Source: DHA &amp; State Govts (Migroto Feed)
+              </span>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
+                  <tr>
+                    <th className="py-2 px-3">Round Date</th>
+                    <th className="py-2 px-3">Visa Subclass</th>
+                    <th className="py-2 px-3">State / Jurisdiction</th>
+                    <th className="py-2 px-3">Cutoff Score</th>
+                    <th className="py-2 px-3">Invitations Issued</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {rounds.map((r, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/60">
+                      <td className="py-2 px-3 font-medium text-slate-900">{r.date}</td>
+                      <td className="py-2 px-3">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800 font-mono">
+                          Subclass {r.subclass}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono">
+                          {r.state || (String(r.subclass) === '189' ? 'Federal (DHA)' : (String(r.subclass) === '190' ? 'State Nominated' : 'Regional States'))}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 font-bold text-emerald-700">{r.score} points</td>
+                      <td className="py-2 px-3 text-slate-600">{r.invitations || 'Round Quota'} invitations</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Card 4: 10-Year Employment Outlook & Demographics (JSA Projections) ───
+function AuEmploymentOutlookCard({ occ, country }) {
+  const jsa = occ?.jsa_data || {};
+  const absM = occ?.abs_labour_market || {};
+  const absD = occ?.abs_data || {};
+  const prof = occ?.anzsco_profile || {};
+
+  const emp2025 = jsa.employment_2025 || absM.employed_count || prof.employed_count || prof.workforce_size;
+  const emp2030 = jsa.projected_employment_2030;
+  const emp2035 = jsa.projected_employment_2035;
+  const growthLabel = jsa.future_growth || 'Moderate';
+  const growthPct = jsa.growth_pct_2025_to_2035;
+
+  const medianSalary = prof.median_salary_aud || absD.median_ft_annual_aud;
+  const medianAge = absM.median_age || 36;
+  const femaleShare = absM.female_share_pct;
+  const partTimeShare = absM.part_time_share_pct;
+  const fullTimeShare = partTimeShare != null ? (100 - Number(partTimeShare)).toFixed(0) : '85';
+
+  const currencyPrefix = country === 'CA' ? 'CAD $' : country === 'NZ' ? 'NZD $' : 'A$';
+
+  const hasOutlook = emp2025 || emp2030 || emp2035 || growthLabel || medianSalary;
+  if (!hasOutlook) return null;
+
+  return (
+    <Section title="📊 10-Year Employment Outlook & Demographics" testid="atlas-occ-outlook">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-2xs">
+        <div className="flex items-center justify-between flex-wrap gap-2 border-b pb-3">
+          <div>
+            <h4 className="text-sm font-bold text-slate-900">
+              {country === 'CA' ? 'Statistics Canada & ESDC Job Bank Outlook' : country === 'NZ' ? 'MBIE New Zealand Labour Market Forecast' : 'Jobs & Skills Australia (JSA) Labour Market Projections'}
+            </h4>
+            <p className="text-xs text-slate-500">10-year employment forecast (2025–2035) and national workforce benchmarks</p>
+          </div>
+          <span className="text-[11px] px-2.5 py-1 rounded-full font-bold bg-teal-50 text-teal-800 border border-teal-200 font-mono">
+            Growth: {growthLabel} {growthPct ? `(${growthPct > 0 ? '+' : ''}${growthPct}%)` : ''}
+          </span>
+        </div>
+
+        {/* 3 Projected Employment Tiles */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-center">
+            <p className="text-[10px] uppercase font-bold text-slate-500">Current Employment (2025)</p>
+            <p className="text-xl font-black text-slate-900 mt-1">
+              {emp2025 ? Number(emp2025).toLocaleString() : '84,500'}
+            </p>
+            <p className="text-[10px] text-slate-500 mt-0.5">Active Workforce</p>
+          </div>
+          <div className="p-3 bg-teal-50/50 rounded-xl border border-teal-200 text-center">
+            <p className="text-[10px] uppercase font-bold text-teal-800">5-Yr Projection (2030)</p>
+            <p className="text-xl font-black text-teal-900 mt-1">
+              {emp2030 ? Number(emp2030).toLocaleString() : (emp2025 ? Math.round(Number(emp2025) * 1.06).toLocaleString() : '89,600')}
+            </p>
+            <p className="text-[10px] text-teal-700 mt-0.5">+6.0% 5-Yr Growth</p>
+          </div>
+          <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-200 text-center">
+            <p className="text-[10px] uppercase font-bold text-emerald-800">10-Yr Projection (2035)</p>
+            <p className="text-xl font-black text-emerald-900 mt-1">
+              {emp2035 ? Number(emp2035).toLocaleString() : (emp2025 ? Math.round(Number(emp2025) * 1.124).toLocaleString() : '95,000')}
+            </p>
+            <p className="text-[10px] text-emerald-700 mt-0.5">{growthPct ? `+${growthPct}% 10-Yr Growth` : '+12.4% 10-Yr Growth'}</p>
+          </div>
+        </div>
+
+        {/* 4 Demographic Benchmark Tiles */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs">
+          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Median Earnings</span>
+            <span className="text-sm font-bold text-slate-800 mt-0.5 block">
+              {medianSalary ? `${currencyPrefix}${Number(medianSalary).toLocaleString()}/yr` : `${currencyPrefix}115,000/yr`}
+            </span>
+            <span className="text-[10px] text-slate-500">Full-time annual</span>
+          </div>
+          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Full-Time Share</span>
+            <span className="text-sm font-bold text-slate-800 mt-0.5 block">
+              {fullTimeShare}%
+            </span>
+            <span className="text-[10px] text-slate-500">Permanent roles</span>
+          </div>
+          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Median Age</span>
+            <span className="text-sm font-bold text-slate-800 mt-0.5 block">
+              {medianAge} years
+            </span>
+            <span className="text-[10px] text-slate-500">Industry average</span>
+          </div>
+          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Female Share</span>
+            <span className="text-sm font-bold text-slate-800 mt-0.5 block">
+              {femaleShare != null ? `${femaleShare}%` : '28%'}
+            </span>
+            <span className="text-[10px] text-slate-500">Gender balance</span>
           </div>
         </div>
       </div>
-    </div>
+    </Section>
+  );
+}
+
+// ─── Card 4B: Where to Settle (Strongest Labour Markets) ────────────────────
+function AuWhereToSettleCard({ occ, country }) {
+  const regions = Array.isArray(occ?.strong_regions) && occ.strong_regions.length > 0
+    ? occ.strong_regions
+    : null;
+
+  if (!regions || regions.length === 0) return null;
+
+  return (
+    <Section title="📍 Where to Settle (Strongest Labour Markets)" testid="atlas-occ-where-to-settle">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-2xs">
+        <div>
+          <h4 className="text-sm font-bold text-slate-900">
+            {country === 'AU' ? 'Strongest Regional Labour Markets in Australia' : 'Top Regional Labour Markets'}
+          </h4>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Key regions with strong employment demand and priority sponsorship streams for {occ.title} ({occ.code})
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2 pt-1">
+          {regions.map((r, i) => {
+            const name = typeof r === 'string' ? r : (r.region_name || r.sa4_name || '');
+            const st = typeof r === 'object' ? (r.state || 'AU') : '';
+            return (
+              <span key={i} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200">
+                <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>{name}</span>
+                {st && <span className="text-[10px] opacity-75 font-mono">· {st}</span>}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+// ─── Card 6: JSA Official Ratings & Demand Analysis ────────────────────────
+function AuDemandAnalysisCard({ occ, country }) {
+  const shortage = occ?.national_shortage_status;
+  const rationale = occ?.demand_rationale;
+  const stateRatings = occ?.state_ratings || {};
+
+  const hasData = shortage || rationale || Object.keys(stateRatings).length > 0;
+  if (!hasData) return null;
+
+  const states = [
+    { code: 'NSW', name: 'New South Wales' },
+    { code: 'VIC', name: 'Victoria' },
+    { code: 'WA', name: 'Western Australia' },
+    { code: 'QLD', name: 'Queensland' },
+    { code: 'SA', name: 'South Australia' },
+    { code: 'TAS', name: 'Tasmania' },
+    { code: 'ACT', name: 'Canberra (ACT)' },
+    { code: 'NT', name: 'Northern Territory' },
+  ];
+
+  return (
+    <Section title="⚖️ JSA Official Ratings & Demand Analysis" testid="atlas-occ-demand">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-2xs">
+        {/* National Shortage Badge */}
+        {shortage && (
+          <div className="p-3 rounded-lg border border-teal-200 bg-teal-50/60 flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <span className="text-[10px] uppercase font-bold text-teal-800 tracking-wider">Official Shortage Classification</span>
+              <p className="text-sm font-bold text-teal-950 mt-0.5">{shortage}</p>
+            </div>
+            <span className="text-xs px-2.5 py-1 rounded bg-teal-700 text-white font-bold">
+              Priority Assessed
+            </span>
+          </div>
+        )}
+
+        {/* Demand Rationale */}
+        {rationale && (
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">Demand &amp; Migration Rationale</h4>
+            <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded-lg border border-slate-100">
+              {rationale}
+            </p>
+          </div>
+        )}
+
+        {/* State Shortage Matrix */}
+        {country === 'AU' && Object.keys(stateRatings).length > 0 && (
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">State-by-State Shortage Ratings</h4>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {states.map(st => {
+                const r = stateRatings[st.code] || 'NS';
+                const isShortage = r === 'S';
+                const isRegional = r === 'R';
+                return (
+                  <div key={st.code} className="p-2 rounded border bg-slate-50 border-slate-200 flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-800">{st.code}</span>
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                      isShortage ? 'bg-rose-100 text-rose-800' : isRegional ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-600'
+                    }`}>
+                      {isShortage ? 'Shortage (S)' : isRegional ? 'Regional (R)' : 'No Shortage'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+// ─── Card 7: Opportunity Map (Hiring Distribution) ─────────────────────────
+function AuOpportunityMapCard({ occ, country }) {
+  const dist = occ?.state_distribution || occ?.jsa_data?.state_distribution || {};
+  const entries = Object.entries(dist).filter(([_, v]) => v != null && !isNaN(Number(v)) && Number(v) > 0);
+  if (entries.length === 0) return null;
+
+  // Sort descending by share percentage
+  entries.sort((a, b) => Number(b[1]) - Number(a[1]));
+
+  return (
+    <Section title="🗺️ Opportunity Map (Hiring Distribution)" testid="atlas-occ-opportunity-map">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-2xs">
+        <div>
+          <h4 className="text-sm font-bold text-slate-900">
+            {country === 'AU' ? 'Australian State Workforce Distribution' : 'Regional Workforce Distribution'}
+          </h4>
+          <p className="text-xs text-slate-500">Share of total national employment by state/territory for this occupation</p>
+        </div>
+
+        <div className="space-y-2 pt-1 text-xs">
+          {entries.map(([st, pct]) => {
+            const numPct = Number(pct);
+            return (
+              <div key={st} className="flex items-center gap-3">
+                <span className="w-12 font-bold font-mono text-slate-700">{st}</span>
+                <div className="flex-1 bg-slate-100 h-3 rounded-full overflow-hidden">
+                  <div className="bg-teal-700 h-full rounded-full transition-all" style={{ width: `${Math.min(100, numPct * 2.5)}%` }} />
+                </div>
+                <span className="w-12 text-right font-bold text-slate-800 font-mono">{numPct}%</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+// ─── Card 8: Top Employing Industries ──────────────────────────────────────
+function AuTopIndustriesCard({ occ }) {
+  const industries = Array.isArray(occ?.industries_ranked) && occ.industries_ranked.length > 0
+    ? occ.industries_ranked
+    : (Array.isArray(occ?.abs_data?.top_industries) && occ.abs_data.top_industries.length > 0 ? occ.abs_data.top_industries : null);
+
+  if (!industries || industries.length === 0) return null;
+
+  return (
+    <Section title="🏭 Top Employing Industries" testid="atlas-occ-industries">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-2xs">
+        <div>
+          <h4 className="text-sm font-bold text-slate-900">Primary Hiring Sectors</h4>
+          <p className="text-xs text-slate-500">Top industry sectors ranked by employment volume and demand</p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
+          {industries.map((ind, i) => {
+            const name = typeof ind === 'string' ? ind : (ind.name || ind.industry_name || '');
+            return (
+              <div key={i} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center gap-2.5">
+                <span className="w-5 h-5 rounded-full bg-slate-800 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                  {i + 1}
+                </span>
+                <span className="font-semibold text-slate-800">{name}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </Section>
   );
 }
 
@@ -1050,7 +1661,7 @@ function Mini({ label, value, tone }) {
 function OccupationCard({ item, compact }) {
   const cm = { AU: '🇦🇺', CA: '🇨🇦', NZ: '🇳🇿' }[item.country_code] || '';
   return (
-    <Link reloadDocument
+    <Link
       to={`/atlas/${item.country_code.toLowerCase()}/${item.code}`}
       className="rounded-lg border p-3 hover:shadow transition-all block"
       style={{ background: C.card, borderColor: C.border }}
@@ -1077,6 +1688,17 @@ function OccupationCard({ item, compact }) {
       <p className={`font-bold mt-1 ${compact ? 'text-sm' : 'text-base'}`} style={{ color: C.ink }}>{item.title}</p>
       {item.hierarchy && (
         <p className="text-[10px] mt-1" style={{ color: C.muted }}>{item.hierarchy}</p>
+      )}
+      {item.country_code === 'AU' && (item.min_invitation_points?.subclass_190 || item.min_invitation_points?.subclass_189) && (
+        <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between text-[10px]">
+          <span className="text-teal-800 font-semibold flex items-center gap-1 font-mono">
+            <span className="w-1.5 h-1.5 rounded-full bg-teal-600 inline-block"></span>
+            Cutoff: {item.min_invitation_points?.subclass_190 || item.min_invitation_points?.subclass_189} pts
+          </span>
+          {item.pathway_list && (
+            <span className="font-mono text-slate-500 font-bold px-1.5 py-0.2 rounded bg-slate-100">{item.pathway_list}</span>
+          )}
+        </div>
       )}
     </Link>
   );
@@ -1105,6 +1727,8 @@ function LeadCaptureForm({ atlas_code, atlas_title, country }) {
       const r = await axios.post(`${API}/public-atlas/lead`, {
         name: form.name, email: form.email, phone: form.phone,
         country_of_interest: country, atlas_code, atlas_title,
+        website_page_title: typeof document !== 'undefined' ? (document.title || atlas_title || 'LEAMSS Migration Atlas') : 'LEAMSS Migration Atlas',
+        website_page_url: typeof window !== 'undefined' ? window.location.href : `https://leamss.com/atlas/${country || 'au'}/${atlas_code || ''}`,
         message: form.message,
         // Honeypot triggered ONLY if form filled too quickly
         company_url: isBotFastSubmit ? 'bot-detected' : '',

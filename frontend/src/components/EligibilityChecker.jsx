@@ -9,7 +9,8 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Loader2, Brain, TrendingUp, CheckCircle, AlertTriangle, XCircle } from 'lucide-react';
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
+const API = `${BACKEND_URL}/api`;
 
 const EligibilityChecker = ({ token }) => {
   const [form, setForm] = useState({
@@ -91,7 +92,7 @@ const EligibilityChecker = ({ token }) => {
               </div>
               <div>
                 <Label>Work Experience (years)</Label>
-                <Input type="number" step="0.5" value={form.work_experience_years} onChange={(e) => setForm({ ...form, work_experience_years: e.target.value })} placeholder="e.g. 4" data-testid="elig-work-exp" />
+                <Input type="number" step="any" value={form.work_experience_years} onChange={(e) => setForm({ ...form, work_experience_years: e.target.value })} placeholder="e.g. 4" data-testid="elig-work-exp" />
               </div>
               <div>
                 <Label>IELTS Overall Score</Label>

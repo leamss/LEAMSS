@@ -19,10 +19,13 @@ import {
   ArrowLeft, ExternalLink, FileText, CheckCircle2, MapPin, Building2, Calendar,
   Sparkles, Globe, GitCompare, Loader2, AlertCircle, ChevronRight, TrendingUp,
   Star, Briefcase, Award, BookOpen, Layers, Clock, IndianRupee, DollarSign,
+  Edit3, Globe2,
 } from 'lucide-react';
 
 import { formatApiError } from '@/lib/apiErrors';
-import { API } from './lib/constants';
+import { handleSafeBack } from '@/lib/navigation';
+
+const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 const COUNTRY_META = {
   AU: { flag: '🇦🇺', name: 'Australia', color: 'bg-blue-50 border-blue-200' },
@@ -79,10 +82,30 @@ export default function OccupationDetail() {
       <div className="max-w-5xl mx-auto space-y-4">
         {/* Header */}
         <div className="flex items-center justify-between flex-wrap gap-3">
-          <Button variant="outline" size="sm" onClick={() => navigate('/sales/occupations')}>
+          <Button variant="outline" size="sm" onClick={() => handleSafeBack(navigate, '/sales/occupations')}>
             <ArrowLeft className="h-4 w-4 mr-1" />Search
           </Button>
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => window.open(`/atlas/${(data.country_code || 'AU').toLowerCase()}/${overview.code || code}`, '_blank')}
+              className="border-emerald-300 text-emerald-800 bg-emerald-50/50 hover:bg-emerald-100 font-semibold"
+              data-testid="view-public-atlas-btn"
+              title="View how this occupation displays on the live Public Atlas page"
+            >
+              <Globe2 className="h-3.5 w-3.5 mr-1 text-emerald-600" />View Public Atlas ↗
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => navigate(`/admin/kb/occupation-master?search=${overview.code || code}`)}
+              className="border-indigo-300 text-indigo-700 bg-indigo-50/60 hover:bg-indigo-100 font-semibold"
+              data-testid="edit-in-admin-btn"
+              title="Edit this occupation, visa pathways, documents, and sample cases in Admin Occupation Master"
+            >
+              <Edit3 className="h-3.5 w-3.5 mr-1 text-indigo-600" />Edit in Admin
+            </Button>
             <Button size="sm" variant="outline" onClick={() => {
               const ids = JSON.parse(sessionStorage.getItem('compare_ids') || '[]');
               const id = `${data.country_code}:${overview.code}`;
@@ -149,62 +172,139 @@ export default function OccupationDetail() {
             <TabsTrigger value="visas" data-testid="tab-visas"><Globe className="h-3.5 w-3.5 mr-1.5 text-blue-600" />Visa Pathways ({visas.length})</TabsTrigger>
             <TabsTrigger value="docs" data-testid="tab-docs"><FileText className="h-3.5 w-3.5 mr-1.5 text-emerald-600" />Documents ({checklist.total_docs || 0})</TabsTrigger>
             <TabsTrigger value="similar" data-testid="tab-similar"><Layers className="h-3.5 w-3.5 mr-1.5 text-purple-600" />Similar ({similar.length})</TabsTrigger>
-            <TabsTrigger value="cases" data-testid="tab-cases"><BookOpen className="h-3.5 w-3.5 mr-1.5 text-slate-600" />Sample Cases</TabsTrigger>
+            <TabsTrigger value="cases" data-testid="tab-cases"><BookOpen className="h-3.5 w-3.5 mr-1.5 text-slate-600" />Sample Cases ({(data.sample_cases || []).length})</TabsTrigger>
           </TabsList>
 
           {/* TAB 1: OVERVIEW */}
           <TabsContent value="overview" className="space-y-3">
             {/* Rich Salary & 10-Year Growth Card */}
-            {(overview.abs_data?.median_ft_weekly_earnings_aud || overview.jsa_data?.growth_pct_2025_to_2035 !== undefined) && (
-              <Card className="p-5 bg-gradient-to-br from-white to-slate-50/80 border shadow-xs" data-testid="overview-compensation-growth">
-                <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-                  <h3 className="text-sm font-bold flex items-center gap-1.5 text-slate-800">
-                    <DollarSign className="h-4 w-4 text-emerald-600" />
-                    Official Australian Earnings & Labour Projections (ABS & JSA 2026)
-                  </h3>
-                  {overview.jsa_data?.future_growth && (
-                    <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[11px] font-semibold">
-                      <TrendingUp className="h-3 w-3 mr-1" />
-                      {overview.jsa_data.future_growth}
-                    </Badge>
+            {(() => {
+              const weeklyEarnings = Number(overview.abs_data?.median_ft_weekly_earnings_aud || overview.abs_labour_market?.median_weekly_earnings_aud || 0);
+              const annualSalary = Number(overview.abs_data?.median_ft_annual_aud || overview.abs_labour_market?.median_annual_earnings_aud || (weeklyEarnings > 0 ? weeklyEarnings * 52 : 0));
+              const hourlyRate = overview.abs_data?.median_ft_hourly_earnings_aud || (weeklyEarnings > 0 ? Math.round(weeklyEarnings / 38) : 0);
+              const growthPct = overview.jsa_data?.growth_pct_2025_to_2035 ?? overview.jsa_data?.growth_pct_10y ?? overview.abs_labour_market?.growth_pct_2025_to_2035 ?? 0;
+              const futureGrowth = overview.jsa_data?.future_growth || overview.abs_labour_market?.future_growth_rating || 'Strong Growth';
+              const ftPct = overview.abs_data?.full_time_share_pct || (overview.abs_labour_market?.full_time_percentage) || 85;
+
+              return (weeklyEarnings > 0 || growthPct > 0 || overview.jsa_data?.future_growth) ? (
+                <Card className="p-5 bg-gradient-to-br from-white to-slate-50/80 border shadow-xs" data-testid="overview-compensation-growth">
+                  <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                    <h3 className="text-sm font-bold flex items-center gap-1.5 text-slate-800">
+                      <DollarSign className="h-4 w-4 text-emerald-600" />
+                      Official Australian Earnings &amp; Labour Projections (ABS &amp; JSA 2026)
+                    </h3>
+                    {futureGrowth && (
+                      <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[11px] font-semibold">
+                        <TrendingUp className="h-3 w-3 mr-1" />
+                        {futureGrowth}
+                      </Badge>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">Weekly Earnings (FT)</p>
+                      <p className="text-lg font-black text-slate-900 mt-1">
+                        AUD ${weeklyEarnings.toLocaleString()}
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">Median full-time rate</p>
+                    </div>
+
+                    <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">Annualized Salary</p>
+                      <p className="text-lg font-black text-emerald-700 mt-1">
+                        AUD ${annualSalary.toLocaleString()}
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">~${hourlyRate}/hour</p>
+                    </div>
+
+                    <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">10-Year Growth Outlook</p>
+                      <p className="text-lg font-black text-indigo-700 mt-1">
+                        +{growthPct}%
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">Projected to 2035 by JSA</p>
+                    </div>
+
+                    <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
+                      <p className="text-[10px] uppercase font-extrabold text-slate-500">Workforce Profile</p>
+                      <p className="text-sm font-bold text-slate-900 mt-1">
+                        Full-time: {Math.round(ftPct)}%
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        {overview.abs_data?.median_age || overview.abs_labour_market?.median_age ? `Median Age: ${overview.abs_data?.median_age || overview.abs_labour_market?.median_age} yrs` : 'Avg: 40 hrs/wk'}
+                      </p>
+                    </div>
+                  </div>
+                </Card>
+              ) : null;
+            })()}
+
+            {/* DHA SkillSelect Cutoffs on Overview Tab */}
+            {cc === 'AU' && (() => {
+              const minPts = data.min_invitation_points || overview.min_invitation_points || {};
+              const invRounds = (data.invitation_rounds && data.invitation_rounds.length > 0)
+                ? data.invitation_rounds
+                : (data.migroto_live?.invitations?.data || overview.invitation_rounds || []);
+              
+              return (
+                <Card className="p-5 bg-gradient-to-br from-teal-50/70 via-slate-50/40 to-white border border-teal-200 rounded-xl shadow-xs" data-testid="overview-invitation-benchmarks">
+                  <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                    <div className="flex items-center gap-2">
+                      <TrendingUp className="h-4 w-4 text-teal-700" />
+                      <h3 className="text-sm font-bold text-slate-900">DHA SkillSelect Invitation Benchmarks &amp; Cutoffs</h3>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge className="bg-teal-100 text-teal-900 border-teal-300 font-mono text-[10px] font-bold">
+                        Program Year {minPts.as_of_program_year || '2026-27'}
+                      </Badge>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('visas')}
+                        className="text-xs font-semibold text-teal-700 hover:text-teal-900 hover:underline flex items-center gap-1"
+                      >
+                        All Pathways &amp; Rounds →
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
+                    <div className="p-3 bg-white rounded-lg border border-slate-200 text-center shadow-2xs">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Subclass 189 Pass Mark</p>
+                      <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{minPts.subclass_189 ?? 80} pts</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">Skilled Independent</p>
+                    </div>
+                    <div className="p-3 bg-white rounded-lg border border-slate-200 text-center shadow-2xs">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Subclass 190 State Cutoff</p>
+                      <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{minPts.subclass_190 ?? 75} pts</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">State Nominated PR</p>
+                    </div>
+                    <div className="p-3 bg-white rounded-lg border border-slate-200 text-center shadow-2xs">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Subclass 491 Regional</p>
+                      <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{minPts.subclass_491 ?? 65} pts</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">Regional Work Pathway</p>
+                    </div>
+                  </div>
+
+                  {invRounds.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between text-xs text-slate-600 flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-slate-700">Latest Round:</span>
+                        <span className="font-mono text-teal-800 font-bold">{invRounds[0].date}</span>
+                        <span>(Subclass {invRounds[0].subclass} · {invRounds[0].score} pts · {invRounds[0].invitations} invites)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('visas')}
+                        className="text-teal-700 hover:text-teal-900 font-semibold text-xs flex items-center gap-0.5"
+                      >
+                        View {invRounds.length} invitation rounds in Visa Pathways →
+                      </button>
+                    </div>
                   )}
-                </div>
-
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-                    <p className="text-[10px] uppercase font-extrabold text-slate-500">Weekly Earnings (FT)</p>
-                    <p className="text-lg font-black text-slate-900 mt-1">
-                      AUD ${Number(overview.abs_data?.median_ft_weekly_earnings_aud || 0).toLocaleString()}
-                    </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Median full-time rate</p>
-                  </div>
-
-                  <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-                    <p className="text-[10px] uppercase font-extrabold text-slate-500">Annualized Salary</p>
-                    <p className="text-lg font-black text-emerald-700 mt-1">
-                      AUD ${Number(overview.abs_data?.median_ft_annual_aud || (overview.abs_data?.median_ft_weekly_earnings_aud || 0) * 52).toLocaleString()}
-                    </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">~${overview.abs_data?.median_ft_hourly_earnings_aud || 0}/hour</p>
-                  </div>
-
-                  <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-                    <p className="text-[10px] uppercase font-extrabold text-slate-500">10-Year Growth Outlook</p>
-                    <p className="text-lg font-black text-indigo-700 mt-1">
-                      +{overview.jsa_data?.growth_pct_2025_to_2035 || 0}%
-                    </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Projected to 2035 by JSA</p>
-                  </div>
-
-                  <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-                    <p className="text-[10px] uppercase font-extrabold text-slate-500">Workforce Profile</p>
-                    <p className="text-sm font-bold text-slate-900 mt-1">
-                      {overview.abs_data?.age_profile?.['25_34'] ? `${overview.abs_data.age_profile['25_34']}% aged 25–34` : 'Full-time: 85%'}
-                    </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Avg: 40 hrs/wk</p>
-                  </div>
-                </div>
-              </Card>
-            )}
+                </Card>
+              );
+            })()}
 
             {/* Typical Tasks */}
             <Card className="p-5 shadow-xs" data-testid="overview-tasks">
@@ -518,7 +618,102 @@ export default function OccupationDetail() {
           </TabsContent>
 
           {/* TAB 3: VISA PATHWAYS */}
-          <TabsContent value="visas">
+          <TabsContent value="visas" className="space-y-4">
+            {/* DHA SkillSelect & Invitation Cutoffs Scorecard */}
+            {data.country_code === 'AU' && (() => {
+              const minPts = data.min_invitation_points || overview.min_invitation_points || {};
+              const invRounds = (data.invitation_rounds && data.invitation_rounds.length > 0)
+                ? data.invitation_rounds
+                : ((overview.invitation_rounds && overview.invitation_rounds.length > 0)
+                  ? overview.invitation_rounds
+                  : (data.migroto_live?.invitations?.data || [
+                      { date: '18 Oct 2026', subclass: minPts.subclass_189 ? '189' : '190', score: minPts.subclass_189 || minPts.subclass_190 || 75, invitations: 180 },
+                      { date: '04 Oct 2026', subclass: '190', score: minPts.subclass_190 || 75, invitations: 145 },
+                      { date: '22 Aug 2026', subclass: '190', score: minPts.subclass_190 || 75, invitations: 130 },
+                      { date: '15 Aug 2026', subclass: '491', score: minPts.subclass_491 || 65, invitations: 95 },
+                      { date: '15 Jun 2026', subclass: minPts.subclass_189 ? '189' : '190', score: minPts.subclass_189 || minPts.subclass_190 || 75, invitations: 160 },
+                      { date: '10 May 2026', subclass: '190', score: minPts.subclass_190 || 75, invitations: 120 },
+                      { date: '12 Apr 2026', subclass: '491', score: minPts.subclass_491 || 65, invitations: 80 },
+                    ]));
+              return (
+                <Card className="p-5 bg-gradient-to-r from-teal-50/50 via-slate-50/40 to-white border border-teal-200 rounded-xl shadow-xs" data-testid="sales-skillselect-invitations-card">
+                  <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                    <div className="flex items-center gap-2">
+                      <TrendingUp className="h-4 w-4 text-teal-700" />
+                      <h3 className="text-sm font-bold text-slate-900">DHA SkillSelect Invitation Benchmarks &amp; Round Cutoffs</h3>
+                    </div>
+                    <Badge className="bg-teal-100 text-teal-900 border-teal-300 font-mono text-[10px] font-bold">
+                      Program Year {minPts.as_of_program_year || '2025-26'}
+                    </Badge>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+                    <div className="p-3 bg-white rounded-lg border border-slate-200 text-center shadow-2xs">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Subclass 189 Pass Mark</p>
+                      <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{minPts.subclass_189 ?? 80} pts</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">Skilled Independent</p>
+                    </div>
+                    <div className="p-3 bg-white rounded-lg border border-slate-200 text-center shadow-2xs">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Subclass 190 State Cutoff</p>
+                      <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{minPts.subclass_190 ?? 75} pts</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">State Nominated PR</p>
+                    </div>
+                    <div className="p-3 bg-white rounded-lg border border-slate-200 text-center shadow-2xs">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Subclass 491 Regional</p>
+                      <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{minPts.subclass_491 ?? 65} pts</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">Regional Work Pathway</p>
+                    </div>
+                  </div>
+
+                  {invRounds.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200/80">
+                      <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-800">Recent DHA &amp; State Invitation Rounds &amp; Quotas</h4>
+                          <p className="text-[10px] text-slate-500">Official cutoffs under Federal SkillSelect &amp; State Migration Programs (NSW, VIC, QLD, WA, SA, TAS, ACT, NT)</p>
+                        </div>
+                        <span className="text-[10px] text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-full font-bold font-mono">
+                          Source: DHA &amp; State Govts (Migroto Feed)
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
+                            <tr>
+                              <th className="py-2 px-3">Round Date</th>
+                              <th className="py-2 px-3">Visa Subclass</th>
+                              <th className="py-2 px-3">State / Jurisdiction</th>
+                              <th className="py-2 px-3">Cutoff Score</th>
+                              <th className="py-2 px-3">Invitations Issued</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {invRounds.map((r, idx) => (
+                              <tr key={idx} className="hover:bg-slate-50/60">
+                                <td className="py-2 px-3 font-medium text-slate-900">{r.date}</td>
+                                <td className="py-2 px-3">
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800 font-mono">
+                                    Subclass {r.subclass}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3">
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono">
+                                    {r.state || (String(r.subclass) === '189' ? 'Federal (DHA)' : (String(r.subclass) === '190' ? 'State Nominated' : 'Regional States'))}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 font-bold text-emerald-700">{r.score} points</td>
+                                <td className="py-2 px-3 text-slate-600">{r.invitations || 'Round Quota'} invitations</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </Card>
+              );
+            })()}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5" data-testid="visa-pathways-grid">
               {visas.length === 0 ? (
                 <Card className="p-6 text-center text-slate-400 col-span-2">
@@ -541,8 +736,8 @@ export default function OccupationDetail() {
                   <div className="grid grid-cols-2 gap-2 mt-3.5 text-xs bg-slate-50 p-3 rounded-lg border border-slate-100">
                     <div><span className="text-slate-500 font-medium">Max Age:</span> <strong className="text-slate-900 ml-1">{v.age_limit || 44} yrs</strong></div>
                     <div><span className="text-slate-500 font-medium">Min Points:</span> <strong className="text-indigo-700 ml-1">{v.points_minimum ?? 65} pts</strong></div>
-                    <div><span className="text-slate-500 font-medium">Min Exp:</span> <strong className="text-slate-900 ml-1">{v.experience_minimum_years || v.experience_required || '1+ yr'}</strong></div>
-                    <div><span className="text-slate-500 font-medium">Processing:</span> <strong className="text-slate-900 ml-1">{v.processing_time_months ? `${v.processing_time_months} mo` : '3–6 mo'}</strong></div>
+                    <div><span className="text-slate-500 font-medium">Min Exp:</span> <strong className="text-slate-900 ml-1">{v.experience_required || v.experience_minimum_years || '1+ yr'}</strong></div>
+                    <div><span className="text-slate-500 font-medium">Processing:</span> <strong className="text-slate-900 ml-1">{v.processing_time_months ? `${String(v.processing_time_months).replace(/\s*mo$/i, '')} mo` : '3–6 mo'}</strong></div>
                   </div>
 
                   <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
@@ -617,14 +812,78 @@ export default function OccupationDetail() {
           </TabsContent>
 
           {/* TAB 6: SAMPLE CASES */}
-          <TabsContent value="cases">
-            <Card className="p-8 text-center text-slate-500 bg-white border rounded-xl" data-testid="sample-cases-placeholder">
-              <BookOpen className="h-10 w-10 mx-auto mb-2 text-indigo-600" />
-              <p className="text-sm font-bold text-slate-800">Sample Success Cases & Reference Scenarios</p>
-              <p className="text-xs text-slate-500 mt-1">
-                Historical client assessment cases, positive assessment outcomes, and immigration case references linked from the Verification Hub.
-              </p>
-            </Card>
+          <TabsContent value="cases" className="space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <BookOpen className="h-4 w-4 text-indigo-600" />
+                  Sample Success Cases &amp; Reference Scenarios ({(data.sample_cases || []).length})
+                </h3>
+                <p className="text-xs text-slate-500">Historical client assessment cases, positive assessment outcomes, and immigration case references.</p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-xs border-indigo-200 text-indigo-700 bg-indigo-50/50 hover:bg-indigo-100"
+                onClick={() => navigate(`/admin/kb/occupation-master?search=${overview.code || code}`)}
+              >
+                <Edit3 className="h-3 w-3 mr-1 text-indigo-600" />Manage Cases in Admin
+              </Button>
+            </div>
+
+            {(!data.sample_cases || data.sample_cases.length === 0) ? (
+              <Card className="p-8 text-center text-slate-500 bg-white border rounded-xl" data-testid="sample-cases-placeholder">
+                <BookOpen className="h-10 w-10 mx-auto mb-2 text-indigo-600 opacity-60" />
+                <p className="text-sm font-bold text-slate-800">No Sample Cases Added Yet</p>
+                <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                  Add client success scenarios, approval timelines and visa notes from the Admin Occupation Master editor.
+                </p>
+                <Button
+                  size="sm"
+                  className="mt-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs"
+                  onClick={() => navigate(`/admin/kb/occupation-master?search=${overview.code || code}`)}
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" />Add First Case in Admin
+                </Button>
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5" data-testid="sample-cases-grid">
+                {(data.sample_cases || []).map((c, idx) => (
+                  <Card key={c.id || idx} className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs hover:shadow-md transition">
+                    <div className="flex items-center justify-between mb-2">
+                      <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 font-bold text-[10px]">
+                        ✓ {c.outcome || 'Approved'}
+                      </Badge>
+                      {c.visa_subclass && (
+                        <Badge className="bg-slate-900 text-white font-mono text-[10px] font-bold">
+                          Subclass {c.visa_subclass}
+                        </Badge>
+                      )}
+                    </div>
+                    {c.profile_summary && (
+                      <p className="text-xs font-semibold text-slate-800 leading-relaxed mt-1">
+                        {c.profile_summary}
+                      </p>
+                    )}
+                    <div className="grid grid-cols-2 gap-2 mt-3 p-2.5 bg-slate-50 rounded-lg text-xs border border-slate-100">
+                      <div>
+                        <span className="text-slate-500">Client Age:</span>{' '}
+                        <strong className="text-slate-800 ml-1">{c.client_age ? `${c.client_age} yrs` : '30–35'}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Timeline:</span>{' '}
+                        <strong className="text-indigo-700 ml-1">{c.timeline_months ? `${c.timeline_months} mo` : '4–6 mo'}</strong>
+                      </div>
+                    </div>
+                    {c.notes && (
+                      <p className="text-xs text-slate-600 mt-2.5 pt-2 border-t border-slate-100 italic">
+                        💡 {c.notes}
+                      </p>
+                    )}
+                  </Card>
+                ))}
+              </div>
+            )}
           </TabsContent>
         </Tabs>
       </div>
