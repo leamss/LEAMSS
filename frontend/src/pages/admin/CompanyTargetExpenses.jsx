@@ -475,7 +475,6 @@ export default function CompanyTargetExpenses() {
   const policyCSummary = nrr.policy_c || poolDetail?.policy_c || {};
   const targetNrr = Number(nrr.company_target_nrr ?? poolDetail?.company_target_nrr ?? 0);
   const actualNrr = Number(nrr.actual_nrr ?? poolDetail?.effective_actual_nrr ?? 0);
-  const totalRevenue = Number(nrr.total_revenue ?? nrr.gross_collections ?? poolDetail?.effective_total_revenue ?? 0);
   const liveTotalRevenue = Number(nrr.live_total_revenue ?? nrr.gross_collections ?? 0);
   const refundsDeducted = Number(nrr.refunds_deducted ?? 0);
   const expData = nrr.expense_breakdown || {};
@@ -496,6 +495,7 @@ export default function CompanyTargetExpenses() {
   // Live Company Financial Calculations & Deductions
   const actualClientGross = clientPayments.reduce((acc, p) => acc + (Number(p.gross_amount) || 0), 0);
   const grossCollections = actualClientGross > 0 ? actualClientGross : Number(nrr.live_total_revenue || nrr.gross_collections || liveTotalRevenue || 0);
+  const totalRevenue = grossCollections > 0 ? grossCollections : Number(nrr.total_revenue ?? nrr.gross_collections ?? poolDetail?.effective_total_revenue ?? 0);
   const totalGatewayCuts = Number(nrr.total_gateway_cuts ?? 0);
   const totalFeeCuts = Number(nrr.total_fee_cuts ?? 0);
   const totalGstOnFee = Number(nrr.total_gst_on_fee ?? nrr.total_gst_liability ?? 0);
@@ -743,7 +743,7 @@ export default function CompanyTargetExpenses() {
                   <>
                     <div className="text-lg font-black font-mono text-slate-900 mt-1">₹{totalRevenue.toLocaleString()}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
-                      {nrr.total_revenue_source === 'manual_override' ? 'Manual Entry' : `Live (${nrr.payment_count ?? 0} payments)`}
+                      {`Live (${clientPayments.length || nrr.payment_count || 0} payments)`}
                     </div>
                   </>
                 )}
