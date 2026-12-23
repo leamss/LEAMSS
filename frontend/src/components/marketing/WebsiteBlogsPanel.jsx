@@ -35,11 +35,20 @@ const EMPTY_FORM = {
   short_description: '',
   content: '',
   featured_image: '',
+  image_base64: '',
+  image_alt: '',
+  faqs: [],
   meta_title: '',
   meta_description: '',
   meta_keywords: '',
+  seo_og_title: '',
+  seo_canonical_url: '',
+  seo_google_bot: 'index, follow',
+  seo_robots: 'index, follow',
   status: 'published',
   posted_on: new Date().toISOString().slice(0, 10),
+  scheduled_date: new Date().toISOString().slice(0, 10),
+  scheduled_time: '10:00',
   author_id: '',
   sync_to_website: true,
 };
@@ -164,6 +173,7 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
 
   const openEditBlog = (b) => {
     setEditingId(b.id);
+    const sched = b.scheduled_at || '';
     setForm({
       title: b.title || '',
       slug: b.slug || '',
@@ -172,37 +182,66 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
       short_description: b.short_description || '',
       content: b.content || '',
       featured_image: b.featured_image || '',
+      image_base64: '',
+      image_alt: b.image_alt || '',
+      faqs: Array.isArray(b.faqs) ? b.faqs : [],
       meta_title: b.meta_title || '',
       meta_description: b.meta_description || '',
       meta_keywords: b.meta_keywords || '',
+      seo_og_title: b.seo_og_title || '',
+      seo_canonical_url: b.seo_canonical_url || '',
+      seo_google_bot: b.seo_google_bot || 'index, follow',
+      seo_robots: b.seo_robots || 'index, follow',
       status: b.status || 'published',
       posted_on: (b.posted_on || '').slice(0, 10) || new Date().toISOString().slice(0, 10),
+      scheduled_date: sched ? sched.slice(0, 10) : new Date().toISOString().slice(0, 10),
+      scheduled_time: sched && sched.length >= 16 ? sched.slice(11, 16) : '10:00',
       author_id: b.author_id || '',
       sync_to_website: true,
     });
     setEditorOpen(true);
   };
 
-  const saveBlog = async () => {
+  const handleImageFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setForm((prev) => ({
+        ...prev,
+        image_base64: String(reader.result || ''),
+        featured_image: file.name,
+      }));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const saveBlog = async (overrideStatus = null) => {
     if (!form.title.trim()) {
       toast.error('Blog title is required');
       return;
     }
     if (!form.content.trim()) {
-      toast.error('Blog content is required');
+      toast.error('Blog description/content is required');
       return;
     }
+    const finalStatus = overrideStatus || form.status;
+    const payload = {
+      ...form,
+      status: finalStatus,
+      scheduled_at: finalStatus === 'scheduled' ? `${form.scheduled_date} ${form.scheduled_time || '10:00'}:00` : '',
+    };
     setSaving(true);
     try {
       if (editingId) {
-        const { data } = await axios.put(`${API}/website-blogs/${editingId}`, form, auth);
-        toast.success(data.sync_error ? `Updated in Portal (MySQL note: ${data.sync_error})` : 'Blog updated!');
+        const { data } = await axios.put(`${API}/website-blogs/${editingId}`, payload, auth);
+        toast.success(data.sync_error ? `Updated in Portal (Website note: ${data.sync_error})` : 'Blog updated on Portal & leamss.com!');
       } else {
-        const { data } = await axios.post(`${API}/website-blogs`, form, auth);
+        const { data } = await axios.post(`${API}/website-blogs`, payload, auth);
         toast.success(
           data.synced_to_website
             ? 'Published to Portal & leamss.com!'
-            : 'Saved in Portal (configure MySQL in Connection Settings to auto-push to leamss.com)'
+            : 'Saved in Portal (configure Connection to auto-push to leamss.com)'
         );
       }
       setEditorOpen(false);
@@ -666,28 +705,19 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
               </Button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
-                <Label>Blog Title *</Label>
-                <Input
-                  value={form.title}
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  placeholder="e.g., Australia 189 Visa Occupation List 2026"
-                />
-              </div>
-              <div>
-                <Label>URL Slug (auto if blank)</Label>
-                <Input
-                  value={form.slug}
-                  onChange={(e) => setForm({ ...form, slug: e.target.value })}
-                  placeholder="australia-189-visa-occupation-list-2026"
-                />
-              </div>
-              <div>
-                <Label>Category</Label>
+                <Label>Blog Category *</Label>
                 <Select
                   value={form.category_name}
-                  onValueChange={(v) => setForm({ ...form, category_name: v })}
+                  onValueChange={(v) => {
+                    const found = categories.find((c) => c.name === v);
+                    setForm({
+                      ...form,
+                      category_name: v,
+                      category_id: found?.website_category_id || found?.id || '',
+                    });
+                  }}
                 >
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -698,32 +728,183 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
                   </SelectContent>
                 </Select>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div>
+                <Label>Blog Title *</Label>
+                <Input
+                  value={form.title}
+                  onChange={(e) => {
+                    const t = e.target.value;
+                    const autoSlug = t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+                    setForm((prev) => ({
+                      ...prev,
+                      title: t,
+                      slug: editingId ? prev.slug : autoSlug,
+                      seo_canonical_url: editingId ? prev.seo_canonical_url : (autoSlug ? `https://leamss.com/${autoSlug}` : ''),
+                    }));
+                  }}
+                  placeholder="e.g., Australia 189 Visa Occupation List 2026"
+                />
+              </div>
+              <div>
+                <Label>Auto Created URL / Slug *</Label>
+                <Input
+                  value={form.slug}
+                  onChange={(e) => setForm({ ...form, slug: e.target.value })}
+                  placeholder="australia-189-visa-occupation-list-2026"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <Label>Blog Image [JPEG, JPG, PNG, WEBP]</Label>
+                <div className="flex gap-2 items-center">
+                  <Input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={handleImageFile} className="text-xs" />
+                </div>
+                {form.featured_image && (
+                  <p className="text-[11px] text-slate-500 mt-1 truncate">Current: {form.featured_image}</p>
+                )}
+              </div>
+              <div>
+                <Label>Image ALT Text *</Label>
+                <Input
+                  value={form.image_alt}
+                  onChange={(e) => setForm({ ...form, image_alt: e.target.value })}
+                  placeholder="Enter ALT text for image (SEO Friendly)"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+              <p className="text-xs font-bold text-slate-800 uppercase tracking-wider">SEO Related Tags</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <Label>Status</Label>
-                  <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v })}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="published">Published (Live)</SelectItem>
-                      <SelectItem value="scheduled">Scheduled</SelectItem>
-                      <SelectItem value="draft">Draft</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <Label>SEO Title</Label>
+                  <Input value={form.meta_title} onChange={(e) => setForm({ ...form, meta_title: e.target.value })} placeholder="SEO Title" />
                 </div>
                 <div>
-                  <Label>Posted / Schedule Date</Label>
-                  <Input
-                    type="date"
-                    value={form.posted_on}
-                    onChange={(e) => setForm({ ...form, posted_on: e.target.value })}
-                  />
+                  <Label>SEO Description</Label>
+                  <Input value={form.meta_description} onChange={(e) => setForm({ ...form, meta_description: e.target.value })} placeholder="SEO Description" />
+                </div>
+                <div>
+                  <Label>SEO Keyword</Label>
+                  <Input value={form.meta_keywords} onChange={(e) => setForm({ ...form, meta_keywords: e.target.value })} placeholder="keyword, keyword name, last keyword" />
+                </div>
+                <div>
+                  <Label>SEO OG Title</Label>
+                  <Input value={form.seo_og_title} onChange={(e) => setForm({ ...form, seo_og_title: e.target.value })} placeholder="SEO OG Title" />
+                </div>
+                <div>
+                  <Label>SEO Canonical URL</Label>
+                  <Input value={form.seo_canonical_url} onChange={(e) => setForm({ ...form, seo_canonical_url: e.target.value })} placeholder="https://leamss.com/..." />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <Label>SEO Google Bot</Label>
+                    <Input value={form.seo_google_bot} onChange={(e) => setForm({ ...form, seo_google_bot: e.target.value })} placeholder="index, follow" />
+                  </div>
+                  <div>
+                    <Label>SEO Robots</Label>
+                    <Input value={form.seo_robots} onChange={(e) => setForm({ ...form, seo_robots: e.target.value })} placeholder="index, follow" />
+                  </div>
                 </div>
               </div>
+            </div>
+
+            <div>
+              <Label>Blog Description (HTML / Article Content) *</Label>
+              <Textarea
+                rows={9}
+                value={form.content}
+                onChange={(e) => setForm({ ...form, content: e.target.value })}
+                placeholder="Write or paste the full blog HTML/article..."
+              />
+            </div>
+
+            {/* FAQ Repeater */}
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-slate-800 uppercase tracking-wider">Frequently Asked Questions ({form.faqs.length})</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                  onClick={() => setForm({ ...form, faqs: [...form.faqs, { question: '', answer: '' }] })}
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add FAQ
+                </Button>
+              </div>
+              {form.faqs.map((faq, idx) => (
+                <div key={idx} className="p-2.5 rounded bg-white border border-slate-200 space-y-2">
+                  <div className="flex gap-2 items-center">
+                    <Input
+                      value={faq.question}
+                      onChange={(e) => {
+                        const next = [...form.faqs];
+                        next[idx] = { ...next[idx], question: e.target.value };
+                        setForm({ ...form, faqs: next });
+                      }}
+                      placeholder={`FAQ Question #${idx + 1}`}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="text-red-600 border-red-200"
+                      onClick={() => setForm({ ...form, faqs: form.faqs.filter((_, i) => i !== idx) })}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <Textarea
+                    rows={2}
+                    value={faq.answer}
+                    onChange={(e) => {
+                      const next = [...form.faqs];
+                      next[idx] = { ...next[idx], answer: e.target.value };
+                      setForm({ ...form, faqs: next });
+                    }}
+                    placeholder="FAQ Answer"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div>
+                <Label>Status</Label>
+                <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="published">Active (Publish Now)</SelectItem>
+                    <SelectItem value="scheduled">Scheduled</SelectItem>
+                    <SelectItem value="draft">Inactive (Draft)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {form.status === 'scheduled' ? (
+                <>
+                  <div>
+                    <Label>Schedule Date</Label>
+                    <Input type="date" value={form.scheduled_date} onChange={(e) => setForm({ ...form, scheduled_date: e.target.value })} />
+                  </div>
+                  <div>
+                    <Label>Schedule Time</Label>
+                    <Input type="time" value={form.scheduled_time} onChange={(e) => setForm({ ...form, scheduled_time: e.target.value })} />
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <Label>Posted On Date</Label>
+                  <Input type="date" value={form.posted_on} onChange={(e) => setForm({ ...form, posted_on: e.target.value })} />
+                </div>
+              )}
               {statsData.is_manager && employees.length > 0 && (
                 <div>
-                  <Label>Author Employee (for Tracking)</Label>
+                  <Label>Author Employee</Label>
                   <Select value={form.author_id || 'self'} onValueChange={(v) => setForm({ ...form, author_id: v === 'self' ? '' : v })}>
-                    <SelectTrigger><SelectValue placeholder="Current Logged-in User" /></SelectTrigger>
+                    <SelectTrigger><SelectValue placeholder="Current User" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="self">Current Logged-in User</SelectItem>
                       {employees.map((emp) => (
@@ -733,66 +914,23 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
                   </Select>
                 </div>
               )}
-              <div>
-                <Label>Featured Image URL (Optional)</Label>
-                <Input
-                  value={form.featured_image}
-                  onChange={(e) => setForm({ ...form, featured_image: e.target.value })}
-                  placeholder="https://leamss.com/uploads/blogs/..."
-                />
-              </div>
             </div>
 
-            <div>
-              <Label>Short Description / Excerpt</Label>
-              <Textarea
-                rows={2}
-                value={form.short_description}
-                onChange={(e) => setForm({ ...form, short_description: e.target.value })}
-                placeholder="Brief 1-2 line summary shown on blog cards..."
-              />
-            </div>
-
-            <div>
-              <Label>Blog Content (HTML or Text) *</Label>
-              <Textarea
-                rows={10}
-                value={form.content}
-                onChange={(e) => setForm({ ...form, content: e.target.value })}
-                placeholder="Write or paste the full blog article..."
-              />
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div>
-                <Label>SEO Meta Title</Label>
-                <Input
-                  value={form.meta_title}
-                  onChange={(e) => setForm({ ...form, meta_title: e.target.value })}
-                />
-              </div>
-              <div>
-                <Label>SEO Keywords</Label>
-                <Input
-                  value={form.meta_keywords}
-                  onChange={(e) => setForm({ ...form, meta_keywords: e.target.value })}
-                  placeholder="australia pr, 189 visa"
-                />
-              </div>
-              <div>
-                <Label>SEO Meta Description</Label>
-                <Input
-                  value={form.meta_description}
-                  onChange={(e) => setForm({ ...form, meta_description: e.target.value })}
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 border-t pt-3">
+            <div className="flex justify-end gap-2 border-t pt-3 flex-wrap">
               <Button variant="outline" onClick={() => setEditorOpen(false)}>Cancel</Button>
-              <Button className="bg-[#2a777a] hover:bg-[#1d5658] text-white" onClick={saveBlog} disabled={saving}>
+              {!editingId && (
+                <Button
+                  variant="outline"
+                  className="border-amber-300 text-amber-700 hover:bg-amber-50"
+                  onClick={() => saveBlog('scheduled')}
+                  disabled={saving}
+                >
+                  <Clock className="h-4 w-4 mr-1.5" /> Schedule Blog
+                </Button>
+              )}
+              <Button className="bg-[#2a777a] hover:bg-[#1d5658] text-white" onClick={() => saveBlog()} disabled={saving}>
                 {saving && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-                {editingId ? 'Save Changes' : 'Publish / Save Blog'}
+                {editingId ? 'Update Blog' : 'Submit & Publish'}
               </Button>
             </div>
           </Card>

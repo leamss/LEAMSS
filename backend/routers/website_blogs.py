@@ -386,11 +386,19 @@ class BlogCreateRequest(BaseModel):
     short_description: Optional[str] = ""
     content: str
     featured_image: Optional[str] = ""
+    image_base64: Optional[str] = None
+    image_alt: Optional[str] = ""
+    faqs: Optional[List[Dict[str, str]]] = None
     meta_title: Optional[str] = ""
     meta_description: Optional[str] = ""
     meta_keywords: Optional[str] = ""
+    seo_og_title: Optional[str] = ""
+    seo_canonical_url: Optional[str] = ""
+    seo_google_bot: Optional[str] = "index, follow"
+    seo_robots: Optional[str] = "index, follow"
     status: str = "published"  # published | scheduled | draft
     posted_on: Optional[str] = None
+    scheduled_at: Optional[str] = None
     author_id: Optional[str] = None
     sync_to_website: bool = True
 
@@ -403,11 +411,19 @@ class BlogUpdateRequest(BaseModel):
     short_description: Optional[str] = None
     content: Optional[str] = None
     featured_image: Optional[str] = None
+    image_base64: Optional[str] = None
+    image_alt: Optional[str] = None
+    faqs: Optional[List[Dict[str, str]]] = None
     meta_title: Optional[str] = None
     meta_description: Optional[str] = None
     meta_keywords: Optional[str] = None
+    seo_og_title: Optional[str] = None
+    seo_canonical_url: Optional[str] = None
+    seo_google_bot: Optional[str] = None
+    seo_robots: Optional[str] = None
     status: Optional[str] = None
     posted_on: Optional[str] = None
+    scheduled_at: Optional[str] = None
     author_id: Optional[str] = None
     sync_to_website: bool = True
 
@@ -415,6 +431,9 @@ class BlogUpdateRequest(BaseModel):
 class CategoryCreateRequest(BaseModel):
     name: str
     slug: Optional[str] = None
+    meta_title: Optional[str] = ""
+    meta_description: Optional[str] = ""
+    meta_keywords: Optional[str] = ""
 
 
 class MysqlConfigRequest(BaseModel):
@@ -514,12 +533,20 @@ async def sync_with_website(current_user: dict = Depends(get_current_user)):
             "category_id": b["category_id"],
             "category_name": cat_lookup.get(b["category_id"], (existing or {}).get("category_name") or "General"),
             "featured_image": b["featured_image"],
+            "blog_image": b.get("blog_image", ""),
+            "image_alt": b.get("image_alt", ""),
+            "faqs": b.get("faqs") or [],
             "status": b["status"],
             "created_on": b["created_on"] or (existing or {}).get("created_on") or now.strftime("%d %b, %Y"),
             "posted_on": b["posted_on"] or (existing or {}).get("posted_on") or now.strftime("%d %b, %Y"),
+            "scheduled_at": b.get("scheduled_at") or (existing or {}).get("scheduled_at") or "",
             "meta_title": b["meta_title"],
             "meta_description": b["meta_description"],
             "meta_keywords": b["meta_keywords"],
+            "seo_og_title": b.get("seo_og_title", ""),
+            "seo_canonical_url": b.get("seo_canonical_url", ""),
+            "seo_google_bot": b.get("seo_google_bot", "index, follow"),
+            "seo_robots": b.get("seo_robots", "index, follow"),
             "website_url": b["website_url"],
             "synced_to_website": True,
             "last_synced_at": now,
@@ -579,12 +606,19 @@ async def create_website_blog(req: BlogCreateRequest, current_user: dict = Depen
         "short_description": req.short_description or "",
         "content": req.content,
         "featured_image": req.featured_image or "",
+        "image_alt": req.image_alt or req.title.strip(),
+        "faqs": req.faqs or [],
         "meta_title": req.meta_title or req.title.strip(),
         "meta_description": req.meta_description or req.short_description or "",
         "meta_keywords": req.meta_keywords or "",
+        "seo_og_title": req.seo_og_title or req.meta_title or req.title.strip(),
+        "seo_canonical_url": req.seo_canonical_url or f"{cfg['website_url']}/{slug}",
+        "seo_google_bot": req.seo_google_bot or "index, follow",
+        "seo_robots": req.seo_robots or "index, follow",
         "status": req.status if req.status in ("published", "scheduled", "draft") else "published",
         "created_on": now.strftime("%Y-%m-%d"),
         "posted_on": posted_on,
+        "scheduled_at": req.scheduled_at or "",
         "author_id": author.get("id"),
         "author_name": author.get("name") or author.get("email") or "Employee",
         "author_email": author.get("email") or "",
@@ -601,8 +635,14 @@ async def create_website_blog(req: BlogCreateRequest, current_user: dict = Depen
     if req.sync_to_website and cfg["configured"]:
         try:
             if cfg["mode"] == "bridge" and cfg["bridge_url"]:
-                bres = await _bridge_call(cfg, "upsert", {"blog": doc})
+                bridge_payload = {**doc}
+                if req.image_base64:
+                    bridge_payload["image_base64"] = req.image_base64
+                bres = await _bridge_call(cfg, "upsert", {"blog": bridge_payload})
                 wb_id = bres.get("website_blog_id")
+                if bres.get("blog_image"):
+                    doc["blog_image"] = bres["blog_image"]
+                    doc["featured_image"] = f"{cfg['website_url']}/public/assets/blogs/{bres['blog_image']}"
             else:
                 wb_id = _upsert_blog_in_mysql_sync(cfg, doc)
             if wb_id:
@@ -646,8 +686,9 @@ async def update_website_blog(blog_id: str, req: BlogUpdateRequest, current_user
     updates: Dict[str, Any] = {"updated_at": now}
     for field in (
         "title", "slug", "category_id", "category_name", "short_description",
-        "content", "featured_image", "meta_title", "meta_description", "meta_keywords",
-        "status", "posted_on",
+        "content", "featured_image", "image_alt", "faqs", "meta_title", "meta_description", "meta_keywords",
+        "seo_og_title", "seo_canonical_url", "seo_google_bot", "seo_robots",
+        "status", "posted_on", "scheduled_at",
     ):
         val = getattr(req, field)
         if val is not None:
@@ -671,8 +712,14 @@ async def update_website_blog(blog_id: str, req: BlogUpdateRequest, current_user
     if req.sync_to_website and cfg["configured"]:
         try:
             if cfg["mode"] == "bridge" and cfg["bridge_url"]:
-                bres = await _bridge_call(cfg, "upsert", {"blog": merged})
+                bridge_payload = {**merged}
+                if req.image_base64:
+                    bridge_payload["image_base64"] = req.image_base64
+                bres = await _bridge_call(cfg, "upsert", {"blog": bridge_payload})
                 wb_id = bres.get("website_blog_id")
+                if bres.get("blog_image"):
+                    updates["blog_image"] = bres["blog_image"]
+                    updates["featured_image"] = f"{cfg['website_url']}/public/assets/blogs/{bres['blog_image']}"
             else:
                 wb_id = _upsert_blog_in_mysql_sync(cfg, merged)
             if wb_id:

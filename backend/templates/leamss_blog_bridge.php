@@ -1,8 +1,8 @@
 <?php
 /**
- * LEAMSS Portal <-> Website Blog HTTPS Bridge
- * Upload this file to your website's public_html/ folder (e.g. https://leamss.com/leamss-blog-bridge.php).
- * Auto-detects database credentials from Laravel .env or CodeIgniter/PHP config.
+ * LEAMSS Portal <-> Laravel Website Blog HTTPS Bridge (leamss.com/admin/blogs)
+ * Upload this file to your website's public_html/ folder (https://leamss.com/leamss-blog-bridge.php).
+ * Auto-detects DB credentials from Laravel .env and matches the exact `blogs` & `blog_categories` tables.
  */
 header('Content-Type: application/json; charset=utf-8');
 
@@ -50,10 +50,7 @@ function detectDbConfig() {
                 $line = trim($line);
                 if ($line === '' || $line[0] === '#' || strpos($line, '=') === false) continue;
                 [$k, $v] = explode('=', $line, 2);
-                $k = trim($k);
-                $v = trim($v);
-                $v = trim($v, "\"'");
-                $env[$k] = $v;
+                $env[trim($k)] = trim(trim($v), "\"'");
             }
             if (!empty($env['DB_DATABASE']) && !empty($env['DB_USERNAME'])) {
                 return [
@@ -66,41 +63,12 @@ function detectDbConfig() {
             }
         }
     }
-
-    // Fallback: CodeIgniter application/config/database.php
-    $ciPaths = [
-        __DIR__ . '/application/config/database.php',
-        dirname(__DIR__) . '/application/config/database.php',
-    ];
-    foreach ($ciPaths as $ci) {
-        if (is_file($ci) && is_readable($ci)) {
-            $raw = file_get_contents($ci);
-            $getVal = function($key) use ($raw) {
-                if (preg_match("/['\"]" . preg_quote($key, '/') . "['\"]\s*=>\s*['\"]([^'\"]*)['\"]/", $raw, $m)) {
-                    return $m[1];
-                }
-                return '';
-            };
-            $dbName = $getVal('database');
-            $dbUser = $getVal('username');
-            if ($dbName && $dbUser) {
-                return [
-                    'host' => $getVal('hostname') ?: '127.0.0.1',
-                    'port' => '3306',
-                    'name' => $dbName,
-                    'user' => $dbUser,
-                    'pass' => $getVal('password'),
-                ];
-            }
-        }
-    }
-
     return null;
 }
 
 $dbCfg = detectDbConfig();
 if (!$dbCfg) {
-    respond(['ok' => false, 'error' => 'Could not auto-detect DB credentials from .env or database.php. Fill BRIDGE_DB_* constants at top of leamss-blog-bridge.php.'], 500);
+    respond(['ok' => false, 'error' => 'Could not auto-detect DB credentials from .env. Fill BRIDGE_DB_* constants at top of leamss-blog-bridge.php.'], 500);
 }
 
 try {
@@ -113,139 +81,91 @@ try {
     respond(['ok' => false, 'error' => 'DB connection failed: ' . $e->getMessage()], 500);
 }
 
-function discoverSchema(PDO $pdo) {
-    $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
-    $lower = [];
-    foreach ($tables as $t) $lower[strtolower($t)] = $t;
-
-    $blogTable = null;
-    foreach (['blogs', 'blog', 'blog_posts', 'posts', 'tbl_blogs'] as $cand) {
-        if (isset($lower[$cand])) { $blogTable = $lower[$cand]; break; }
-    }
-    if (!$blogTable) {
-        foreach ($tables as $t) {
-            $tl = strtolower($t);
-            if (strpos($tl, 'blog') !== false && strpos($tl, 'cat') === false && strpos($tl, 'tag') === false && strpos($tl, 'comment') === false) {
-                $blogTable = $t;
-                break;
-            }
-        }
-    }
-
-    $catTable = null;
-    foreach (['blog_categories', 'blog_category', 'categories', 'tbl_blog_categories'] as $cand) {
-        if (isset($lower[$cand])) { $catTable = $lower[$cand]; break; }
-    }
-
-    $blogCols = $blogTable ? $pdo->query("DESCRIBE `{$blogTable}`")->fetchAll(PDO::FETCH_COLUMN) : [];
-    $catCols = $catTable ? $pdo->query("DESCRIBE `{$catTable}`")->fetchAll(PDO::FETCH_COLUMN) : [];
-
-    return ['blog_table' => $blogTable, 'blog_cols' => $blogCols, 'cat_table' => $catTable, 'cat_cols' => $catCols];
-}
-
-function pickCol($cols, $cands) {
-    $lower = [];
-    foreach ($cols as $c) $lower[strtolower($c)] = $c;
-    foreach ($cands as $cand) {
-        if (isset($lower[strtolower($cand)])) return $lower[strtolower($cand)];
-    }
-    return null;
-}
-
 function slugify($text) {
     $s = strtolower(trim(preg_replace('/[^a-zA-Z0-9]+/', '-', (string)$text), '-'));
     return $s ?: ('blog-' . substr(md5((string)microtime(true)), 0, 8));
+}
+
+function saveBase64Image($dataUrl) {
+    if (!preg_match('/^data:image\/(png|jpe?g|webp);base64,(.+)$/i', (string)$dataUrl, $m)) {
+        return null;
+    }
+    $ext = strtolower($m[1]) === 'jpeg' ? 'jpg' : strtolower($m[1]);
+    $bin = base64_decode($m[2]);
+    if ($bin === false) return null;
+
+    $dirCandidates = [
+        __DIR__ . '/public/assets/blogs',
+        __DIR__ . '/assets/blogs',
+    ];
+    $dir = is_dir(__DIR__ . '/public') ? $dirCandidates[0] : $dirCandidates[1];
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $filename = time() . rand(100, 999) . '.' . $ext;
+    if (@file_put_contents($dir . '/' . $filename, $bin) === false) {
+        return null;
+    }
+    return $filename;
 }
 
 $rawBody = file_get_contents('php://input');
 $payload = $rawBody ? (json_decode($rawBody, true) ?: []) : [];
 $action = $_GET['action'] ?? ($payload['action'] ?? 'ping');
 
-$schema = discoverSchema($pdo);
-
 if ($action === 'ping') {
+    $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
     respond([
         'ok' => true,
-        'blog_table' => $schema['blog_table'],
-        'cat_table' => $schema['cat_table'],
-        'blog_cols' => $schema['blog_cols'],
+        'blog_table' => in_array('blogs', $tables, true) ? 'blogs' : null,
+        'cat_table' => in_array('blog_categories', $tables, true) ? 'blog_categories' : null,
     ]);
 }
 
-if (!$schema['blog_table']) {
-    respond(['ok' => false, 'error' => 'No blogs table found in database'], 500);
-}
-
-$blogTable = $schema['blog_table'];
-$blogCols = $schema['blog_cols'];
-$catTable = $schema['cat_table'];
-$catCols = $schema['cat_cols'];
-
-$idC = pickCol($blogCols, ['id', 'blog_id']) ?: 'id';
-$titleC = pickCol($blogCols, ['title', 'blog_title', 'heading', 'name']);
-$slugC = pickCol($blogCols, ['slug', 'url_slug', 'blog_slug']);
-$contentC = pickCol($blogCols, ['content', 'description', 'body', 'long_description', 'blog_description']);
-$shortC = pickCol($blogCols, ['short_description', 'excerpt', 'summary', 'short_desc']);
-$catC = pickCol($blogCols, ['category_id', 'category', 'cat_id']);
-$imgC = pickCol($blogCols, ['image', 'featured_image', 'thumbnail', 'banner_image', 'blog_image']);
-$statusC = pickCol($blogCols, ['status', 'is_active', 'is_published', 'publish_status']);
-$createdC = pickCol($blogCols, ['created_at', 'created_on', 'date_created']);
-$postedC = pickCol($blogCols, ['posted_on', 'published_at', 'publish_date', 'posted_date', 'schedule_date']);
-$metaTC = pickCol($blogCols, ['meta_title', 'seo_title']);
-$metaDC = pickCol($blogCols, ['meta_description', 'seo_description']);
-$metaKC = pickCol($blogCols, ['meta_keywords', 'keywords', 'tags']);
-
 if ($action === 'list') {
     $categories = [];
-    if ($catTable) {
-        $cidC = pickCol($catCols, ['id', 'category_id']) ?: 'id';
-        $cnameC = pickCol($catCols, ['name', 'category_name', 'title']) ?: 'name';
-        $cslugC = pickCol($catCols, ['slug', 'url_slug']);
-        foreach ($pdo->query("SELECT * FROM `{$catTable}`")->fetchAll() as $cr) {
-            $name = (string)($cr[$cnameC] ?? 'General');
-            $categories[] = [
-                'website_category_id' => (string)($cr[$cidC] ?? ''),
-                'name' => $name,
-                'slug' => (string)(($cslugC && !empty($cr[$cslugC])) ? $cr[$cslugC] : slugify($name)),
-            ];
-        }
+    foreach ($pdo->query("SELECT * FROM `blog_categories` WHERE `status` != 'deleted' ORDER BY `name` ASC")->fetchAll() as $cr) {
+        $categories[] = [
+            'website_category_id' => (string)$cr['id'],
+            'name' => (string)($cr['name'] ?? 'General'),
+            'slug' => (string)($cr['slug'] ?? slugify($cr['name'] ?? 'general')),
+            'meta_title' => (string)($cr['meta_title'] ?? ''),
+            'meta_description' => (string)($cr['meta_description'] ?? ''),
+            'meta_keywords' => (string)($cr['meta_keywords'] ?? ''),
+            'status' => (string)($cr['status'] ?? 'active'),
+        ];
     }
 
     $blogs = [];
-    $rows = $pdo->query("SELECT * FROM `{$blogTable}` ORDER BY `{$idC}` DESC LIMIT 500")->fetchAll();
+    $rows = $pdo->query("SELECT * FROM `blogs` WHERE `status` != 'deleted' ORDER BY `id` DESC LIMIT 500")->fetchAll();
     foreach ($rows as $r) {
-        $rawStatus = $statusC ? ($r[$statusC] ?? 1) : 1;
-        $postedVal = $postedC ? ($r[$postedC] ?? '') : '';
-        $createdVal = $createdC ? ($r[$createdC] ?? '') : '';
-
-        $statusNorm = 'published';
-        $sl = strtolower(trim((string)$rawStatus));
-        if (in_array($sl, ['0', 'draft', 'inactive', 'pending'], true)) {
-            $statusNorm = 'draft';
-        } elseif (in_array($sl, ['2', 'scheduled'], true)) {
-            $statusNorm = 'scheduled';
-        }
-        if ($postedVal && strtotime((string)$postedVal) > time()) {
-            $statusNorm = 'scheduled';
-        }
-
-        $titleVal = $titleC ? (string)($r[$titleC] ?? 'Untitled Blog') : 'Untitled Blog';
-        $slugVal = ($slugC && !empty($r[$slugC])) ? (string)$r[$slugC] : slugify($titleVal);
+        $rawStatus = strtolower((string)($r['status'] ?? 'active'));
+        $statusNorm = $rawStatus === 'scheduled' ? 'scheduled' : ($rawStatus === 'inactive' ? 'draft' : 'published');
+        $img = (string)($r['blog_image'] ?? '');
+        $imgUrl = $img && !preg_match('/^https?:\/\//i', $img) ? ('https://leamss.com/public/assets/blogs/' . ltrim($img, '/')) : $img;
 
         $blogs[] = [
-            'website_blog_id' => (string)($r[$idC] ?? ''),
-            'title' => $titleVal,
-            'slug' => $slugVal,
-            'content' => $contentC ? (string)($r[$contentC] ?? '') : '',
-            'short_description' => $shortC ? (string)($r[$shortC] ?? '') : '',
-            'category_id' => $catC ? (string)($r[$catC] ?? '') : '',
-            'featured_image' => $imgC ? (string)($r[$imgC] ?? '') : '',
+            'website_blog_id' => (string)$r['id'],
+            'title' => (string)($r['blog_title'] ?? 'Untitled Blog'),
+            'slug' => (string)($r['blog_slug'] ?? ''),
+            'content' => (string)($r['blog_description'] ?? ''),
+            'short_description' => (string)($r['seo_description'] ?? ''),
+            'category_id' => (string)($r['category_id'] ?? ''),
+            'featured_image' => $imgUrl,
+            'blog_image' => $img,
+            'image_alt' => (string)($r['image_alt'] ?? ''),
+            'faqs' => !empty($r['faq_json']) ? (json_decode($r['faq_json'], true) ?: []) : [],
+            'meta_title' => (string)($r['seo_title'] ?? ''),
+            'meta_description' => (string)($r['seo_description'] ?? ''),
+            'meta_keywords' => (string)($r['seo_keyword'] ?? ''),
+            'seo_og_title' => (string)($r['seo_og_title'] ?? ''),
+            'seo_canonical_url' => (string)($r['seo_canonical_url'] ?? ''),
+            'seo_google_bot' => (string)($r['seo_google_bot'] ?? 'index, follow'),
+            'seo_robots' => (string)($r['seo_robots'] ?? 'index, follow'),
             'status' => $statusNorm,
-            'created_on' => (string)$createdVal,
-            'posted_on' => (string)$postedVal,
-            'meta_title' => $metaTC ? (string)($r[$metaTC] ?? '') : '',
-            'meta_description' => $metaDC ? (string)($r[$metaDC] ?? '') : '',
-            'meta_keywords' => $metaKC ? (string)($r[$metaKC] ?? '') : '',
+            'created_on' => (string)($r['created_at'] ?? ''),
+            'posted_on' => (string)($r['published_at'] ?? ''),
+            'scheduled_at' => (string)($r['scheduled_at'] ?? ''),
         ];
     }
 
@@ -254,62 +174,94 @@ if ($action === 'list') {
 
 if ($action === 'upsert') {
     $b = $payload['blog'] ?? $payload;
-    $fields = [];
-    if ($titleC && isset($b['title'])) $fields[$titleC] = $b['title'];
-    if ($slugC && isset($b['slug'])) $fields[$slugC] = $b['slug'];
-    if ($contentC && isset($b['content'])) $fields[$contentC] = $b['content'];
-    if ($shortC && isset($b['short_description'])) $fields[$shortC] = $b['short_description'];
-    if ($catC && !empty($b['category_id'])) $fields[$catC] = $b['category_id'];
-    if ($imgC && !empty($b['featured_image'])) $fields[$imgC] = $b['featured_image'];
-    if ($metaTC && isset($b['meta_title'])) $fields[$metaTC] = $b['meta_title'];
-    if ($metaDC && isset($b['meta_description'])) $fields[$metaDC] = $b['meta_description'];
-    if ($metaKC && isset($b['meta_keywords'])) $fields[$metaKC] = $b['meta_keywords'];
-    if ($statusC && isset($b['status'])) {
-        $fields[$statusC] = $b['status'] === 'published' ? 1 : ($b['status'] === 'scheduled' ? 2 : 0);
+    $statusNorm = $b['status'] ?? 'published';
+    $laravelStatus = $statusNorm === 'scheduled' ? 'scheduled' : ($statusNorm === 'draft' ? 'inactive' : 'active');
+
+    $imageName = $b['blog_image'] ?? '';
+    if (!empty($b['image_base64'])) {
+        $saved = saveBase64Image($b['image_base64']);
+        if ($saved) $imageName = $saved;
+    } elseif (!empty($b['featured_image']) && preg_match('/\/assets\/blogs\/([^\/\?]+)/', $b['featured_image'], $m)) {
+        $imageName = $m[1];
     }
-    if ($postedC && !empty($b['posted_on'])) {
-        $fields[$postedC] = substr((string)$b['posted_on'], 0, 19);
+
+    $scheduledAt = null;
+    $publishedAt = date('Y-m-d H:i:s');
+    if ($laravelStatus === 'scheduled') {
+        $rawSched = $b['scheduled_at'] ?? ($b['posted_on'] ?? '');
+        $scheduledAt = $rawSched ? date('Y-m-d H:i:s', strtotime(str_replace('T', ' ', $rawSched))) : date('Y-m-d H:i:s', strtotime('+1 day'));
+        $publishedAt = null;
+    } elseif ($laravelStatus === 'inactive') {
+        $publishedAt = null;
+    } elseif (!empty($b['posted_on'])) {
+        $publishedAt = date('Y-m-d H:i:s', strtotime(str_replace('T', ' ', $b['posted_on'])));
+    }
+
+    $faqs = !empty($b['faqs']) && is_array($b['faqs']) ? json_encode($b['faqs'], JSON_UNESCAPED_UNICODE) : null;
+    $slug = $b['slug'] ?? slugify($b['title'] ?? '');
+
+    $fields = [
+        'category_id' => !empty($b['category_id']) ? (int)$b['category_id'] : 1,
+        'blog_title' => $b['title'] ?? 'Untitled Blog',
+        'blog_slug' => $slug,
+        'blog_description' => $b['content'] ?? '',
+        'faq_json' => $faqs,
+        'image_alt' => $b['image_alt'] ?? ($b['title'] ?? ''),
+        'seo_title' => $b['meta_title'] ?? ($b['title'] ?? ''),
+        'seo_description' => $b['meta_description'] ?? ($b['short_description'] ?? ''),
+        'seo_keyword' => $b['meta_keywords'] ?? '',
+        'seo_og_title' => $b['seo_og_title'] ?? ($b['meta_title'] ?? ($b['title'] ?? '')),
+        'seo_canonical_url' => $b['seo_canonical_url'] ?? ('https://leamss.com/' . ltrim($slug, '/')),
+        'seo_google_bot' => $b['seo_google_bot'] ?? 'index, follow',
+        'seo_robots' => $b['seo_robots'] ?? 'index, follow',
+        'status' => $laravelStatus,
+        'scheduled_at' => $scheduledAt,
+        'published_at' => $publishedAt,
+        'updated_at' => date('Y-m-d H:i:s'),
+    ];
+    if ($imageName !== '') {
+        $fields['blog_image'] = $imageName;
     }
 
     $wbId = $b['website_blog_id'] ?? null;
     if ($wbId) {
         $sets = [];
         foreach ($fields as $k => $v) $sets[] = "`{$k}` = :{$k}";
-        $stmt = $pdo->prepare("UPDATE `{$blogTable}` SET " . implode(', ', $sets) . " WHERE `{$idC}` = :_wb_id");
-        $fields['_wb_id'] = $wbId;
+        $stmt = $pdo->prepare("UPDATE `blogs` SET " . implode(', ', $sets) . " WHERE `id` = :_wb_id");
+        $fields['_wb_id'] = (int)$wbId;
         $stmt->execute($fields);
-        respond(['ok' => true, 'website_blog_id' => (string)$wbId]);
+        respond(['ok' => true, 'website_blog_id' => (string)$wbId, 'blog_image' => $imageName]);
     } else {
-        if ($createdC && !isset($fields[$createdC])) {
-            $fields[$createdC] = date('Y-m-d H:i:s');
-        }
+        if (!isset($fields['blog_image'])) $fields['blog_image'] = '';
+        $fields['created_at'] = date('Y-m-d H:i:s');
         $colsSql = implode(', ', array_map(function($k) { return "`{$k}`"; }, array_keys($fields)));
         $phsSql = implode(', ', array_map(function($k) { return ":{$k}"; }, array_keys($fields)));
-        $stmt = $pdo->prepare("INSERT INTO `{$blogTable}` ({$colsSql}) VALUES ({$phsSql})");
+        $stmt = $pdo->prepare("INSERT INTO `blogs` ({$colsSql}) VALUES ({$phsSql})");
         $stmt->execute($fields);
-        respond(['ok' => true, 'website_blog_id' => (string)$pdo->lastInsertId()]);
+        respond(['ok' => true, 'website_blog_id' => (string)$pdo->lastInsertId(), 'blog_image' => $imageName]);
     }
 }
 
 if ($action === 'delete') {
     $wbId = $payload['website_blog_id'] ?? ($_GET['website_blog_id'] ?? '');
     if ($wbId) {
-        $stmt = $pdo->prepare("DELETE FROM `{$blogTable}` WHERE `{$idC}` = ?");
-        $stmt->execute([$wbId]);
+        $stmt = $pdo->prepare("UPDATE `blogs` SET `status` = 'deleted', `updated_at` = ? WHERE `id` = ?");
+        $stmt->execute([date('Y-m-d H:i:s'), (int)$wbId]);
     }
     respond(['ok' => true]);
 }
 
 if ($action === 'create_category') {
-    if (!$catTable) respond(['ok' => true, 'website_category_id' => null]);
-    $cnameC = pickCol($catCols, ['name', 'category_name', 'title']) ?: 'name';
-    $cslugC = pickCol($catCols, ['slug', 'url_slug']);
-    $fields = [$cnameC => $payload['name'] ?? 'General'];
-    if ($cslugC) $fields[$cslugC] = $payload['slug'] ?? slugify($fields[$cnameC]);
-    $colsSql = implode(', ', array_map(function($k) { return "`{$k}`"; }, array_keys($fields)));
-    $phsSql = implode(', ', array_map(function($k) { return ":{$k}"; }, array_keys($fields)));
-    $stmt = $pdo->prepare("INSERT INTO `{$catTable}` ({$colsSql}) VALUES ({$phsSql})");
-    $stmt->execute($fields);
+    $name = $payload['name'] ?? 'General';
+    $stmt = $pdo->prepare("INSERT INTO `blog_categories` (`name`, `slug`, `meta_title`, `meta_description`, `meta_keywords`, `status`, `state`, `created_at`) VALUES (?, ?, ?, ?, ?, 'active', 'active', ?)");
+    $stmt->execute([
+        $name,
+        $payload['slug'] ?? slugify($name),
+        $payload['meta_title'] ?? $name,
+        $payload['meta_description'] ?? '',
+        $payload['meta_keywords'] ?? '',
+        date('Y-m-d H:i:s'),
+    ]);
     respond(['ok' => true, 'website_category_id' => (string)$pdo->lastInsertId()]);
 }
 
