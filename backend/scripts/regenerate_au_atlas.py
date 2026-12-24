@@ -84,6 +84,10 @@ async def main():
     tasks = [render_task(occ) for occ in occupations]
     await asyncio.gather(*tasks)
 
+    from routers.seo_ssg import regenerate_country_index
+    await regenerate_country_index("AU")
+    print("[OK] Regenerated AU country hub index (/atlas/au/index.html)", flush=True)
+
     elapsed_total = time.time() - t0
     print(f"\n[OK] Finished updating all AU occupations:")
     print(f"  Total Processed: {total}")

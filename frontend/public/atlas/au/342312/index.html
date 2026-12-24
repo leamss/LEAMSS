@@ -309,9 +309,9 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
           <!-- Dynamic Advice Meter Box -->
           <div id="ssr-advice-box" style="padding:14px;border-radius:10px;background:#fff;border:1px solid #BCE3E0;font-size:13px;line-height:1.6;">
             <!-- Low (points < cutoff_190) -->
-            <div id="advice-tier-low" style="display:block;">
+            <div id="advice-tier-low" style="display:none;">
               <p style="font-weight:700;color:#92400E;display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-                <span>⚠️</span> You are <span id="gap-190-text">5</span> points away from the Subclass 190 State Invitation cutoff (70 pts).
+                <span>⚠️</span> You are <span id="gap-190-text">1</span> points away from the Subclass 190 State Invitation cutoff (70 pts).
               </p>
               <p style="color:#475569;margin-bottom:0;">
                 Improving your English to <strong>PTE 79+ (Superior)</strong> will give you <strong>+10 points</strong> and immediately put you in the top 15% of the applicant pool!
@@ -323,11 +323,10 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
                 <span>✅</span> Strong Candidate! You meet the Subclass 190 State Invitation cutoff (70 pts).
               </p>
               <p style="color:#475569;margin-bottom:0;">
-                You are only <span id="gap-189-text">5</span> points away from 189 Skilled Independent PR (75 pts). An additional NAATI CCL (+5 pts) or Partner skill can bridge this gap.
-              </p>
+You are only <span id="gap-189-text">1</span> points away from 189 Skilled Independent PR (75 pts). An additional NAATI CCL (+5 pts) or Partner skill can bridge this gap.              </p>
             </div>
             <!-- High (points >= cutoff_189) -->
-            <div id="advice-tier-high" style="display:none;">
+            <div id="advice-tier-high" style="display:block;">
               <p style="font-weight:700;color:#065F46;display:flex;align-items:center;gap:6px;margin-bottom:6px;">
                 <span>✨</span> Excellent Standing! You meet both Subclass 189 (75 pts) and Subclass 190 (70 pts) cutoffs.
               </p>
@@ -578,7 +577,7 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
       </article>
 
       <article class="card">
-        <span class="card-eyebrow">Industry Insights &middot; Primary Sector 1</span>
+        <span class="card-eyebrow">Industry Insights &middot; Primary Employing Sector</span>
         <h2 class="card-title">🏭 Public Administration and Safety</h2>
 
         <div class="metric-grid">
@@ -1111,26 +1110,36 @@ No Metro Shortage            </div>
       badge.textContent = pts + ' Points';
 
       // Update dynamic advice tier
-      var cutoff190 = 70;
-      var cutoff189 = 75;
-
-      if (pts < cutoff190) {
-        if (tierLow) tierLow.style.display = 'block';
-        if (tierMid) tierMid.style.display = 'none';
-        if (tierHigh) tierHigh.style.display = 'none';
-        if (gap190) gap190.textContent = String(Math.max(1, cutoff190 - pts));
-      } else if (cutoff189 < 999 && pts < cutoff189) {
-        if (tierLow) tierLow.style.display = 'none';
-        if (tierMid) tierMid.style.display = 'block';
-        if (tierHigh) tierHigh.style.display = 'none';
-        if (gap189) gap189.textContent = String(Math.max(1, cutoff189 - pts));
-      } else {
-        if (tierLow) tierLow.style.display = 'none';
-        if (tierMid) tierMid.style.display = 'none';
-        if (tierHigh) tierHigh.style.display = 'block';
-      }
+      updateAdvice(pts);
     });
   });
+
+  function updateAdvice(pts) {
+    var cutoff190 = 70;
+    var cutoff189 = 75;
+
+    if (pts < cutoff190) {
+      if (tierLow) tierLow.style.display = 'block';
+      if (tierMid) tierMid.style.display = 'none';
+      if (tierHigh) tierHigh.style.display = 'none';
+      if (gap190) gap190.textContent = String(Math.max(1, cutoff190 - pts));
+    } else if (cutoff189 < 999 && pts < cutoff189) {
+      if (tierLow) tierLow.style.display = 'none';
+      if (tierMid) tierMid.style.display = 'block';
+      if (tierHigh) tierHigh.style.display = 'none';
+      if (gap189) gap189.textContent = String(Math.max(1, cutoff189 - pts));
+    } else {
+      if (tierLow) tierLow.style.display = 'none';
+      if (tierMid) tierMid.style.display = 'none';
+      if (tierHigh) tierHigh.style.display = 'block';
+    }
+  }
+
+  // Ensure active button is synced on initial load
+  var activeBtn = document.querySelector('.ssr-pts-btn.active');
+  if (activeBtn) {
+    updateAdvice(parseInt(activeBtn.getAttribute('data-pts'), 10));
+  }
 })();
 </script>
 </body>

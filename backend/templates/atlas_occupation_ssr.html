@@ -355,28 +355,31 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
 
           <!-- Dynamic Advice Meter Box -->
           <div id="ssr-advice-box" style="padding:14px;border-radius:10px;background:#fff;border:1px solid #BCE3E0;font-size:13px;line-height:1.6;">
+            {% set c190 = cutoff_190 if (cutoff_190 and cutoff_190 is number) else 75 %}
+            {% set c189 = cutoff_189 if (is_189_eligible and cutoff_189 and cutoff_189 is number) else 999 %}
+            {% set initial_pts = 75 %}
             <!-- Low (points < cutoff_190) -->
-            <div id="advice-tier-low" style="display:block;">
+            <div id="advice-tier-low" style="display:{% if initial_pts < c190 %}block{% else %}none{% endif %};">
               <p style="font-weight:700;color:#92400E;display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-                <span>⚠️</span> You are <span id="gap-190-text">5</span> points away from the Subclass 190 State Invitation cutoff ({{ cutoff_190 }} pts).
+                <span>⚠️</span> You are <span id="gap-190-text">{{ [1, c190 - initial_pts]|max }}</span> points away from the Subclass 190 State Invitation cutoff ({{ c190 }} pts).
               </p>
               <p style="color:#475569;margin-bottom:0;">
                 Improving your English to <strong>PTE 79+ (Superior)</strong> will give you <strong>+10 points</strong> and immediately put you in the top 15% of the applicant pool!
               </p>
             </div>
             <!-- Mid (cutoff_190 <= points < cutoff_189) -->
-            <div id="advice-tier-mid" style="display:none;">
+            <div id="advice-tier-mid" style="display:{% if initial_pts >= c190 and (c189 == 999 or initial_pts < c189) %}block{% else %}none{% endif %};">
               <p style="font-weight:700;color:#065F46;display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-                <span>✅</span> Strong Candidate! You meet the Subclass 190 State Invitation cutoff ({{ cutoff_190 }} pts).
+                <span>✅</span> Strong Candidate! You meet the Subclass 190 State Invitation cutoff ({{ c190 }} pts).
               </p>
               <p style="color:#475569;margin-bottom:0;">
-                You are only <span id="gap-189-text">5</span> points away from 189 Skilled Independent PR ({% if is_189_eligible and cutoff_189 %}{{ cutoff_189 }} pts{% else %}PR{% endif %}). An additional NAATI CCL (+5 pts) or Partner skill can bridge this gap.
+                {% if c189 < 999 %}You are only <span id="gap-189-text">{{ [1, c189 - initial_pts]|max }}</span> points away from 189 Skilled Independent PR ({{ c189 }} pts). An additional NAATI CCL (+5 pts) or Partner skill can bridge this gap.{% else %}You meet the invitation threshold for Australian PR via State Nomination (Subclass 190/491).{% endif %}
               </p>
             </div>
             <!-- High (points >= cutoff_189) -->
-            <div id="advice-tier-high" style="display:none;">
+            <div id="advice-tier-high" style="display:{% if c189 < 999 and initial_pts >= c189 %}block{% else %}none{% endif %};">
               <p style="font-weight:700;color:#065F46;display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-                <span>✨</span> Excellent Standing! You meet {% if is_189_eligible and cutoff_189 %}both Subclass 189 ({{ cutoff_189 }} pts) and Subclass 190 ({{ cutoff_190 }} pts){% else %}the Subclass 190 ({{ cutoff_190 }} pts){% endif %} cutoffs.
+                <span>✨</span> Excellent Standing! You meet {% if is_189_eligible and cutoff_189 %}both Subclass 189 ({{ cutoff_189 }} pts) and Subclass 190 ({{ c190 }} pts){% else %}the Subclass 190 ({{ c190 }} pts){% endif %} cutoffs.
               </p>
               <p style="color:#475569;margin-bottom:0;">
                 You are in the top competitive tier for Australian migration invitations in upcoming rounds.
@@ -2284,11 +2287,11 @@ Moving Out
       </article>
       {% endif %}
 
-      {% set inds_list = occ.industries_data if occ.industries_data else ([occ.industry_data] if occ.industry_data else []) %}
+      {% set inds_list = [occ.industry_data] if occ.industry_data else (occ.industries_data[:1] if occ.industries_data else []) %}
       {% if inds_list %}
       {% for ind_data in inds_list %}
       <article class="card">
-        <span class="card-eyebrow">Industry Insights &middot; Primary Sector {{ loop.index }}</span>
+        <span class="card-eyebrow">Industry Insights &middot; Primary Employing Sector</span>
         <h2 class="card-title">🏭 {{ ind_data.industry_name }}</h2>
 
         <div class="metric-grid">
@@ -2785,26 +2788,36 @@ Moving Out
       badge.textContent = pts + ' Points';
 
       // Update dynamic advice tier
-      var cutoff190 = {{ cutoff_190 if (cutoff_190 and cutoff_190 is number) else 75 }};
-      var cutoff189 = {{ cutoff_189 if (cutoff_189 and cutoff_189 is number) else 999 }};
-
-      if (pts < cutoff190) {
-        if (tierLow) tierLow.style.display = 'block';
-        if (tierMid) tierMid.style.display = 'none';
-        if (tierHigh) tierHigh.style.display = 'none';
-        if (gap190) gap190.textContent = String(Math.max(1, cutoff190 - pts));
-      } else if (cutoff189 < 999 && pts < cutoff189) {
-        if (tierLow) tierLow.style.display = 'none';
-        if (tierMid) tierMid.style.display = 'block';
-        if (tierHigh) tierHigh.style.display = 'none';
-        if (gap189) gap189.textContent = String(Math.max(1, cutoff189 - pts));
-      } else {
-        if (tierLow) tierLow.style.display = 'none';
-        if (tierMid) tierMid.style.display = 'none';
-        if (tierHigh) tierHigh.style.display = 'block';
-      }
+      updateAdvice(pts);
     });
   });
+
+  function updateAdvice(pts) {
+    var cutoff190 = {{ cutoff_190 if (cutoff_190 and cutoff_190 is number) else 75 }};
+    var cutoff189 = {{ cutoff_189 if (cutoff_189 and cutoff_189 is number) else 999 }};
+
+    if (pts < cutoff190) {
+      if (tierLow) tierLow.style.display = 'block';
+      if (tierMid) tierMid.style.display = 'none';
+      if (tierHigh) tierHigh.style.display = 'none';
+      if (gap190) gap190.textContent = String(Math.max(1, cutoff190 - pts));
+    } else if (cutoff189 < 999 && pts < cutoff189) {
+      if (tierLow) tierLow.style.display = 'none';
+      if (tierMid) tierMid.style.display = 'block';
+      if (tierHigh) tierHigh.style.display = 'none';
+      if (gap189) gap189.textContent = String(Math.max(1, cutoff189 - pts));
+    } else {
+      if (tierLow) tierLow.style.display = 'none';
+      if (tierMid) tierMid.style.display = 'none';
+      if (tierHigh) tierHigh.style.display = 'block';
+    }
+  }
+
+  // Ensure active button is synced on initial load
+  var activeBtn = document.querySelector('.ssr-pts-btn.active');
+  if (activeBtn) {
+    updateAdvice(parseInt(activeBtn.getAttribute('data-pts'), 10));
+  }
 })();
 </script>
 {% endif %}
