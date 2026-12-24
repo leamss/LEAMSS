@@ -41,6 +41,11 @@ import WhatsAppTemplatesManager from '@/pages/sales/WhatsAppTemplatesManager';
 import SalesPersonOverview from '@/pages/admin/SalesPersonOverview';
 import WebsiteLeadsOverview from '@/pages/admin/WebsiteLeadsOverview';
 import CRMSalespersonActivityAudit from '@/pages/admin/CRMSalespersonActivityAudit';
+import ClientAssessmentReportModal, {
+  hasLeadAssessmentReport,
+  normalizeLeadReport,
+  printLeadAssessmentReport,
+} from '@/components/marketing/ClientAssessmentReportModal';
 
 const BACKEND_URL = (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com'))
   ? 'https://api.leamss.com'
@@ -749,6 +754,12 @@ export default function MyCRM() {
     loading: false,
     error: null,
     filename: '',
+  });
+
+  // Client Points Assessment Report Modal State (from leamss.com/start)
+  const [assessmentReportDialog, setAssessmentReportDialog] = useState({
+    open: false,
+    lead: null,
   });
 
   const getPreAssessmentReportUrl = (lead) => {
@@ -6345,13 +6356,19 @@ _Forwarded via LEAMSS CRM_`;
                                     <Mail className="w-3.5 h-3.5" />
                                   </button>
                                 )}
-                                {(lead.assessment_report_file_id || lead.assessment_report_id || lead.pdf_file_id || lead.latest_report_snapshot_id || lead.pre_assessment_report_url || lead.assessment_report_url || lead.has_pre_assessment_report || lead.report_generated) ? (
+                                {(hasLeadAssessmentReport(lead) || lead.assessment_report_file_id || lead.assessment_report_id || lead.pdf_file_id || lead.latest_report_snapshot_id || lead.pre_assessment_report_url || lead.assessment_report_url || lead.has_pre_assessment_report || lead.report_generated) ? (
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    onClick={() => handleOpenReportPreview(lead)}
+                                    onClick={() => {
+                                      if (hasLeadAssessmentReport(lead) && !lead.assessment_report_file_id && !lead.assessment_report_id && !lead.pdf_file_id && !lead.latest_report_snapshot_id && !lead.pre_assessment_report_url && !lead.has_pre_assessment_report) {
+                                        setAssessmentReportDialog({ open: true, lead });
+                                      } else {
+                                        handleOpenReportPreview(lead);
+                                      }
+                                    }}
                                     className="h-7 px-2 text-xs font-semibold text-emerald-700 border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100 flex items-center gap-1"
-                                    title="View generated Pre-Assessment Report"
+                                    title={hasLeadAssessmentReport(lead) ? "View Client Points Assessment Report" : "View generated Pre-Assessment Report"}
                                   >
                                     <FileText className="w-3 h-3 text-emerald-600" /> View Report
                                   </Button>
@@ -9815,6 +9832,51 @@ _Forwarded via LEAMSS CRM_`;
                         </Button>
                       </div>
                     </Card>
+
+                    {/* Points Calculator Assessment Report Card (from leamss.com/start) */}
+                    {hasLeadAssessmentReport(selectedLead) && (() => {
+                      const rep = normalizeLeadReport(selectedLead);
+                      if (!rep) return null;
+                      return (
+                        <Card className="p-4 bg-gradient-to-br from-emerald-50/70 via-white to-slate-50 border-emerald-200 space-y-3">
+                          <div className="flex items-center justify-between border-b border-emerald-100 pb-2">
+                            <h5 className="font-bold text-slate-900 uppercase tracking-wide text-[11px] flex items-center gap-1.5">
+                              <span className="text-base">{rep.flag}</span> {rep.countryName} Points Assessment Report
+                            </h5>
+                            <Badge className={rep.qualifies ? "bg-emerald-100 text-emerald-800 border-emerald-300 text-[10px] font-semibold" : "bg-amber-100 text-amber-800 border-amber-300 text-[10px] font-semibold"}>
+                              Score: {rep.score}/{rep.maxScore} {rep.unit} ({rep.qualifies ? 'Qualified' : 'Needs Points'})
+                            </Badge>
+                          </div>
+                          <p className="text-xs text-slate-600 line-clamp-2">
+                            {rep.summary}
+                          </p>
+                          <div className="flex items-center justify-between pt-1">
+                            <div className="text-[11px] text-slate-500">
+                              Pass Mark: <span className="font-semibold text-slate-700">{rep.passMark} {rep.unit}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                type="button"
+                                onClick={() => setAssessmentReportDialog({ open: true, lead: selectedLead })}
+                                className="h-7 px-3 text-xs font-semibold bg-[#1b4332] hover:bg-[#143427] text-white gap-1.5 shadow-sm"
+                              >
+                                <Eye className="w-3.5 h-3.5" /> View Report
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                type="button"
+                                onClick={() => printLeadAssessmentReport(selectedLead)}
+                                className="h-7 px-2.5 text-xs font-semibold text-slate-700 bg-white border-slate-300 hover:bg-slate-50 gap-1 shadow-sm"
+                              >
+                                <Download className="w-3.5 h-3.5" /> PDF
+                              </Button>
+                            </div>
+                          </div>
+                        </Card>
+                      );
+                    })()}
 
                     {/* Attached Pre-Assessment Report Card */}
                     <Card className="p-4 bg-white border-slate-200 space-y-3">
@@ -14496,6 +14558,13 @@ _Forwarded via LEAMSS CRM_`;
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Client Points Assessment Report Modal (from leamss.com/start) */}
+      <ClientAssessmentReportModal
+        open={assessmentReportDialog.open}
+        lead={assessmentReportDialog.lead}
+        onClose={() => setAssessmentReportDialog({ open: false, lead: null })}
+      />
 
       {/* ──────────────────────────────────────────────────────────── */}
       {/* QUICK ACTION: CONVERT TO CLIENT MODAL */}
