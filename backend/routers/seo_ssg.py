@@ -14,11 +14,13 @@ from __future__ import annotations
 import os
 import json
 import shutil
+import asyncio
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import HTMLResponse, FileResponse, Response
 from pydantic import BaseModel, Field
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -27,6 +29,7 @@ from core.database import db
 from services.authority_resolver import resolve_authority_sync
 from pymongo import MongoClient
 router = APIRouter(prefix="/seo-ssg", tags=["SEO SSG"])
+public_ssr_router = APIRouter(tags=["SEO SSR Public"])
 SYNC_DB = MongoClient(
     os.environ.get("MONGO_URL", "mongodb://localhost:27017")
 )[os.environ.get("DB_NAME", "leamss")]
@@ -49,6 +52,7 @@ _status: Dict[str, Any] = {
     "sitemap_url_count": None,
     "errors": [],
 }
+_bulk_tasks: set[asyncio.Task] = set()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1308,3 +1312,214 @@ async def on_verified_hook(country_code: str, code: str) -> None:
             })
         except Exception:  # noqa: BLE001
             pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Bulk SSG Rebuild + Live On-Demand SSR Fallback (prevents bulk timeouts & stale builds)
+# ─────────────────────────────────────────────────────────────────────────────
+def _to_utc_ts(dt_val: Any) -> Optional[float]:
+    if dt_val is None:
+        return None
+    if isinstance(dt_val, str):
+        try:
+            dt_val = datetime.fromisoformat(dt_val.replace("Z", "+00:00"))
+        except Exception:
+            return None
+    if not isinstance(dt_val, datetime):
+        return None
+    if dt_val.tzinfo is None:
+        dt_val = dt_val.replace(tzinfo=timezone.utc)
+    return dt_val.timestamp()
+
+
+def _is_file_fresh(target: Path, db_updated_at: Any) -> bool:
+    """Return True if static file exists and is at least as new as db_updated_at."""
+    if not target.is_file():
+        return False
+    db_ts = _to_utc_ts(db_updated_at)
+    if db_ts is None:
+        return True
+    try:
+        return target.stat().st_mtime >= db_ts
+    except OSError:
+        return False
+
+
+async def regenerate_bulk(items: List[Tuple[str, str]], concurrency: int = 8) -> Dict[str, Any]:
+    """Rebuild multiple occupation SSG pages, then each affected country index and sitemap once."""
+    unique_items: List[Tuple[str, str]] = list(
+        dict.fromkeys((str(cc).strip().upper(), str(code).strip()) for cc, code in items if cc and code)
+    )
+    sem = asyncio.Semaphore(max(1, concurrency))
+    rebuilt_count = 0
+    errors: List[str] = []
+    countries_touched = {cc for cc, _ in unique_items if cc in {"AU", "CA", "NZ"}}
+
+    async def _rebuild_one(cc: str, code: str) -> None:
+        nonlocal rebuilt_count
+        async with sem:
+            try:
+                res = await regenerate_one(cc, code)
+                if res:
+                    rebuilt_count += 1
+            except Exception as exc:  # noqa: BLE001
+                if len(errors) < 30:
+                    errors.append(f"{cc}·{code} rebuild error: {str(exc)[:100]}")
+
+    await asyncio.gather(*(_rebuild_one(cc, code) for cc, code in unique_items))
+
+    for cc in sorted(countries_touched):
+        try:
+            await regenerate_country_index(cc)
+        except Exception as exc:  # noqa: BLE001
+            if len(errors) < 30:
+                errors.append(f"{cc} index rebuild error: {str(exc)[:100]}")
+
+    if unique_items:
+        try:
+            await regenerate_sitemap()
+        except Exception as exc:  # noqa: BLE001
+            if len(errors) < 30:
+                errors.append(f"sitemap rebuild error: {str(exc)[:100]}")
+
+    return {"rebuilt_count": rebuilt_count, "errors": errors}
+
+
+def queue_bulk_ssg_rebuild(items: List[Tuple[str, str]]) -> int:
+    """Schedule regenerate_bulk on the running event loop without blocking the HTTP request."""
+    unique_items: List[Tuple[str, str]] = list(
+        dict.fromkeys((str(cc).strip().upper(), str(code).strip()) for cc, code in items if cc and code)
+    )
+    started_at = datetime.now(timezone.utc)
+    _status["bulk_job"] = {
+        "state": "running",
+        "queued_count": len(unique_items),
+        "rebuilt_count": 0,
+        "started_at": started_at.isoformat(),
+        "finished_at": None,
+        "errors": [],
+    }
+
+    async def _runner() -> None:
+        try:
+            res = await regenerate_bulk(unique_items)
+            _status["bulk_job"] = {
+                "state": "completed",
+                "queued_count": len(unique_items),
+                "rebuilt_count": res["rebuilt_count"],
+                "started_at": started_at.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "errors": res["errors"],
+            }
+        except Exception as exc:  # noqa: BLE001
+            _status["bulk_job"] = {
+                "state": "failed",
+                "queued_count": len(unique_items),
+                "rebuilt_count": 0,
+                "started_at": started_at.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "errors": [str(exc)[:200]],
+            }
+
+    task = asyncio.create_task(_runner())
+    _bulk_tasks.add(task)
+    task.add_done_callback(_bulk_tasks.discard)
+    return len(unique_items)
+
+
+@public_ssr_router.get("/atlas")
+async def serve_atlas_hub_ssr():
+    target = ATLAS_OUT / "index.html"
+    latest = await db["occupation_master"].find_one(
+        {"status": "verified"}, {"_id": 0, "updated_at": 1}, sort=[("updated_at", -1)]
+    )
+    if _is_file_fresh(target, (latest or {}).get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_atlas_hub_html()
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/au/industry/{slug}")
+async def serve_atlas_industry_ssr(slug: str):
+    target = ATLAS_OUT / "au" / "industry" / slug / "index.html"
+    if target.is_file():
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_industry_hub_html(slug)
+    if not html:
+        raise HTTPException(status_code=404, detail="Industry not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/au/state/{slug}")
+async def serve_atlas_state_ssr(slug: str):
+    state = await db["au_states_master"].find_one(
+        {"$or": [{"slug": slug}, {"state_code": slug.upper()}]},
+        {"_id": 0, "state_code": 1, "slug": 1, "last_updated_at": 1},
+    )
+    if not state:
+        raise HTTPException(status_code=404, detail="State not found")
+    canonical_slug = state.get("slug") or slug.lower()
+    target = ATLAS_OUT / "au" / "state" / canonical_slug / "index.html"
+    if _is_file_fresh(target, state.get("last_updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_state_html(state["state_code"])
+    if not html:
+        raise HTTPException(status_code=404, detail="State not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/{country}")
+async def serve_atlas_country_or_asset(country: str):
+    static_asset = ATLAS_OUT / country
+    if "/" not in country and "." in country and static_asset.is_file():
+        return FileResponse(static_asset)
+    cc = (country or "").strip().upper()
+    if cc not in {"AU", "CA", "NZ"}:
+        raise HTTPException(status_code=404, detail="Unknown country")
+    target = ATLAS_OUT / cc.lower() / "index.html"
+    latest = await db["occupation_master"].find_one(
+        {"country_code": cc, "status": "verified"},
+        {"_id": 0, "updated_at": 1},
+        sort=[("updated_at", -1)],
+    )
+    if _is_file_fresh(target, (latest or {}).get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_country_index_html(cc)
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/{country}/{code}")
+async def serve_atlas_occupation_ssr(country: str, code: str):
+    cc = (country or "").strip().upper()
+    if cc not in {"AU", "CA", "NZ"}:
+        raise HTTPException(status_code=404, detail="Unknown country")
+    clean_code = (code or "").strip()
+    doc = await db["occupation_master"].find_one(
+        {"country_code": cc, "code": clean_code, "status": "verified"},
+        {"_id": 0, "updated_at": 1},
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Occupation not found")
+    target = ATLAS_OUT / cc.lower() / clean_code / "index.html"
+    if _is_file_fresh(target, doc.get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_occupation_html(cc, clean_code)
+    if not html:
+        raise HTTPException(status_code=404, detail="Occupation not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/sitemap.xml")
+async def serve_sitemap_ssr():
+    target = FRONTEND_PUBLIC / "sitemap.xml"
+    latest = await db["occupation_master"].find_one(
+        {"status": "verified"}, {"_id": 0, "updated_at": 1}, sort=[("updated_at", -1)]
+    )
+    if not _is_file_fresh(target, (latest or {}).get("updated_at")):
+        await regenerate_sitemap()
+    return Response(content=target.read_text(encoding="utf-8"), media_type="application/xml")
