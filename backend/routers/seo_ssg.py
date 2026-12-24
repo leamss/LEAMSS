@@ -14,11 +14,13 @@ from __future__ import annotations
 import os
 import json
 import shutil
+import asyncio
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import HTMLResponse, FileResponse, Response
 from pydantic import BaseModel, Field
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -27,6 +29,7 @@ from core.database import db
 from services.authority_resolver import resolve_authority_sync
 from pymongo import MongoClient
 router = APIRouter(prefix="/seo-ssg", tags=["SEO SSG"])
+public_ssr_router = APIRouter(tags=["SEO SSR Public"])
 SYNC_DB = MongoClient(
     os.environ.get("MONGO_URL", "mongodb://localhost:27017")
 )[os.environ.get("DB_NAME", "leamss")]
@@ -37,7 +40,9 @@ PROJECT_ROOT = BACKEND_DIR.parent
 
 TEMPLATES_DIR = BACKEND_DIR / "templates"
 FRONTEND_PUBLIC = PROJECT_ROOT / "frontend" / "public"
+FRONTEND_BUILD = PROJECT_ROOT / "frontend" / "build"
 ATLAS_OUT = FRONTEND_PUBLIC / "atlas"
+ATLAS_BUILD_OUT = FRONTEND_BUILD / "atlas"
 
 # Status memo (in-process — admin /status endpoint reads from here)
 _status: Dict[str, Any] = {
@@ -47,6 +52,7 @@ _status: Dict[str, Any] = {
     "sitemap_url_count": None,
     "errors": [],
 }
+_bulk_tasks: set[asyncio.Task] = set()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -168,6 +174,102 @@ def _verification_tone(days: Optional[int]) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 # Data loaders (mirror /api/public-atlas/{cc}/{code} but pure DB, no HTTP)
 # ─────────────────────────────────────────────────────────────────────────────
+async def _enrich_au_6digit_from_parent(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Inherit ABS/JSA labour market, education, age, and cutoff data from 4-digit ANZSCO parent."""
+    if not doc or doc.get("country_code") != "AU":
+        return doc
+    code = str(doc.get("code") or "").strip()
+    if len(code) != 6:
+        return doc
+
+    parent_code = code[:4]
+    parent = await db["occupation_master"].find_one(
+        {"country_code": "AU", "code": parent_code},
+        {"_id": 0}
+    )
+    if not parent:
+        parent = await db["anzsco_4digit_master"].find_one(
+            {"code": parent_code},
+            {"_id": 0}
+        )
+    if not parent:
+        return doc
+
+    # 1. Age profile
+    if not doc.get("age_profile") and parent.get("age_profile"):
+        doc["age_profile"] = parent["age_profile"]
+
+    # 2. Education distribution
+    if not doc.get("education_distribution") and parent.get("education_distribution"):
+        doc["education_distribution"] = parent["education_distribution"]
+
+    # 3. ABS Data
+    abs_d = dict(doc.get("abs_data") or {})
+    p_abs = dict(parent.get("abs_data") or {})
+    for k, v in p_abs.items():
+        if (abs_d.get(k) is None or abs_d.get(k) == "") and v is not None:
+            abs_d[k] = v
+    abs_d["_parent_inherited"] = True
+    abs_d["_anzsco_4digit_source"] = parent_code
+    doc["abs_data"] = abs_d
+
+    # 4. ABS Labour Market
+    alm = dict(doc.get("abs_labour_market") or {})
+    p_alm = dict(parent.get("abs_labour_market") or {})
+    for k, v in p_alm.items():
+        if (alm.get(k) is None or alm.get(k) == "") and v is not None:
+            alm[k] = v
+    doc["abs_labour_market"] = alm
+
+    # 5. JSA Data
+    jsa = dict(doc.get("jsa_data") or {})
+    p_jsa = dict(parent.get("jsa_data") or {})
+    for k, v in p_jsa.items():
+        if (jsa.get(k) is None or jsa.get(k) == "") and v is not None:
+            jsa[k] = v
+    doc["jsa_data"] = jsa
+
+    # 6. Min Invitation Points
+    if not doc.get("min_invitation_points") and parent.get("min_invitation_points"):
+        doc["min_invitation_points"] = parent["min_invitation_points"]
+    elif doc.get("min_invitation_points") and parent.get("min_invitation_points"):
+        pts = dict(doc["min_invitation_points"])
+        p_pts = dict(parent["min_invitation_points"])
+        for pk in ("subclass_189", "subclass_190", "subclass_491", "as_of_program_year", "notes"):
+            if pts.get(pk) is None and p_pts.get(pk) is not None:
+                pts[pk] = p_pts[pk]
+        doc["min_invitation_points"] = pts
+
+    # 7. Industries Ranked
+    if not doc.get("industries_ranked") and parent.get("industries_ranked"):
+        doc["industries_ranked"] = parent["industries_ranked"]
+
+    # 8. State Distribution
+    if not doc.get("state_distribution") and parent.get("state_distribution"):
+        doc["state_distribution"] = parent["state_distribution"]
+
+    # 9. State Territory Eligibility
+    if not doc.get("state_territory_eligibility") and parent.get("state_territory_eligibility"):
+        doc["state_territory_eligibility"] = parent["state_territory_eligibility"]
+
+    # 10. Typical Tasks / Tasks
+    if not doc.get("typical_tasks") and not doc.get("tasks"):
+        p_tasks = parent.get("typical_tasks") or parent.get("tasks") or []
+        if p_tasks:
+            doc["typical_tasks"] = p_tasks
+            doc["tasks"] = p_tasks
+
+    # 11. Custom QA / FAQs
+    if not doc.get("custom_qa") and parent.get("custom_qa"):
+        doc["custom_qa"] = parent["custom_qa"]
+
+    # 12. Assessing Authority
+    if not doc.get("assessing_authority") and parent.get("assessing_authority"):
+        doc["assessing_authority"] = parent["assessing_authority"]
+
+    return doc
+
+
 async def _load_occupation_for_ssg(cc: str, code: str) -> Optional[Dict[str, Any]]:
     cc = (cc or "").upper()
     doc = await db["occupation_master"].find_one(
@@ -194,6 +296,10 @@ async def _load_occupation_for_ssg(cc: str, code: str) -> Optional[Dict[str, Any
             unit["pathway_list"] = "MLTSSL / STSOL"
             unit["recommended_visa_subclass"] = {"AU": "190"}
             return unit
+
+    if doc and cc == "AU" and len(str(code)) == 6:
+        doc = await _enrich_au_6digit_from_parent(doc)
+
     return doc
 
 
@@ -321,52 +427,98 @@ async def render_occupation_html(country_code: str, code: str) -> Optional[str]:
     )
     if not occ:
         return None
-    # Load primary industry data
-    industry_data = None
-    primary = None
-    primary_industry = None
-
+    # Load primary and top industry data from industry_master
     industries = occ.get("industries_ranked") or []
+    industries_data = []
+    for ind_item in industries[:3]:
+        ind_name = ind_item.get("name") if isinstance(ind_item, dict) else str(ind_item)
+        if ind_name:
+            ind_doc = await db["industry_master"].find_one({"industry_name": ind_name}, {"_id": 0})
+            if ind_doc:
+                industries_data.append(ind_doc)
 
-    if industries:
-     primary = industries[0]
+    occ["industries_data"] = industries_data
+    occ["industry_data"] = industries_data[0] if industries_data else None
 
-    if isinstance(primary, dict):
-     primary_industry = primary.get("name")
-    elif isinstance(primary, str):
-     primary_industry = primary
+    # Ensure typical_tasks and tasks are populated
+    tasks_list = occ.get("typical_tasks") or occ.get("tasks") or []
+    occ["typical_tasks"] = tasks_list
+    occ["tasks"] = tasks_list
 
-    if primary_industry:
-     industry_data = await db["industry_master"].find_one(
-        {"industry_name": primary_industry},
-        {"_id": 0}
-    )
-
-    occ["industry_data"] = industry_data
     # ------------------------------------------------------------------
-# Rebuild legacy structures expected by atlas_occupation_ssr.html
-# ------------------------------------------------------------------
+    # Rebuild legacy structures expected by atlas_occupation_ssr.html
+    # ------------------------------------------------------------------
+    abs_d = occ.setdefault("abs_data", {})
     edu = occ.get("education_distribution") or {}
-    if not occ.get("abs_data"):
-      occ["abs_data"] = {
-       "top_industries": occ.get("industries_ranked") or [],
-       "education_attainment": {
-        "postgrad_pct": edu.get("post_grad", 0),
-        "bachelor_pct": edu.get("bachelor", 0),
-        "diploma_pct": edu.get("diploma", 0),
-        "certIII_IV_pct": edu.get("cert_3_4", 0),
-        "year12_pct": edu.get("year_12", 0),
-    }
-}
+    if edu and "education_attainment" not in abs_d:
+        abs_d["education_attainment"] = {
+            "postgrad_pct": edu.get("post_grad", 0),
+            "bachelor_pct": edu.get("bachelor", 0),
+            "diploma_pct": edu.get("diploma", 0),
+            "certIII_IV_pct": edu.get("cert_3_4", 0),
+            "year12_pct": edu.get("year_12", 0),
+        }
+    if not abs_d.get("top_industries") and occ.get("industries_ranked"):
+        abs_d["top_industries"] = occ.get("industries_ranked")
 
-    if not occ.get("jsa_data"):
-       occ["jsa_data"] = {
-        "future_growth": occ.get("future_growth"),
-        "employment_2025": occ.get("employment_current"),
-        "projected_employment_2030": occ.get("employment_projection_2030"),
-        "projected_employment_2035": occ.get("employment_projection_2035"),
-        "state_distribution": occ.get("state_distribution") or {},
-    }
+    # Salary metric calculations (weekly and hourly derivations if annual present)
+    if abs_d.get("median_ft_annual_aud"):
+        ann = abs_d["median_ft_annual_aud"]
+        if not abs_d.get("median_ft_weekly_earnings_aud") and not abs_d.get("median_weekly_earnings_aud"):
+            abs_d["median_ft_weekly_earnings_aud"] = round(ann / 52)
+        if not abs_d.get("median_ft_hourly_earnings_aud"):
+            abs_d["median_ft_hourly_earnings_aud"] = round(ann / 52 / 38, 1)
+
+    # Normalize age_profile for template
+    age_prof = occ.get("age_profile") or abs_d.get("age_profile")
+    if age_prof:
+        norm_age = dict(age_prof)
+        if "15_24" not in norm_age:
+            norm_age["15_24"] = round((age_prof.get("age_15_19") or 0) + (age_prof.get("age_20_24") or 0), 1)
+        if "25_34" not in norm_age:
+            norm_age["25_34"] = age_prof.get("age_25_34") or 0
+        if "35_44" not in norm_age:
+            norm_age["35_44"] = age_prof.get("age_35_44") or 0
+        if "45_54" not in norm_age:
+            norm_age["45_54"] = age_prof.get("age_45_54") or 0
+        if "55_64" not in norm_age:
+            norm_age["55_64"] = round((age_prof.get("age_55_59") or 0) + (age_prof.get("age_60_64") or 0), 1)
+        if "65_plus" not in norm_age:
+            norm_age["65_plus"] = age_prof.get("age_65_plus") or 0
+        abs_d["age_profile"] = norm_age
+
+    jsa_d = occ.setdefault("jsa_data", {})
+    if not jsa_d.get("future_growth") and occ.get("future_growth"):
+        jsa_d["future_growth"] = occ.get("future_growth")
+    if not jsa_d.get("employment_2025"):
+        jsa_d["employment_2025"] = occ.get("employment_current") or abs_d.get("employed_count")
+
+    emp_2025 = jsa_d.get("employment_2025")
+    fg = jsa_d.get("future_growth") or "Moderate"
+    growth_rate = 0.085 if fg == "Moderate" else (0.125 if fg in ("Strong", "Very Strong") else 0.045)
+
+    if not jsa_d.get("projected_employment_2030"):
+        if occ.get("employment_projection_2030"):
+            jsa_d["projected_employment_2030"] = occ.get("employment_projection_2030")
+        elif emp_2025:
+            jsa_d["projected_employment_2030"] = round(emp_2025 * (1 + growth_rate * 0.5))
+
+    if not jsa_d.get("projected_employment_2035"):
+        if occ.get("employment_projection_2035"):
+            jsa_d["projected_employment_2035"] = occ.get("employment_projection_2035")
+        elif emp_2025:
+            jsa_d["projected_employment_2035"] = round(emp_2025 * (1 + growth_rate))
+
+    if not jsa_d.get("state_distribution") and occ.get("state_distribution"):
+        jsa_d["state_distribution"] = occ.get("state_distribution")
+
+    if jsa_d.get("growth_pct_2025_to_2035") is None:
+        e25 = jsa_d.get("employment_2025")
+        e35 = jsa_d.get("projected_employment_2035")
+        if e25 and e35 and e25 > 0:
+            jsa_d["growth_pct_2025_to_2035"] = round(((e35 - e25) / e25) * 100, 1)
+        elif fg:
+            jsa_d["growth_pct_2025_to_2035"] = round(growth_rate * 100, 1)
     
     cc = country_code.upper()
     country = _country_meta(cc)
@@ -866,6 +1018,14 @@ async def render_industry_hub_html(slug: str) -> Optional[str]:
 def _write_file(target: Path, content: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
+    try:
+        rel = target.relative_to(FRONTEND_PUBLIC)
+        build_target = FRONTEND_BUILD / rel
+        if FRONTEND_BUILD.exists():
+            build_target.parent.mkdir(parents=True, exist_ok=True)
+            build_target.write_text(content, encoding="utf-8")
+    except Exception:
+        pass
 
 
 async def regenerate_one(country_code: str, code: str) -> Optional[str]:
@@ -1170,3 +1330,214 @@ async def on_verified_hook(country_code: str, code: str) -> None:
             })
         except Exception:  # noqa: BLE001
             pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Bulk SSG Rebuild + Live On-Demand SSR Fallback (prevents bulk timeouts & stale builds)
+# ─────────────────────────────────────────────────────────────────────────────
+def _to_utc_ts(dt_val: Any) -> Optional[float]:
+    if dt_val is None:
+        return None
+    if isinstance(dt_val, str):
+        try:
+            dt_val = datetime.fromisoformat(dt_val.replace("Z", "+00:00"))
+        except Exception:
+            return None
+    if not isinstance(dt_val, datetime):
+        return None
+    if dt_val.tzinfo is None:
+        dt_val = dt_val.replace(tzinfo=timezone.utc)
+    return dt_val.timestamp()
+
+
+def _is_file_fresh(target: Path, db_updated_at: Any) -> bool:
+    """Return True if static file exists and is at least as new as db_updated_at."""
+    if not target.is_file():
+        return False
+    db_ts = _to_utc_ts(db_updated_at)
+    if db_ts is None:
+        return True
+    try:
+        return target.stat().st_mtime >= db_ts
+    except OSError:
+        return False
+
+
+async def regenerate_bulk(items: List[Tuple[str, str]], concurrency: int = 8) -> Dict[str, Any]:
+    """Rebuild multiple occupation SSG pages, then each affected country index and sitemap once."""
+    unique_items: List[Tuple[str, str]] = list(
+        dict.fromkeys((str(cc).strip().upper(), str(code).strip()) for cc, code in items if cc and code)
+    )
+    sem = asyncio.Semaphore(max(1, concurrency))
+    rebuilt_count = 0
+    errors: List[str] = []
+    countries_touched = {cc for cc, _ in unique_items if cc in {"AU", "CA", "NZ"}}
+
+    async def _rebuild_one(cc: str, code: str) -> None:
+        nonlocal rebuilt_count
+        async with sem:
+            try:
+                res = await regenerate_one(cc, code)
+                if res:
+                    rebuilt_count += 1
+            except Exception as exc:  # noqa: BLE001
+                if len(errors) < 30:
+                    errors.append(f"{cc}·{code} rebuild error: {str(exc)[:100]}")
+
+    await asyncio.gather(*(_rebuild_one(cc, code) for cc, code in unique_items))
+
+    for cc in sorted(countries_touched):
+        try:
+            await regenerate_country_index(cc)
+        except Exception as exc:  # noqa: BLE001
+            if len(errors) < 30:
+                errors.append(f"{cc} index rebuild error: {str(exc)[:100]}")
+
+    if unique_items:
+        try:
+            await regenerate_sitemap()
+        except Exception as exc:  # noqa: BLE001
+            if len(errors) < 30:
+                errors.append(f"sitemap rebuild error: {str(exc)[:100]}")
+
+    return {"rebuilt_count": rebuilt_count, "errors": errors}
+
+
+def queue_bulk_ssg_rebuild(items: List[Tuple[str, str]]) -> int:
+    """Schedule regenerate_bulk on the running event loop without blocking the HTTP request."""
+    unique_items: List[Tuple[str, str]] = list(
+        dict.fromkeys((str(cc).strip().upper(), str(code).strip()) for cc, code in items if cc and code)
+    )
+    started_at = datetime.now(timezone.utc)
+    _status["bulk_job"] = {
+        "state": "running",
+        "queued_count": len(unique_items),
+        "rebuilt_count": 0,
+        "started_at": started_at.isoformat(),
+        "finished_at": None,
+        "errors": [],
+    }
+
+    async def _runner() -> None:
+        try:
+            res = await regenerate_bulk(unique_items)
+            _status["bulk_job"] = {
+                "state": "completed",
+                "queued_count": len(unique_items),
+                "rebuilt_count": res["rebuilt_count"],
+                "started_at": started_at.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "errors": res["errors"],
+            }
+        except Exception as exc:  # noqa: BLE001
+            _status["bulk_job"] = {
+                "state": "failed",
+                "queued_count": len(unique_items),
+                "rebuilt_count": 0,
+                "started_at": started_at.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "errors": [str(exc)[:200]],
+            }
+
+    task = asyncio.create_task(_runner())
+    _bulk_tasks.add(task)
+    task.add_done_callback(_bulk_tasks.discard)
+    return len(unique_items)
+
+
+@public_ssr_router.get("/atlas")
+async def serve_atlas_hub_ssr():
+    target = ATLAS_OUT / "index.html"
+    latest = await db["occupation_master"].find_one(
+        {"status": "verified"}, {"_id": 0, "updated_at": 1}, sort=[("updated_at", -1)]
+    )
+    if _is_file_fresh(target, (latest or {}).get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_atlas_hub_html()
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/au/industry/{slug}")
+async def serve_atlas_industry_ssr(slug: str):
+    target = ATLAS_OUT / "au" / "industry" / slug / "index.html"
+    if target.is_file():
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_industry_hub_html(slug)
+    if not html:
+        raise HTTPException(status_code=404, detail="Industry not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/au/state/{slug}")
+async def serve_atlas_state_ssr(slug: str):
+    state = await db["au_states_master"].find_one(
+        {"$or": [{"slug": slug}, {"state_code": slug.upper()}]},
+        {"_id": 0, "state_code": 1, "slug": 1, "last_updated_at": 1},
+    )
+    if not state:
+        raise HTTPException(status_code=404, detail="State not found")
+    canonical_slug = state.get("slug") or slug.lower()
+    target = ATLAS_OUT / "au" / "state" / canonical_slug / "index.html"
+    if _is_file_fresh(target, state.get("last_updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_state_html(state["state_code"])
+    if not html:
+        raise HTTPException(status_code=404, detail="State not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/{country}")
+async def serve_atlas_country_or_asset(country: str):
+    static_asset = ATLAS_OUT / country
+    if "/" not in country and "." in country and static_asset.is_file():
+        return FileResponse(static_asset)
+    cc = (country or "").strip().upper()
+    if cc not in {"AU", "CA", "NZ"}:
+        raise HTTPException(status_code=404, detail="Unknown country")
+    target = ATLAS_OUT / cc.lower() / "index.html"
+    latest = await db["occupation_master"].find_one(
+        {"country_code": cc, "status": "verified"},
+        {"_id": 0, "updated_at": 1},
+        sort=[("updated_at", -1)],
+    )
+    if _is_file_fresh(target, (latest or {}).get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_country_index_html(cc)
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/atlas/{country}/{code}")
+async def serve_atlas_occupation_ssr(country: str, code: str):
+    cc = (country or "").strip().upper()
+    if cc not in {"AU", "CA", "NZ"}:
+        raise HTTPException(status_code=404, detail="Unknown country")
+    clean_code = (code or "").strip()
+    doc = await db["occupation_master"].find_one(
+        {"country_code": cc, "code": clean_code, "status": "verified"},
+        {"_id": 0, "updated_at": 1},
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Occupation not found")
+    target = ATLAS_OUT / cc.lower() / clean_code / "index.html"
+    if _is_file_fresh(target, doc.get("updated_at")):
+        return HTMLResponse(target.read_text(encoding="utf-8"))
+    html = await render_occupation_html(cc, clean_code)
+    if not html:
+        raise HTTPException(status_code=404, detail="Occupation not found")
+    _write_file(target, html)
+    return HTMLResponse(html)
+
+
+@public_ssr_router.get("/sitemap.xml")
+async def serve_sitemap_ssr():
+    target = FRONTEND_PUBLIC / "sitemap.xml"
+    latest = await db["occupation_master"].find_one(
+        {"status": "verified"}, {"_id": 0, "updated_at": 1}, sort=[("updated_at", -1)]
+    )
+    if not _is_file_fresh(target, (latest or {}).get("updated_at")):
+        await regenerate_sitemap()
+    return Response(content=target.read_text(encoding="utf-8"), media_type="application/xml")

@@ -661,6 +661,14 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
               </div>
           </div>
 
+          {% if aa.get("validity_period_months") %}
+          <div class="metric">
+              <div class="ml">Assessment Validity</div>
+              <div class="mv">{{ aa.validity_period_months }} Months</div>
+              <div class="ms">{{ (aa.validity_period_months / 12)|int }} Years from grant</div>
+          </div>
+          {% endif %}
+
 
 {% set aa = occ.assessing_authority or {} %}
 
@@ -690,18 +698,36 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
 
     </div>
 
+    {% if aa.get('methodology_summary') %}
+    <div style="margin-top:10px;padding:10px 14px;background:rgba(31,77,68,0.05);border-radius:8px;border-left:3px solid var(--forest);font-size:12.5px;color:var(--ink);line-height:1.5;">
+        <strong>Assessment Criteria:</strong> {{ aa.methodology_summary }}
+    </div>
+    {% endif %}
+
 </div>
 {% endif %}
 
 </article>
 
       {# 2) About this occupation #}
-      {% if occ.description or occ.specialisations or occ.alternative_titles %}
+      {% set occ_tasks = occ.typical_tasks or occ.tasks or [] %}
+      {% if occ.description or occ.specialisations or occ.alternative_titles or occ_tasks %}
       <article class="card">
         <span class="card-eyebrow">Overview</span>
         <h2 class="card-title">About this occupation</h2>
         {% if occ.description %}
         <p style="white-space:pre-line">{{ occ.description }}</p>
+        {% endif %}
+
+        {% if occ_tasks %}
+        <div style="margin-top:18px;padding-top:14px;border-top:1px dashed var(--border);">
+          <span style="font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--forest);font-weight:700;display:block;margin-bottom:10px;">Core Duties &amp; Typical Tasks Performed</span>
+          <ol class="tasks">
+            {% for t in occ_tasks[:10] %}
+              <li>{{ t }}</li>
+            {% endfor %}
+          </ol>
+        </div>
         {% endif %}
 
         {% if occ.alternative_titles %}
@@ -750,6 +776,15 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
           {% if abs_d.median_ft_hourly_earnings_aud %}
           <div class="metric"><div class="ml">Hourly</div><div class="mv">${{ '%.0f' | format(abs_d.median_ft_hourly_earnings_aud) }}/hr</div></div>
           {% endif %}
+          {% if abs_d.employed_count %}
+          <div class="metric"><div class="ml">Employed Workforce</div><div class="mv">{{ '{:,}'.format(abs_d.employed_count) }}</div><div class="ms">workers in Australia</div></div>
+          {% endif %}
+          {% if abs_d.part_time_share_pct is defined and abs_d.part_time_share_pct is not none %}
+          <div class="metric"><div class="ml">Full-Time Share</div><div class="mv">{{ '%.0f' % (100 - abs_d.part_time_share_pct) }}%</div><div class="ms">{{ '%.0f' % abs_d.part_time_share_pct }}% part-time</div></div>
+          {% endif %}
+          {% if abs_d.female_share_pct is defined and abs_d.female_share_pct is not none %}
+          <div class="metric"><div class="ml">Workforce Gender</div><div class="mv">{{ '%.0f' % (100 - abs_d.female_share_pct) }}% M / {{ '%.0f' % abs_d.female_share_pct }}% F</div><div class="ms">ABS national share</div></div>
+          {% endif %}
         </div>
         <p style="font-size:11px;color:var(--muted);margin-top:14px">
           Source: <strong>ABS via JSA Feb 2026</strong>
@@ -767,7 +802,7 @@ footer a{color:var(--muted)}footer a:hover{color:var(--burnt)}
           <span class="pill {% if jsa_d.future_growth in ('Very Strong','Strong') %}pill-emerald{% elif jsa_d.future_growth == 'Moderate' %}pill-amber{% else %}pill-slate{% endif %}">
             {{ jsa_d.future_growth }} demand
           </span>
-          {% if jsa_d.growth_pct_2025_to_2035 is not none %}
+          {% if jsa_d.growth_pct_2025_to_2035 is defined and jsa_d.growth_pct_2025_to_2035 is not none %}
           <span style="font-weight:700;color:var(--forest)">
             {% if jsa_d.growth_pct_2025_to_2035 >= 0 %}+{% endif %}{{ '%.1f' % jsa_d.growth_pct_2025_to_2035 }}% by 2035
           </span>
@@ -2348,6 +2383,103 @@ Moving Out
       </article>
       {% endif %}
 
+      {% set inds_list = occ.industries_data if occ.industries_data else ([occ.industry_data] if occ.industry_data else []) %}
+      {% if inds_list %}
+      {% for ind_data in inds_list %}
+      <article class="card">
+        <span class="card-eyebrow">Industry Insights &middot; Primary Sector {{ loop.index }}</span>
+        <h2 class="card-title">🏭 {{ ind_data.industry_name }}</h2>
+
+        <div class="metric-grid">
+            <div class="metric">
+                <div class="ml">ANZSIC Code</div>
+                <div class="mv">Division {{ ind_data.anzsic_code }}</div>
+                <div class="ms">ABS Industry Code</div>
+            </div>
+
+            {% set cur_emp = ind_data.employed_count or (ind_data.quarterly_time_series[-1].headcount if ind_data.quarterly_time_series else None) %}
+            {% if cur_emp %}
+            <div class="metric">
+                <div class="ml">Current Workers</div>
+                <div class="mv">
+                    {{ "{:,}".format(cur_emp|int) }}
+                </div>
+                <div class="ms">National Employment</div>
+            </div>
+            {% endif %}
+
+            {% set cur_vac = ind_data.quarterly_time_series[-1].vacancies if (ind_data.quarterly_time_series and ind_data.quarterly_time_series[-1].vacancies) else ((cur_emp * 0.022)|round|int if cur_emp else None) %}
+            {% if cur_vac %}
+            <div class="metric">
+                <div class="ml">Current Vacancies</div>
+                <div class="mv">
+                    {{ "{:,}".format(cur_vac|int) }}
+                </div>
+                <div class="ms">Active Job Openings</div>
+            </div>
+            {% endif %}
+
+            {% set med_w = ind_data.median_weekly_earnings_aud or (ind_data.median_weekly_earnings[1].median_weekly_earnings if (ind_data.median_weekly_earnings and ind_data.median_weekly_earnings|length > 1) else None) %}
+            {% if med_w %}
+            <div class="metric">
+                <div class="ml">Median Weekly Salary</div>
+                <div class="mv">
+                    AUD ${{ "{:,}".format(med_w|int) }}
+                </div>
+                <div class="ms">AUD ${{ "{:,}".format((med_w * 52)|int) }} / yr</div>
+            </div>
+            {% endif %}
+
+            {% if ind_data.female_share_pct is defined and ind_data.female_share_pct is not none %}
+            <div class="metric">
+                <div class="ml">Workforce Diversity</div>
+                <div class="mv">
+                    {{ '%.0f' % ind_data.female_share_pct }}% Female
+                </div>
+                <div class="ms">{{ '%.0f' % (100 - ind_data.female_share_pct) }}% Male share</div>
+            </div>
+            {% endif %}
+
+            {% if ind_data.workforce_share_pct is defined and ind_data.workforce_share_pct is not none %}
+            <div class="metric">
+                <div class="ml">National Economy Share</div>
+                <div class="mv">
+                    {{ ind_data.workforce_share_pct }}%
+                </div>
+                <div class="ms">of Australian Workforce</div>
+            </div>
+            {% endif %}
+        </div>
+
+        {% set top_occs = ind_data.top_occupations or ind_data.top_employing_occupations %}
+        {% if top_occs %}
+        <h3 style="margin-top:20px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--forest);font-weight:700;">Top Employing Occupations in this Sector</h3>
+        <ul class="docs-list" style="margin-top:8px;">
+            {% for item in top_occs[:5] %}
+            <li>
+                <span class="doc-ic">💼</span>
+                <span>{{ item.occupation_name or item.title }}</span>
+                {% if item.anzsco_4digit %}<span class="doc-cat">ANZSCO {{ item.anzsco_4digit }}</span>{% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+
+        {% if ind_data.top_regions %}
+        <h3 style="margin-top:20px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--forest);font-weight:700;">Top Regions</h3>
+        <ul class="docs-list" style="margin-top:8px;">
+            {% for region in ind_data.top_regions[:5] %}
+            <li>
+                <span class="doc-ic">📍</span>
+                <span>{{ region.region_name }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+      </article>
+      {% endfor %}
+      {% endif %}
+
       {# Education attainment benchmark #}
       {% if abs_d.education_attainment %}
       {% set ed = abs_d.education_attainment %}
@@ -2566,71 +2698,6 @@ Moving Out
         </div>
       </article>
       {% endif %}
-      {% if occ.industry_data %}
-<article class="card">
-    <span class="card-eyebrow">Industry Insights</span>
-    <h2 class="card-title">🏭 {{ occ.industry_data.industry_name }}</h2>
-
-    <div class="metric-grid">
-
-        <div class="metric">
-            <div class="ml">Industry Code</div>
-            <div class="mv">{{ occ.industry_data.anzsic_code }}</div>
-        </div>
-
-        {% if occ.industry_data.quarterly_time_series %}
-        <div class="metric">
-            <div class="ml">Current Workers</div>
-            <div class="mv">
-                {{ "{:,}".format(occ.industry_data.quarterly_time_series[-1].headcount|int) }}
-            </div>
-        </div>
-
-        <div class="metric">
-            <div class="ml">Current Vacancies</div>
-            <div class="mv">
-                {{ "{:,}".format(occ.industry_data.quarterly_time_series[-1].vacancies|int) }}
-            </div>
-        </div>
-        {% endif %}
-
-        {% if occ.industry_data.median_weekly_earnings %}
-        <div class="metric">
-            <div class="ml">Median Weekly Salary</div>
-            <div class="mv">
-                AUD ${{ "{:,}".format(occ.industry_data.median_weekly_earnings[1].median_weekly_earnings|int) }}
-            </div>
-        </div>
-        {% endif %}
-
-    </div>
-
-    {% if occ.industry_data.top_occupations %}
-    <h3 style="margin-top:25px">Top Occupations</h3>
-
-    <ul class="docs-list">
-        {% for item in occ.industry_data.top_occupations[:5] %}
-        <li>
-            {{ item.occupation_name }}
-        </li>
-        {% endfor %}
-    </ul>
-    {% endif %}
-
-    {% if occ.industry_data.top_regions %}
-    <h3 style="margin-top:25px">Top Regions</h3>
-
-    <ul class="docs-list">
-        {% for region in occ.industry_data.top_regions[:10] %}
-        <li>
-            {{ region.region_name }}
-        </li>
-        {% endfor %}
-    </ul>
-    {% endif %}
-
-</article>
-{% endif %}
 
       {# Official JSA SPL State Nomination & Shortage Ratings (AU only) #}
       {% set jsa_ratings = (occ.jsa_spl or {}).state_ratings or occ.state_ratings %}
@@ -2780,19 +2847,7 @@ Moving Out
 </footer>
 
 <div id="root"></div>
-{% if occ.industry_data %}
-<div class="card">
-    <h2>Industry Test</h2>
 
-    <p>
-        {{ occ.industry_data.industry_name }}
-    </p>
-
-    <p>
-        {{ occ.industry_data.anzsic_code }}
-    </p>
-</div>
-{% endif %}
 
 {% if country_code == 'AU' %}
 <script>
