@@ -978,31 +978,36 @@ async def get_single_occupation(country: str, code: str):
     if country == "AU" and len(code) == 6:
         from routers.seo_ssg import _enrich_au_6digit_from_parent
         d = await _enrich_au_6digit_from_parent(d)
-        # ---------------------------------------------------------
+
+    # ---------------------------------------------------------
     # Load Industry Information
     # ---------------------------------------------------------
-    industry_data = None
+    industries = d.get("industries_ranked") or []
+    industries_data = []
+    for ind_item in industries[:3]:
+        ind_name = ind_item.get("name") if isinstance(ind_item, dict) else str(ind_item)
+        if ind_name:
+            ind_doc = await db["industry_master"].find_one({"industry_name": ind_name}, {"_id": 0})
+            if ind_doc:
+                industries_data.append(ind_doc)
 
-    if d.get("industries_ranked"):
-
-        primary_industry = d["industries_ranked"][0]
-
-        industry_data = await db["industry_master"].find_one(
-            {
-                "industry_name": primary_industry
-            },
-            {
-                "_id": 0
-            }
-        )
+    industry_data = industries_data[0] if industries_data else None
 
     # Phase 19.7 — resolve assessing_authority via FK + overrides (back-compat shape)
     from services.authority_resolver import resolve_authority
     d["assessing_authority"] = await resolve_authority(db, d)
 
+    # Ensure typical_tasks / tasks are attached
+    tasks_list = d.get("typical_tasks") or d.get("tasks") or []
+    d["typical_tasks"] = tasks_list
+    d["tasks"] = tasks_list
+
     cm = _country_meta(country)
     safe = _safe_doc(d)
     safe["industry_data"] = industry_data
+    safe["industries_data"] = industries_data
+    safe["typical_tasks"] = tasks_list
+    safe["tasks"] = tasks_list
     faqs = _build_occupation_faqs(country, d, cm)
 
     # Similar codes — same minor_group (3 chars) or major_group (1-2 chars)
