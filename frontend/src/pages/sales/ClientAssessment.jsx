@@ -489,7 +489,7 @@ export default function ClientAssessment() {
         </Card>
 
         {/* Navigation */}
-        {step < 8 && (
+        {step < 8 ? (
           <div className="flex justify-between" data-testid="step-nav">
             <Button variant="outline" onClick={goBack} disabled={step === 1} data-testid="back-btn">
               <ChevronLeft className="h-4 w-4 mr-1" />Back
@@ -503,6 +503,12 @@ export default function ClientAssessment() {
                 <Save className="h-4 w-4 mr-1" />{editingId ? 'Update Assessment' : 'Save Assessment & Continue'}
               </Button>
             )}
+          </div>
+        ) : (
+          <div className="flex justify-start" data-testid="step-8-nav">
+            <Button variant="outline" onClick={goBack} data-testid="back-from-done-btn">
+              <ChevronLeft className="h-4 w-4 mr-1" />Back to Review & Edit
+            </Button>
           </div>
         )}
       </div>

@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import {
   ArrowRight, FileText, Loader2, MessageSquare, Search, Send, Trophy, UserCheck,
   FileBadge, Link2, Mail, Copy, Lock, CheckCircle2, Circle, Clock, Paperclip, Download,
-  Settings, QrCode, Upload,
+  Settings, QrCode, Upload, Printer,
 } from 'lucide-react';
 import { formatApiError } from '@/lib/apiErrors';
 import { API } from '../lib/constants';
@@ -46,8 +46,9 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
   const needsPartnerPicker = ADMIN_ROLES.has(role);
   const [partnerPickerOpen, setPartnerPickerOpen] = useState(false);
   const [partnerOptions, setPartnerOptions] = useState([]);
-  const [selectedPartner, setSelectedPartner] = useState('');
   const [loadingPartners, setLoadingPartners] = useState(false);
+  const [activeSnapshotId, setActiveSnapshotId] = useState(saved?.latest_report_snapshot_id || null);
+  const [printingReport, setPrintingReport] = useState(false);
 
   useEffect(() => {
     if (!saved?.id) return;
@@ -87,6 +88,41 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
     }, 2500);
     return () => clearInterval(interval);
   }, [saved?.id, emailInFlight, headers]);
+
+  const handlePrintReport = async () => {
+    let snapId = activeSnapshotId || saved?.latest_report_snapshot_id;
+    if (!snapId && lifecycle?.steps) {
+      const repStep = lifecycle.steps.find(s => s.key === 'report_generated' && s.completed);
+      if (repStep?.snapshot_id || (repStep?.detail && repStep.detail.startsWith('RPT-'))) {
+        snapId = repStep.snapshot_id || repStep.detail;
+      }
+    }
+    const token = localStorage.getItem('token');
+    if (snapId) {
+      window.open(`${API}/assessment-reports/${snapId}/pdf?token=${token}`, '_blank');
+      return;
+    }
+    if (!saved?.id) {
+      toast.error('Save the assessment first');
+      return;
+    }
+    setPrintingReport(true);
+    try {
+      const r = await axios.post(
+        `${API}/assessment-reports/generate`,
+        { assessment_id: saved.id, persona: 'client', mode: 'combined', include_unverified: true },
+        { headers, timeout: 120000 }
+      );
+      const newSnapId = r.data.snapshot_id;
+      setActiveSnapshotId(newSnapId);
+      window.open(`${API}/assessment-reports/${newSnapId}/pdf?token=${token}`, '_blank');
+      toast.success('Report generated & opened for printing');
+    } catch (e) {
+      toast.error(formatApiError(e, 'Failed to generate report for printing'));
+    } finally {
+      setPrintingReport(false);
+    }
+  };
 
   const openCreatePAFlow = async () => {
     if (!needsPartnerPicker) {
@@ -244,8 +280,17 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
         <Button size="default" variant="outline" onClick={() => setShareDialogOpen(true)} data-testid="save-share-btn" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50">
           <Send className="h-4 w-4 mr-1" />Save &amp; Share
         </Button>
-        <Button size="default" variant="outline" onClick={() => window.print()} data-testid="export-pdf">
-          <FileText className="h-4 w-4 mr-1" />Print / PDF
+        <Button
+          size="default"
+          variant="outline"
+          onClick={handlePrintReport}
+          disabled={printingReport}
+          data-testid="export-pdf"
+          className="border-slate-300 text-slate-700 hover:bg-slate-50"
+          title="Print or view 24-page PDF Report"
+        >
+          {printingReport ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Printer className="h-4 w-4 mr-1 text-slate-600" />}
+          Print / PDF
         </Button>
       </div>
 

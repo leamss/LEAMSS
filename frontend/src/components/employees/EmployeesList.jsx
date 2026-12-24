@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Search, Download, Plus, Filter, Eye } from 'lucide-react';
+import { Search, Download, Plus, Filter, Eye, ArrowRightLeft } from 'lucide-react';
+import { toast } from 'sonner';
 import EmployeeDetailModal from './EmployeeDetailModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -97,6 +98,42 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
     URL.revokeObjectURL(url);
   };
 
+  const handleImpersonate = async (targetUser) => {
+    try {
+      const currentToken = localStorage.getItem('token');
+      const tokenPayload = JSON.parse(atob(currentToken.split('.')[1]));
+      const originalAdmin = localStorage.getItem('originalAdminToken')
+        ? JSON.parse(localStorage.getItem('originalAdminUser') || '{}')
+        : {
+            id: tokenPayload.user_id,
+            email: tokenPayload.sub,
+            role: tokenPayload.role || 'admin',
+            name: tokenPayload.name || 'Admin',
+          };
+
+      const res = await axios.post(
+        `${API}/admin/impersonate`,
+        { user_id: targetUser.id },
+        { headers: { Authorization: `Bearer ${currentToken}` } }
+      );
+
+      if (!localStorage.getItem('originalAdminToken')) {
+        localStorage.setItem('originalAdminToken', currentToken);
+        localStorage.setItem('originalAdminUser', JSON.stringify(originalAdmin));
+      }
+
+      localStorage.setItem('token', res.data.token);
+      localStorage.setItem('user', JSON.stringify(res.data.user));
+
+      toast.success(`Switched to ${res.data.user.name} (${res.data.user.role})`);
+      setTimeout(() => {
+        window.location.href = '/portal/welcome';
+      }, 500);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to switch user account');
+    }
+  };
+
   return (
     <div className="space-y-6 p-6" data-testid="employees-list-page">
       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -186,7 +223,16 @@ export default function EmployeesList({ initialFilter, onNavigate, onOpenDetail 
                     <td className="p-4">
                       <Badge variant="outline" className={STATUS_COLORS[u.employment_status] || STATUS_COLORS.active}>{u.employment_status || 'active'}</Badge>
                     </td>
-                    <td className="p-4 text-right">
+                    <td className="p-4 text-right space-x-2">
+                      <Button
+                        size="sm"
+                        className="bg-[#2a777a] hover:bg-[#236466] text-white"
+                        onClick={(e) => { e.stopPropagation(); handleImpersonate(u); }}
+                        data-testid={`switch-emp-${u.id}`}
+                        title="Switch to this employee account"
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Switch
+                      </Button>
                       <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); setSelectedId(u.id); }} data-testid={`view-emp-${u.id}`}><Eye className="h-3.5 w-3.5 mr-1" /> View</Button>
                     </td>
                   </tr>

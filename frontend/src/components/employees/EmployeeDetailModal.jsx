@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { User, Shield, Activity, Edit, X, UserCheck, UserX, KeyRound, ArrowRight, Eye, History, Mail, Link2, Copy, Trash2 } from 'lucide-react';
+import { User, Shield, Activity, Edit, X, UserCheck, UserX, KeyRound, ArrowRight, Eye, History, Mail, Link2, Copy, Trash2, ArrowRightLeft, ShieldOff } from 'lucide-react';
 import DashboardPreviewModal from './DashboardPreviewModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
@@ -297,6 +297,54 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
     }
   };
 
+  const handleResetMFA = async () => {
+    if (!window.confirm(`Are you sure you want to remove MFA / 2FA verification for ${user.name || 'this employee'}?`)) return;
+    try {
+      await axios.post(`${API}/employees/${employeeId}/reset-mfa`, {}, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success(`MFA / 2FA verification removed for ${user.name}`);
+      load();
+      onUpdated && onUpdated();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to remove MFA');
+    }
+  };
+
+  const handleSwitchAccount = async () => {
+    try {
+      const currentToken = localStorage.getItem('token');
+      const tokenPayload = JSON.parse(atob(currentToken.split('.')[1]));
+      const originalAdmin = localStorage.getItem('originalAdminToken')
+        ? JSON.parse(localStorage.getItem('originalAdminUser') || '{}')
+        : {
+            id: tokenPayload.user_id,
+            email: tokenPayload.sub,
+            role: tokenPayload.role || 'admin',
+            name: tokenPayload.name || 'Admin',
+          };
+
+      const res = await axios.post(
+        `${API}/admin/impersonate`,
+        { user_id: employeeId },
+        { headers: { Authorization: `Bearer ${currentToken}` } }
+      );
+
+      if (!localStorage.getItem('originalAdminToken')) {
+        localStorage.setItem('originalAdminToken', currentToken);
+        localStorage.setItem('originalAdminUser', JSON.stringify(originalAdmin));
+      }
+
+      localStorage.setItem('token', res.data.token);
+      localStorage.setItem('user', JSON.stringify(res.data.user));
+
+      toast.success(`Switched to ${res.data.user.name} (${res.data.user.role})`);
+      setTimeout(() => {
+        window.location.href = '/portal/welcome';
+      }, 500);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to switch user account');
+    }
+  };
+
   const handleDeleteEmployee = async () => {
     setDeleting(true);
     try {
@@ -344,6 +392,12 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
             <div className="flex flex-wrap items-center justify-end gap-1">
               <Button variant="outline" size="sm" onClick={() => setShowPreview(true)} className="text-amber-600 border-amber-200" data-testid="view-dashboard-btn">
                 <Eye className="h-3.5 w-3.5 mr-1" /> View Dashboard
+              </Button>
+              <Button size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" onClick={handleSwitchAccount} data-testid="switch-account-btn" title="Switch into this employee's account">
+                <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Switch
+              </Button>
+              <Button variant="outline" size="sm" onClick={handleResetMFA} className="text-amber-700 border-amber-300 hover:bg-amber-50" data-testid="header-reset-mfa-btn" title="Remove MFA / 2FA restriction">
+                <ShieldOff className="h-3.5 w-3.5 mr-1" /> Remove MFA
               </Button>
               {canManage && (
                 <>
