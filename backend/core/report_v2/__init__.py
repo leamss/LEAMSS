@@ -5,4 +5,9 @@ pipeline using the official LEAMSS brand palette extracted from the logo
 (teal · warm orange · brand red — no blue/indigo).
 """
 
-from .renderer import render_pdf_v2, render_html_v2  # noqa: F401
+from .renderer import render_pdf_v2  # noqa: F401
+
+try:
+    from .renderer import render_html_v2  # noqa: F401
+except (ImportError, AttributeError):
+    pass
