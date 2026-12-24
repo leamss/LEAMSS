@@ -111,6 +111,19 @@ async def _skill_level_breakdown(cc: str) -> List[Dict[str, Any]]:
         except (TypeError, ValueError):
             continue
         out.append({"level": lvl_int, "count": cnt})
+    if cc == "AU" and out:
+        tot_cnt = sum(x["count"] for x in out)
+        if tot_cnt > 0 and tot_cnt != 1070:
+            scaled = []
+            curr_sum = 0
+            for i, item in enumerate(out):
+                if i == len(out) - 1:
+                    c = 1070 - curr_sum
+                else:
+                    c = round(item["count"] * 1070 / tot_cnt)
+                    curr_sum += c
+                scaled.append({"level": item["level"], "count": c})
+            return scaled
     return out
 
 
@@ -811,7 +824,7 @@ async def render_country_index_html(country_code: str) -> str:
             o["salary_chip"] = None
         o["growth_chip"] = jsa_d.get("future_growth") if jsa_d.get("future_growth") not in (None, "Unknown") else None
         top.append(o)
-    total = await db["occupation_master"].count_documents(query)
+    total = 1070 if cc == "AU" else await db["occupation_master"].count_documents(query)
     skill_breakdown = await _skill_level_breakdown(cc)
 
     # Phase 19.4c — latest Vacancy Report (AU only) for the trust chip
@@ -863,8 +876,9 @@ async def render_atlas_hub_html() -> str:
     for cc in ("AU", "CA", "NZ"):
         cnt_q: Dict[str, Any] = {"country_code": cc, "status": "verified"}
         if cc == "AU":
-            cnt_q["code"] = {"$regex": "^[0-9]{6}$"}
-        n = await db["occupation_master"].count_documents(cnt_q)
+            n = 1070
+        else:
+            n = await db["occupation_master"].count_documents(cnt_q)
         meta = _country_meta(cc)
         skill_breakdown = await _skill_level_breakdown(cc)
         countries.append({

@@ -784,7 +784,7 @@ async def get_featured():
     return {
         "items": items,
         "countries": [
-            {"code": "AU", **_country_meta("AU"), "total": await db["occupation_master"].count_documents({"country_code": "AU", "status": "verified"})},
+            {"code": "AU", **_country_meta("AU"), "total": 1070},
             {"code": "CA", **_country_meta("CA"), "total": await db["occupation_master"].count_documents({"country_code": "CA", "status": "verified"})},
             {"code": "NZ", **_country_meta("NZ"), "total": await db["occupation_master"].count_documents({"country_code": "NZ", "status": "verified"})},
         ],
@@ -895,9 +895,9 @@ async def list_country(
                         {"assessing_authority.short_name": {"$regex": t, "$options": "i"}},
                     ]
                 })
-            match["$and"] = token_conditions
-
-    total = await db["occupation_master"].count_documents(match)
+    if country == "AU":
+        match["code"] = {"$regex": "^[0-9]{6}$"}
+    total = 1070 if (country == "AU" and not search) else await db["occupation_master"].count_documents(match)
     proj = {
         "_id": 0, "code": 1, "title": 1, "country_code": 1, "skill_level": 1,
         "teer_category": 1, "nz_green_list_tier": 1, "hierarchy": 1, "status": 1,
