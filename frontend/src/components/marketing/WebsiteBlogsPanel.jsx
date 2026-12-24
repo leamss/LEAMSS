@@ -267,6 +267,30 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
     }
   };
 
+  const reviewBlog = async (b, reviewStatus) => {
+    let note = '';
+    if (reviewStatus === 'needs_revision') {
+      note = window.prompt('Suggest change / revision note for author:', '') || '';
+      if (!note.trim()) return;
+    } else if (reviewStatus === 'rejected') {
+      note = window.prompt('Reason for rejection:', '') || '';
+      if (!note.trim()) return;
+    }
+    try {
+      await axios.post(`${API}/website-blogs/${b.id}/review`, { review_status: reviewStatus, review_note: note }, auth);
+      toast.success(
+        reviewStatus === 'approved'
+          ? 'Blog approved!'
+          : reviewStatus === 'rejected'
+          ? 'Blog rejected'
+          : 'Change suggested to author'
+      );
+      await loadBlogs();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to review blog');
+    }
+  };
+
   const deleteBlog = async (b) => {
     if (!window.confirm(`Delete "${b.title}"?`)) return;
     try {
@@ -429,7 +453,7 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
           { id: 'list', label: `Blog List (${blogs.length})`, icon: Newspaper },
           { id: 'categories', label: `Blog Categories (${categories.length})`, icon: FolderOpen },
           { id: 'scheduled', label: `Scheduled Blogs (${blogs.filter((b) => b.status === 'scheduled').length})`, icon: Clock },
-          { id: 'tracker', label: `Employee Tracker & Audit (${statsData.employee_stats.length})`, icon: Users },
+          ...(statsData.is_manager ? [{ id: 'tracker', label: `Employee Tracker & Audit (${statsData.employee_stats.length})`, icon: Users }] : []),
         ].map((t) => (
           <Button
             key={t.id}
@@ -527,12 +551,73 @@ export default function WebsiteBlogsPanel({ prefillBlog = null, onClearPrefill =
                       <td className="py-3 px-2 text-slate-600 whitespace-nowrap">{(b.created_on || '').slice(0, 10) || '—'}</td>
                       <td className="py-3 px-2 text-slate-600 whitespace-nowrap">{(b.posted_on || '').slice(0, 10) || '—'}</td>
                       <td className="py-3 px-2">
-                        <Badge className={STATUS_STYLES[b.status] || STATUS_STYLES.draft}>
-                          {b.status || 'published'}
-                        </Badge>
+                        <div className="flex flex-col gap-1 items-start">
+                          <Badge className={STATUS_STYLES[b.status] || STATUS_STYLES.draft}>
+                            {b.status || 'published'}
+                          </Badge>
+                          {b.review_status && (
+                            <Badge
+                              className={
+                                b.review_status === 'approved'
+                                  ? 'bg-teal-50 text-teal-700 border-teal-200 text-[10px]'
+                                  : b.review_status === 'rejected'
+                                  ? 'bg-red-100 text-red-800 border-red-300 text-[10px]'
+                                  : b.review_status === 'needs_revision'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200 text-[10px]'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200 text-[10px]'
+                              }
+                            >
+                              {b.review_status === 'approved'
+                                ? 'Approved'
+                                : b.review_status === 'rejected'
+                                ? 'Rejected'
+                                : b.review_status === 'needs_revision'
+                                ? 'Change Suggested'
+                                : 'Pending Approval'}
+                            </Badge>
+                          )}
+                          {Number(b.revision_count || 0) > 0 && (
+                            <Badge variant="outline" className="text-[10px] text-amber-700 border-amber-300">
+                              Changes: {b.revision_count}
+                            </Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-2">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {statsData.is_manager && (!['marketing_head', 'marketing_manager'].includes((b.author_role || '').toLowerCase()) || statsData.is_admin) && b.review_status !== 'approved' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-emerald-700 border-emerald-200 hover:bg-emerald-50 text-xs"
+                              onClick={() => reviewBlog(b, 'approved')}
+                              title="Approve Blog"
+                            >
+                              Approve
+                            </Button>
+                          )}
+                          {statsData.is_manager && (!['marketing_head', 'marketing_manager'].includes((b.author_role || '').toLowerCase()) || statsData.is_admin) && b.review_status !== 'needs_revision' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-amber-700 border-amber-200 hover:bg-amber-50 text-xs"
+                              onClick={() => reviewBlog(b, 'needs_revision')}
+                              title="Suggest Change"
+                            >
+                              Suggest Change
+                            </Button>
+                          )}
+                          {statsData.is_manager && (!['marketing_head', 'marketing_manager'].includes((b.author_role || '').toLowerCase()) || statsData.is_admin) && b.review_status !== 'rejected' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-red-700 border-red-200 hover:bg-red-50 text-xs"
+                              onClick={() => reviewBlog(b, 'rejected')}
+                              title="Reject Blog"
+                            >
+                              Reject
+                            </Button>
+                          )}
                           <Button size="sm" variant="outline" onClick={() => openEditBlog(b)} title="Edit">
                             <Edit className="h-3.5 w-3.5" />
                           </Button>

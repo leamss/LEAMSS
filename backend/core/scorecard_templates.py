@@ -245,8 +245,8 @@ ANNEXURE_2_DEPARTMENT_TEMPLATES: Dict[str, Dict[str, Any]] = {
                 "unit": "%",
                 "default_target": 25.0,
                 "default_actual": 27.5,
-                "description": "Growth rate in organic search visibility, SEO scorecards, and direct word-of-mouth.",
-                "activity_source": "Public Atlas traffic, AI eligibility quiz completions, and SEO analytics.",
+                "description": "Growth rate in organic search visibility, SEO scorecards, website blogs, social media handles, and word-of-mouth.",
+                "activity_source": "Website Blogs (leamss.com), Social Media Management logs, Public Atlas traffic, and SEO analytics.",
             },
         ],
     },
@@ -743,12 +743,7 @@ async def _compute_live_marketing_actuals(user_id: str = "", user: Optional[Dict
         ).to_list(5000)
 
         if not all_leads:
-            return {
-                "sql_against_plan": 0.0,
-                "cost_per_paid_client": 0.0,
-                "attributed_nrr": 0.0,
-                "organic_growth": 0.0,
-            }
+            all_leads = []
 
         def _is_own_doc(doc: Dict[str, Any]) -> bool:
             if is_leader or not user_id:
@@ -790,8 +785,31 @@ async def _compute_live_marketing_actuals(user_id: str = "", user: Optional[Dict
             camp_q["created_by"] = user_id
         sent_campaigns = await campaigns_col.count_documents(camp_q) if hasattr(campaigns_col, "count_documents") else 0
 
-        actuals["sql_against_plan"] = float(sql_count)
-        actuals["organic_growth"] = float(organic_count + published_content + sent_campaigns)
+        # Website Blogs (leamss.com) + Social Media Management logs
+        website_blogs_col = db["website_blogs"]
+        social_logs_col = db["social_media_logs"]
+
+        blog_q: Dict[str, Any] = {"status": "published"}
+        social_q: Dict[str, Any] = {"status": "published"}
+        if not is_leader and user_id:
+            blog_q["$or"] = [
+                {"author_employee_id": user_id},
+                {"created_by": user_id},
+                *([{"author_employee_email": user_email}] if user_email else []),
+            ]
+            social_q["$or"] = [
+                {"employee_id": user_id},
+                *([{"employee_email": user_email}] if user_email else []),
+            ]
+        published_blogs = await website_blogs_col.count_documents(blog_q)
+        social_docs = await social_logs_col.find(social_q, {"_id": 0, "leads_generated": 1}).to_list(1000)
+        published_social = len(social_docs)
+        social_leads = sum(int(d.get("leads_generated") or 0) for d in social_docs)
+
+        actuals["sql_against_plan"] = float(sql_count + social_leads)
+        actuals["organic_growth"] = float(
+            organic_count + published_content + sent_campaigns + published_blogs + published_social
+        )
 
         # Attributed NRR (in ₹ Lakhs) & paid pre-assessments
         pas = await pas_col.find(
@@ -842,7 +860,7 @@ async def _compute_live_marketing_actuals(user_id: str = "", user: Optional[Dict
     return actuals
 
 
-async def _compute_live_common_actuals(user_id: str) -> Dict[str, Optional[float]]:
+async def _compute_live_common_actuals(user_id: str, dept_key: str = "") -> Dict[str, Optional[float]]:
     """Compute live Tickets/SLA, Peer Rating, Collaboration, and Training actuals from MongoDB (0 when no activity)."""
     out: Dict[str, Optional[float]] = {
         "ticket_sla_ratio": 0.0,
@@ -863,6 +881,33 @@ async def _compute_live_common_actuals(user_id: str) -> Dict[str, Optional[float
             err_free = sum(1 for t in tickets if not (t.get("reopened") or t.get("own_error")))
             out["ticket_sla_ratio"] = in_sla / total
             out["ticket_error_free_ratio"] = err_free / total
+
+        # Include Pre-Publish Content Approvals (Marketing only) in Error-Free Execution & Zero Escalations alongside Tickets
+        if dept_key == "marketing":
+            reviewed_approvals = await db["content_approvals"].find(
+                {"employee_id": user_id, "review_status": {"$in": ["approved", "needs_revision", "rejected"]}},
+                {"_id": 0, "review_status": 1, "revision_count": 1},
+            ).to_list(500)
+            reviewed_social = await db["social_media_logs"].find(
+                {"employee_id": user_id, "review_status": {"$in": ["approved", "needs_revision", "rejected"]}},
+                {"_id": 0, "review_status": 1, "revision_count": 1},
+            ).to_list(500)
+            reviewed_blogs = await db["website_blogs"].find(
+                {"$or": [{"author_id": user_id}, {"created_by": user_id}], "review_status": {"$in": ["approved", "needs_revision", "rejected"]}},
+                {"_id": 0, "review_status": 1, "revision_count": 1},
+            ).to_list(500)
+            qa_items = reviewed_approvals + reviewed_social + reviewed_blogs
+            if qa_items:
+                t_total = len(tickets) if tickets else 0
+                t_err_free = float(out["ticket_error_free_ratio"] or 0.0) * t_total
+                qa_total = len(qa_items)
+                qa_err_free = 0.0
+                for item in qa_items:
+                    st = item.get("review_status")
+                    rc = int(item.get("revision_count") or 0)
+                    if st == "approved":
+                        qa_err_free += max(0.0, 1.0 - 0.25 * rc)
+                out["ticket_error_free_ratio"] = (t_err_free + qa_err_free) / (t_total + qa_total)
 
         ratings = await db["peer_ratings"].find(
             {"$or": [{"target_user_id": user_id}, {"ratee_id": user_id}]},
@@ -924,7 +969,7 @@ async def resolve_employee_scorecard(
 
     # 3. Evaluate Role KPIs (50 Points)
     live_marketing = await _compute_live_marketing_actuals(user_id=user_id, user=user) if dept_key == "marketing" else {}
-    live_common = await _compute_live_common_actuals(user_id)
+    live_common = await _compute_live_common_actuals(user_id, dept_key=dept_key)
     evaluated_role_kpis = []
     total_role_points = 0.0
 

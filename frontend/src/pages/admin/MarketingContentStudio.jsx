@@ -16,6 +16,8 @@ import {
   FolderOpen, Plus, Search, Globe,
 } from 'lucide-react';
 import WebsiteBlogsPanel from '@/components/marketing/WebsiteBlogsPanel';
+import SocialMediaPanel from '@/components/marketing/SocialMediaPanel';
+import ContentApprovalsPanel from '@/components/marketing/ContentApprovalsPanel';
 
 const BACKEND_URL =
   process.env.REACT_APP_BACKEND_URL ||
@@ -305,6 +307,8 @@ export default function MarketingContentStudio() {
             { id: 'library', label: `Content Library (${drafts.length})`, icon: FolderOpen },
             { id: 'calendar', label: `Content Calendar (${calendarGroups.scheduled.length})`, icon: Calendar },
             { id: 'blogs', label: 'Website Blogs (leamss.com)', icon: Globe },
+            { id: 'social', label: 'Social Media Management', icon: Share2 },
+            { id: 'approvals', label: 'Pre-Publish Approvals', icon: CheckCircle2 },
           ].map((t) => (
             <Button
               key={t.id}
@@ -703,6 +707,12 @@ export default function MarketingContentStudio() {
             onClearPrefill={() => setPrefillBlog(null)}
           />
         )}
+
+        {/* TAB 5: SOCIAL MEDIA MANAGEMENT (Platform Work Log + KPI Sync) */}
+        {tab === 'social' && <SocialMediaPanel />}
+
+        {/* TAB 6: PRE-PUBLISH APPROVALS (Approve/Revise -> Publish & Record + Error-Free KPI) */}
+        {tab === 'approvals' && <ContentApprovalsPanel />}
       </div>
     </div>
   );

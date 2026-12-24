@@ -224,6 +224,8 @@ from routers.crm_sales import router as crm_sales_router
 from routers.crm_website_leads import router as crm_website_leads_router
 from routers.salesperson_activity import router as salesperson_activity_router
 from routers.integrations import router as integrations_router
+from routers.social_media import router as social_media_router
+from routers.content_approvals import router as content_approvals_router
 from routers.case_workspace import router as case_workspace_router
 from routers.case_mailbox import router as case_mailbox_router
 
@@ -971,7 +973,7 @@ for r in [targets_router, cost_structures_router, auth_router, users_router, pro
           product_master_router,
           crm_communication_router, crm_telephony_router, crm_activities_router, crm_sales_router,
           crm_website_leads_router, salesperson_activity_router, integrations_router,
-          case_workspace_router, case_mailbox_router]:
+          case_workspace_router, case_mailbox_router, social_media_router, content_approvals_router]:
     app.include_router(r, prefix="/api")
 
 # Live /atlas SSR & /sitemap.xml routes (serves fresh HTML when Nginx proxies /atlas)

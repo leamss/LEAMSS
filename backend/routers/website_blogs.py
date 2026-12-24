@@ -666,6 +666,16 @@ async def create_website_blog(req: BlogCreateRequest, current_user: dict = Depen
             "sync_error": sync_error,
         },
     )
+    try:
+        from routers.social_media import _notify_marketing_head
+        await _notify_marketing_head(
+            current_user,
+            "Website Blog Approval Needed",
+            f"{doc.get('author_name', 'Employee')} submitted website blog \"{doc.get('title')}\" ({doc.get('status')}).",
+            notif_type="website_blog_approval",
+        )
+    except Exception:
+        pass
 
     return {
         "blog": _serialize_doc(doc),
@@ -846,9 +856,72 @@ async def employee_blog_stats(current_user: dict = Depends(get_current_user)):
 
     return {
         "is_manager": is_mgr,
-        "employee_stats": leaderboard,
+        "is_admin": str(current_user.get("role") or "").lower() in ("admin", "admin_owner", "super_admin", "superadmin") or str(current_user.get("rbac_role") or "").lower() in ("admin", "admin_owner", "super_admin", "superadmin") or str(current_user.get("email") or "").lower() == "admin@leamss.com",
+        "employee_stats": leaderboard if is_mgr else [],
         "audit_logs": [_serialize_doc(a) for a in audits],
     }
+
+
+class BlogReviewRequest(BaseModel):
+    review_status: str  # approved | needs_revision | rejected | pending
+    review_note: str = ""
+
+
+@router.post("/{blog_id}/review")
+async def review_website_blog(blog_id: str, req: BlogReviewRequest, current_user: dict = Depends(get_current_user)):
+    if not _is_manager_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only Marketing Head / Admin can approve or review blogs")
+    existing = await blogs_col.find_one({"id": blog_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Blog not found")
+    if req.review_status not in ("approved", "needs_revision", "rejected", "pending"):
+        raise HTTPException(status_code=400, detail="Invalid review_status")
+    caller_role = str(current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    is_admin_caller = caller_role in ("admin", "admin_owner", "super_admin", "superadmin") or str(current_user.get("email") or "").lower() == "admin@leamss.com"
+    author_role = str(existing.get("author_role") or "").lower()
+    if (author_role in ("marketing_head", "marketing_manager") or existing.get("author_id") == current_user.get("id")) and not is_admin_caller:
+        raise HTTPException(status_code=403, detail="Admin approval is required for Marketing Head / own blog")
+    reviewer_name = current_user.get("name") or current_user.get("email") or "Marketing Head"
+    now = datetime.now(timezone.utc)
+    rev_count = int(existing.get("revision_count") or 0)
+    if req.review_status == "needs_revision":
+        rev_count += 1
+    await blogs_col.update_one(
+        {"id": blog_id},
+        {"$set": {
+            "review_status": req.review_status,
+            "review_note": req.review_note.strip(),
+            "revision_count": rev_count,
+            "reviewed_by": current_user.get("id", ""),
+            "reviewed_by_name": reviewer_name,
+            "reviewed_at": now,
+            "updated_at": now,
+        }},
+    )
+    await _log_blog_audit(
+        current_user,
+        f"review_{req.review_status}",
+        blog_id=blog_id,
+        blog_title=existing.get("title"),
+        details={"review_note": req.review_note.strip()},
+    )
+    author_id = existing.get("author_id") or existing.get("created_by")
+    if author_id and author_id != current_user.get("id"):
+        try:
+            await db["notifications"].insert_one({
+                "id": str(uuid.uuid4()),
+                "user_id": author_id,
+                "title": f"Website Blog {req.review_status.replace('_', ' ').title()}",
+                "message": f"{reviewer_name} marked \"{existing.get('title')}\" as {req.review_status}" + (f": {req.review_note.strip()}" if req.review_note.strip() else ""),
+                "type": "website_blog_review",
+                "link": "/portal/marketing/content-studio",
+                "read": False,
+                "created_at": now,
+            })
+        except Exception:
+            pass
+    updated = await blogs_col.find_one({"id": blog_id})
+    return {"ok": True, "blog": _serialize_doc(updated)}
 
 
 @router.get("/config")
