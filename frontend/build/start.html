@@ -1201,15 +1201,20 @@ function handleLeadModalSubmit(e) {
     ? 'https://app.leamss.com/api/public-atlas/lead'
     : '/api/public-atlas/lead';
   const fallbackUrls = [
+    'https://api.leamss.com/api/public-atlas/lead',
     '/api/public-atlas/lead',
     'https://app.leamss.com/api/public-atlas/lead',
-    'https://api.leamss.com/api/public-atlas/lead'
+    'https://app.leamss.com/api/crm/website-leads/capture',
+    'https://api.leamss.com/api/crm/website-leads/capture',
+    '/api/crm/website-leads/capture'
   ];
 
   postData(primaryUrl)
     .catch(() => postData(fallbackUrls[0]))
     .catch(() => postData(fallbackUrls[1]))
     .catch(() => postData(fallbackUrls[2]))
+    .catch(() => postData(fallbackUrls[3]))
+    .catch(() => postData(fallbackUrls[4]))
     .finally(() => {
       closeLeadModal();
       btn.disabled = false;

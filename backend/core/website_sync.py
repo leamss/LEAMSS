@@ -251,8 +251,8 @@ async def upsert_website_lead(data: Dict[str, Any]) -> Tuple[Dict[str, Any], boo
             "paid_at": mapped["paid_at"] or existing.get("paid_at"),
             "sales_person_name": mapped["sales_person_name"] or existing.get("sales_person_name"),
             "reference": mapped["reference"] or existing.get("reference"),
-            "source": existing.get("source") if ("points assessment" in str(existing.get("service_interested") or "").lower() or existing.get("source") == "eligibility_calculator") else "Navratri Offer (leamss.com)",
-            "service_interested": existing.get("service_interested") if ("points assessment" in str(existing.get("service_interested") or "").lower() and mapped.get("service_interested") == "Navratri Special Offer") else (mapped.get("service_interested") or existing.get("service_interested") or "Navratri Special Offer"),
+            "source": "Navratri Offer (leamss.com)",
+            "service_interested": mapped.get("service_interested") or existing.get("service_interested") or "Navratri Special Offer",
             "utm_campaign": mapped.get("utm_campaign") or existing.get("utm_campaign") or "navratri_offers_2026",
             "is_navratri": True,
             "stage": new_stage,
@@ -691,3 +691,4 @@ async def sync_from_production_atlas_api(limit: int = 100) -> Dict[str, Any]:
             created += 1
 
     return {"status": "success", "fetched": len(rows), "created": created, "updated": updated, "synced": created + updated}
+

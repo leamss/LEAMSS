@@ -14,6 +14,7 @@ import logging
 from urllib.parse import unquote
 import openpyxl
 from typing import Optional, List, Dict, Any, Set, Union
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -510,6 +511,8 @@ async def process_capture_lead(
         "course": str(data.get("course", "")).strip(),
         "atlas_code": str(data.get("atlas_code") or "").strip() or None,
         "atlas_title": str(data.get("atlas_title") or "").strip() or None,
+        "score_data": data.get("score_data"),
+        "assessment_report": data.get("assessment_report"),
         "tags": merged_tags,
         "notes": data.get("notes", []),
         "call_count": 0,
@@ -839,6 +842,7 @@ async def sync_website_atlas_leads(current_user: dict = Depends(get_current_user
     role = str(current_user.get("rbac_role") or current_user.get("role") or "").strip().lower()
     if role not in ["admin", "admin_owner", "super_admin", "sales_manager", "sales_head"] and "*" not in (current_user.get("permissions") or []):
         raise HTTPException(status_code=403, detail="Not authorized")
+    from core.website_sync import sync_from_production_atlas_api
     return await sync_from_production_atlas_api(limit=100)
 
 
@@ -3203,3 +3207,173 @@ async def assign_single_lead(lead_id: str, payload: dict = Body(...), current_us
         "assigned_to_name": assigned_to_name,
         "lead_id": lead_doc.get("id") or lead_id
     }
+
+
+class RequestPARefundPayload(BaseModel):
+    amount: float
+    reason: str
+    notes: Optional[str] = ""
+
+
+@router.post("/{lead_id}/request-pa-refund")
+async def request_pa_refund_endpoint(
+    lead_id: str,
+    payload: RequestPARefundPayload,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Salesperson / Consultant requests a refund for client's Pre-Assessment payment.
+    The amount is editable by salesperson (pre-filled from paid amount) up to maximum paid.
+    The request is sent to Admin Refund Manager -> PA Refunds tab.
+    """
+    # 1. Locate the lead
+    lead_query = {"$or": [{"id": lead_id}, {"lead_number": lead_id}]}
+    if len(lead_id) == 24:
+        from bson import ObjectId
+        try:
+            lead_query["$or"].append({"_id": ObjectId(lead_id)})
+        except Exception:
+            pass
+    lead = await leads_col.find_one(lead_query)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    # 2. Determine max refundable amount
+    paid_amt = float(lead.get("amount_paid") or lead.get("payment_amount") or 5100.0)
+    if paid_amt <= 0:
+        paid_amt = 5100.0
+
+    if payload.amount <= 0:
+        raise HTTPException(status_code=400, detail="Refund amount must be greater than zero")
+    if payload.amount > paid_amt:
+        raise HTTPException(status_code=400, detail=f"Refund amount cannot exceed amount paid (₹{paid_amt:,.2f})")
+
+    now_utc = datetime.now(timezone.utc)
+    real_lead_id = lead.get("id") or str(lead.get("_id"))
+    client_name = lead.get("name") or lead.get("full_name") or "Client"
+    client_email = lead.get("email") or ""
+    client_phone = lead.get("phone") or ""
+    lead_num = lead.get("lead_number") or ""
+    sp_name = current_user.get("name") or current_user.get("full_name") or "Salesperson"
+
+    # 3. Update the lead record
+    await leads_col.update_one(
+        {"$or": [{"id": real_lead_id}, {"lead_number": lead_num}]},
+        {"$set": {
+            "refund_status": "refund_initiated",
+            "refund_amount": float(payload.amount),
+            "refund_reason": payload.reason.strip(),
+            "refund_notes": (payload.notes or "").strip(),
+            "refund_requested_by": current_user["id"],
+            "refund_requested_by_name": sp_name,
+            "refund_requested_at": now_utc,
+            "updated_at": now_utc
+        }}
+    )
+
+    # 4. Upsert/sync to pre_assessments collection so Admin Refund Manager -> PA Refunds sees it immediately
+    pa_q = [{"lead_id": real_lead_id}]
+    if lead.get("pa_id"):
+        pa_q.append({"id": lead["pa_id"]})
+    if lead_num:
+        pa_q.append({"pa_number": lead_num})
+        pa_q.append({"id": lead_num})
+    if client_email and "@" in client_email:
+        pa_q.append({"client_email": {"$regex": f"^{re.escape(client_email)}$", "$options": "i"}})
+
+    existing_pa = await db["pre_assessments"].find_one({"$or": pa_q})
+    if existing_pa:
+        pa_id = existing_pa["id"]
+        await db["pre_assessments"].update_one(
+            {"id": pa_id},
+            {"$set": {
+                "stage": "refund_initiated",
+                "pre_assessment_fee": float(payload.amount),
+                "refund_amount": float(payload.amount),
+                "original_fee": paid_amt,
+                "amount_received": paid_amt,
+                "admin_reason": payload.reason.strip(),
+                "salesperson_notes": (payload.notes or "").strip(),
+                "salesperson_id": current_user["id"],
+                "salesperson_name": sp_name,
+                "partner_name": sp_name,
+                "refund_requested_at": now_utc,
+                "updated_at": now_utc
+            }}
+        )
+    else:
+        # Create a PA record linking to this lead
+        pa_id = f"PA-{uuid.uuid4().hex[:8].upper()}"
+        new_pa = {
+            "id": pa_id,
+            "lead_id": real_lead_id,
+            "pa_number": lead_num or pa_id,
+            "client_name": client_name,
+            "client_email": client_email,
+            "client_phone": client_phone,
+            "pre_assessment_fee": float(payload.amount),
+            "refund_amount": float(payload.amount),
+            "original_fee": paid_amt,
+            "amount_received": paid_amt,
+            "stage": "refund_initiated",
+            "admin_reason": payload.reason.strip(),
+            "salesperson_notes": (payload.notes or "").strip(),
+            "salesperson_id": current_user["id"],
+            "salesperson_name": sp_name,
+            "partner_id": current_user["id"],
+            "partner_name": sp_name,
+            "created_at": now_utc,
+            "updated_at": now_utc
+        }
+        await db["pre_assessments"].insert_one(new_pa)
+        await leads_col.update_one({"id": real_lead_id}, {"$set": {"pa_id": pa_id}})
+
+    # 5. Log activity & audit log
+    await log_activity(
+        user_id=current_user["id"],
+        user_name=sp_name,
+        action="pa_refund_requested",
+        entity_type="lead",
+        entity_id=real_lead_id,
+        details=f"Salesperson requested Pre-Assessment refund of ₹{payload.amount:,.2f} for {client_name}. Reason: {payload.reason}"
+    )
+
+    await audit_logs_col.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        "user_name": sp_name,
+        "action": "pa_refund_requested",
+        "entity_type": "pre_assessment",
+        "entity_id": pa_id,
+        "new_value": {
+            "lead_id": real_lead_id,
+            "client_name": client_name,
+            "amount": float(payload.amount),
+            "reason": payload.reason.strip(),
+            "notes": (payload.notes or "").strip()
+        },
+        "created_at": now_utc
+    })
+
+    # 6. Notify Admins
+    admins = await users_col.find({"role": {"$in": ["admin", "admin_owner", "super_admin"]}}).to_list(20)
+    for adm in admins:
+        await db["notifications"].insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": adm["id"],
+            "title": "New PA Refund Request",
+            "message": f"{sp_name} requested ₹{payload.amount:,.2f} PA refund for {client_name}: {payload.reason}",
+            "type": "refund_request",
+            "link": "/admin",
+            "read": False,
+            "created_at": now_utc
+        })
+
+    return {
+        "status": "success",
+        "message": f"Refund request of ₹{payload.amount:,.2f} submitted to Admin for {client_name}",
+        "refund_amount": float(payload.amount),
+        "lead_id": real_lead_id,
+        "pa_id": pa_id
+    }
+
