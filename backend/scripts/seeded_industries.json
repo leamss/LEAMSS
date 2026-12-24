@@ -1,0 +1,8354 @@
+[
+  {
+    "industry_name": "Agriculture, Forestry and Fishing",
+    "anzsic_code": "A",
+    "data_quality": "official_govt_data",
+    "employed_count": 292200,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 348100
+      },
+      {
+        "period": "May-06",
+        "employed": 347100
+      },
+      {
+        "period": "Aug-06",
+        "employed": 346400
+      },
+      {
+        "period": "Nov-06",
+        "employed": 345900
+      },
+      {
+        "period": "Feb-07",
+        "employed": 345700
+      },
+      {
+        "period": "May-07",
+        "employed": 345600
+      },
+      {
+        "period": "Aug-07",
+        "employed": 345700
+      },
+      {
+        "period": "Nov-07",
+        "employed": 345900
+      },
+      {
+        "period": "Feb-08",
+        "employed": 346100
+      },
+      {
+        "period": "May-08",
+        "employed": 346300
+      },
+      {
+        "period": "Aug-08",
+        "employed": 346500
+      },
+      {
+        "period": "Nov-08",
+        "employed": 346400
+      },
+      {
+        "period": "Feb-09",
+        "employed": 346200
+      },
+      {
+        "period": "May-09",
+        "employed": 345600
+      },
+      {
+        "period": "Aug-09",
+        "employed": 344800
+      },
+      {
+        "period": "Nov-09",
+        "employed": 343600
+      },
+      {
+        "period": "Feb-10",
+        "employed": 342000
+      },
+      {
+        "period": "May-10",
+        "employed": 340100
+      },
+      {
+        "period": "Aug-10",
+        "employed": 337700
+      },
+      {
+        "period": "Nov-10",
+        "employed": 335100
+      },
+      {
+        "period": "Feb-11",
+        "employed": 332200
+      },
+      {
+        "period": "May-11",
+        "employed": 329200
+      },
+      {
+        "period": "Aug-11",
+        "employed": 326300
+      },
+      {
+        "period": "Nov-11",
+        "employed": 323500
+      },
+      {
+        "period": "Feb-12",
+        "employed": 321000
+      },
+      {
+        "period": "May-12",
+        "employed": 318600
+      },
+      {
+        "period": "Aug-12",
+        "employed": 316400
+      },
+      {
+        "period": "Nov-12",
+        "employed": 314600
+      },
+      {
+        "period": "Feb-13",
+        "employed": 313100
+      },
+      {
+        "period": "May-13",
+        "employed": 312100
+      },
+      {
+        "period": "Aug-13",
+        "employed": 311400
+      },
+      {
+        "period": "Nov-13",
+        "employed": 311200
+      },
+      {
+        "period": "Feb-14",
+        "employed": 311100
+      },
+      {
+        "period": "May-14",
+        "employed": 311300
+      },
+      {
+        "period": "Aug-14",
+        "employed": 311500
+      },
+      {
+        "period": "Nov-14",
+        "employed": 311800
+      },
+      {
+        "period": "Feb-15",
+        "employed": 312200
+      },
+      {
+        "period": "May-15",
+        "employed": 312700
+      },
+      {
+        "period": "Aug-15",
+        "employed": 313400
+      },
+      {
+        "period": "Nov-15",
+        "employed": 314100
+      },
+      {
+        "period": "Feb-16",
+        "employed": 315100
+      },
+      {
+        "period": "May-16",
+        "employed": 316100
+      },
+      {
+        "period": "Aug-16",
+        "employed": 317300
+      },
+      {
+        "period": "Nov-16",
+        "employed": 318600
+      },
+      {
+        "period": "Feb-17",
+        "employed": 320100
+      },
+      {
+        "period": "May-17",
+        "employed": 321800
+      },
+      {
+        "period": "Aug-17",
+        "employed": 323500
+      },
+      {
+        "period": "Nov-17",
+        "employed": 325100
+      },
+      {
+        "period": "Feb-18",
+        "employed": 326600
+      },
+      {
+        "period": "May-18",
+        "employed": 328000
+      },
+      {
+        "period": "Aug-18",
+        "employed": 329100
+      },
+      {
+        "period": "Nov-18",
+        "employed": 330000
+      },
+      {
+        "period": "Feb-19",
+        "employed": 330700
+      },
+      {
+        "period": "May-19",
+        "employed": 331100
+      },
+      {
+        "period": "Aug-19",
+        "employed": 331300
+      },
+      {
+        "period": "Nov-19",
+        "employed": 331300
+      },
+      {
+        "period": "Feb-20",
+        "employed": 331000
+      },
+      {
+        "period": "May-20",
+        "employed": 330400
+      },
+      {
+        "period": "Aug-20",
+        "employed": 329400
+      },
+      {
+        "period": "Nov-20",
+        "employed": 328000
+      },
+      {
+        "period": "Feb-21",
+        "employed": 326200
+      },
+      {
+        "period": "May-21",
+        "employed": 324200
+      },
+      {
+        "period": "Aug-21",
+        "employed": 321900
+      },
+      {
+        "period": "Nov-21",
+        "employed": 319700
+      },
+      {
+        "period": "Feb-22",
+        "employed": 317400
+      },
+      {
+        "period": "May-22",
+        "employed": 315200
+      },
+      {
+        "period": "Aug-22",
+        "employed": 313300
+      },
+      {
+        "period": "Nov-22",
+        "employed": 311700
+      },
+      {
+        "period": "Feb-23",
+        "employed": 310200
+      },
+      {
+        "period": "May-23",
+        "employed": 309000
+      },
+      {
+        "period": "Aug-23",
+        "employed": 308000
+      },
+      {
+        "period": "Nov-23",
+        "employed": 307000
+      },
+      {
+        "period": "Feb-24",
+        "employed": 306000
+      },
+      {
+        "period": "May-24",
+        "employed": 304800
+      },
+      {
+        "period": "Aug-24",
+        "employed": 303400
+      },
+      {
+        "period": "Nov-24",
+        "employed": 301800
+      },
+      {
+        "period": "Feb-25",
+        "employed": 300000
+      },
+      {
+        "period": "May-25",
+        "employed": 298100
+      },
+      {
+        "period": "Aug-25",
+        "employed": 296200
+      },
+      {
+        "period": "Nov-25",
+        "employed": 294200
+      },
+      {
+        "period": "Feb-26",
+        "employed": 292200
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": -7900
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": -2
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": -55900
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": -16
+      }
+    ],
+    "female_share_pct": 32.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 51,
+    "median_ft_annual_aud": 70616,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1358
+      }
+    ],
+    "median_weekly_earnings_aud": 1358,
+    "part_time_share_pct": 28.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 292200,
+        "vacancies": 6428
+      }
+    ],
+    "slug": "agriculture-forestry-and-fishing",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "1213",
+        "title": "Livestock Farmers"
+      },
+      {
+        "anzsco_4digit": "1212",
+        "title": "Crop Farmers"
+      },
+      {
+        "anzsco_4digit": "1214",
+        "title": "Mixed Crop and Livestock Farmers"
+      },
+      {
+        "anzsco_4digit": "8412",
+        "title": "Crop Farm Workers"
+      },
+      {
+        "anzsco_4digit": "8415",
+        "title": "Livestock Farm Workers"
+      },
+      {
+        "anzsco_4digit": "7211",
+        "title": "Agricultural, Forestry and Horticultural Plant Operators"
+      },
+      {
+        "anzsco_4digit": "5512",
+        "title": "Bookkeepers"
+      },
+      {
+        "anzsco_4digit": "8419",
+        "title": "Other Farm, Forestry and Garden Workers"
+      },
+      {
+        "anzsco_4digit": "8414",
+        "title": "Garden and Nursery Labourers"
+      },
+      {
+        "anzsco_4digit": "7331",
+        "title": "Truck Drivers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Livestock Farmers"
+      },
+      {
+        "occupation_name": "Crop Farmers"
+      },
+      {
+        "occupation_name": "Mixed Crop and Livestock Farmers"
+      },
+      {
+        "occupation_name": "Crop Farm Workers"
+      },
+      {
+        "occupation_name": "Livestock Farm Workers"
+      },
+      {
+        "occupation_name": "Agricultural, Forestry and Horticultural Plant Operators"
+      },
+      {
+        "occupation_name": "Bookkeepers"
+      },
+      {
+        "occupation_name": "Other Farm, Forestry and Garden Workers"
+      },
+      {
+        "occupation_name": "Garden and Nursery Labourers"
+      },
+      {
+        "occupation_name": "Truck Drivers"
+      }
+    ],
+    "workforce_share_pct": 2.0
+  },
+  {
+    "industry_name": "Mining",
+    "anzsic_code": "B",
+    "data_quality": "official_govt_data",
+    "employed_count": 314500,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 123700
+      },
+      {
+        "period": "May-06",
+        "employed": 127000
+      },
+      {
+        "period": "Aug-06",
+        "employed": 130300
+      },
+      {
+        "period": "Nov-06",
+        "employed": 133500
+      },
+      {
+        "period": "Feb-07",
+        "employed": 136800
+      },
+      {
+        "period": "May-07",
+        "employed": 140200
+      },
+      {
+        "period": "Aug-07",
+        "employed": 143700
+      },
+      {
+        "period": "Nov-07",
+        "employed": 147400
+      },
+      {
+        "period": "Feb-08",
+        "employed": 151300
+      },
+      {
+        "period": "May-08",
+        "employed": 155400
+      },
+      {
+        "period": "Aug-08",
+        "employed": 159600
+      },
+      {
+        "period": "Nov-08",
+        "employed": 164000
+      },
+      {
+        "period": "Feb-09",
+        "employed": 168500
+      },
+      {
+        "period": "May-09",
+        "employed": 173300
+      },
+      {
+        "period": "Aug-09",
+        "employed": 178500
+      },
+      {
+        "period": "Nov-09",
+        "employed": 184000
+      },
+      {
+        "period": "Feb-10",
+        "employed": 189900
+      },
+      {
+        "period": "May-10",
+        "employed": 196100
+      },
+      {
+        "period": "Aug-10",
+        "employed": 202600
+      },
+      {
+        "period": "Nov-10",
+        "employed": 209300
+      },
+      {
+        "period": "Feb-11",
+        "employed": 216000
+      },
+      {
+        "period": "May-11",
+        "employed": 222600
+      },
+      {
+        "period": "Aug-11",
+        "employed": 229000
+      },
+      {
+        "period": "Nov-11",
+        "employed": 235000
+      },
+      {
+        "period": "Feb-12",
+        "employed": 240300
+      },
+      {
+        "period": "May-12",
+        "employed": 244900
+      },
+      {
+        "period": "Aug-12",
+        "employed": 248500
+      },
+      {
+        "period": "Nov-12",
+        "employed": 251100
+      },
+      {
+        "period": "Feb-13",
+        "employed": 252700
+      },
+      {
+        "period": "May-13",
+        "employed": 253300
+      },
+      {
+        "period": "Aug-13",
+        "employed": 253100
+      },
+      {
+        "period": "Nov-13",
+        "employed": 252000
+      },
+      {
+        "period": "Feb-14",
+        "employed": 250200
+      },
+      {
+        "period": "May-14",
+        "employed": 247900
+      },
+      {
+        "period": "Aug-14",
+        "employed": 245200
+      },
+      {
+        "period": "Nov-14",
+        "employed": 242400
+      },
+      {
+        "period": "Feb-15",
+        "employed": 239600
+      },
+      {
+        "period": "May-15",
+        "employed": 237200
+      },
+      {
+        "period": "Aug-15",
+        "employed": 235100
+      },
+      {
+        "period": "Nov-15",
+        "employed": 233400
+      },
+      {
+        "period": "Feb-16",
+        "employed": 232300
+      },
+      {
+        "period": "May-16",
+        "employed": 231800
+      },
+      {
+        "period": "Aug-16",
+        "employed": 231900
+      },
+      {
+        "period": "Nov-16",
+        "employed": 232600
+      },
+      {
+        "period": "Feb-17",
+        "employed": 233900
+      },
+      {
+        "period": "May-17",
+        "employed": 235700
+      },
+      {
+        "period": "Aug-17",
+        "employed": 238000
+      },
+      {
+        "period": "Nov-17",
+        "employed": 240700
+      },
+      {
+        "period": "Feb-18",
+        "employed": 243700
+      },
+      {
+        "period": "May-18",
+        "employed": 246900
+      },
+      {
+        "period": "Aug-18",
+        "employed": 250300
+      },
+      {
+        "period": "Nov-18",
+        "employed": 253700
+      },
+      {
+        "period": "Feb-19",
+        "employed": 257000
+      },
+      {
+        "period": "May-19",
+        "employed": 260300
+      },
+      {
+        "period": "Aug-19",
+        "employed": 263700
+      },
+      {
+        "period": "Nov-19",
+        "employed": 267000
+      },
+      {
+        "period": "Feb-20",
+        "employed": 270400
+      },
+      {
+        "period": "May-20",
+        "employed": 273800
+      },
+      {
+        "period": "Aug-20",
+        "employed": 277300
+      },
+      {
+        "period": "Nov-20",
+        "employed": 280900
+      },
+      {
+        "period": "Feb-21",
+        "employed": 284500
+      },
+      {
+        "period": "May-21",
+        "employed": 288000
+      },
+      {
+        "period": "Aug-21",
+        "employed": 291400
+      },
+      {
+        "period": "Nov-21",
+        "employed": 294700
+      },
+      {
+        "period": "Feb-22",
+        "employed": 297600
+      },
+      {
+        "period": "May-22",
+        "employed": 300300
+      },
+      {
+        "period": "Aug-22",
+        "employed": 302600
+      },
+      {
+        "period": "Nov-22",
+        "employed": 304600
+      },
+      {
+        "period": "Feb-23",
+        "employed": 306400
+      },
+      {
+        "period": "May-23",
+        "employed": 307800
+      },
+      {
+        "period": "Aug-23",
+        "employed": 308900
+      },
+      {
+        "period": "Nov-23",
+        "employed": 309800
+      },
+      {
+        "period": "Feb-24",
+        "employed": 310400
+      },
+      {
+        "period": "May-24",
+        "employed": 310900
+      },
+      {
+        "period": "Aug-24",
+        "employed": 311400
+      },
+      {
+        "period": "Nov-24",
+        "employed": 311800
+      },
+      {
+        "period": "Feb-25",
+        "employed": 312300
+      },
+      {
+        "period": "May-25",
+        "employed": 312700
+      },
+      {
+        "period": "Aug-25",
+        "employed": 313200
+      },
+      {
+        "period": "Nov-25",
+        "employed": 313800
+      },
+      {
+        "period": "Feb-26",
+        "employed": 314500
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 2200
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 0
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 190800
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 154
+      }
+    ],
+    "female_share_pct": 20.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 42,
+    "median_ft_annual_aud": 147264,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 2832
+      }
+    ],
+    "median_weekly_earnings_aud": 2832,
+    "part_time_share_pct": 5.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 314500,
+        "vacancies": 6919
+      }
+    ],
+    "slug": "mining",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "7122",
+        "title": "Drillers, Miners and Shot Firers"
+      },
+      {
+        "anzsco_4digit": "3232",
+        "title": "Metal Fitters and Machinists"
+      },
+      {
+        "anzsco_4digit": "3129",
+        "title": "Other Building and Engineering Technicians"
+      },
+      {
+        "anzsco_4digit": "3411",
+        "title": "Electricians"
+      },
+      {
+        "anzsco_4digit": "7331",
+        "title": "Truck Drivers"
+      },
+      {
+        "anzsco_4digit": "2336",
+        "title": "Mining Engineers"
+      },
+      {
+        "anzsco_4digit": "1335",
+        "title": "Production Managers"
+      },
+      {
+        "anzsco_4digit": "2344",
+        "title": "Geologists, Geophysicists and Hydrogeologists"
+      },
+      {
+        "anzsco_4digit": "7212",
+        "title": "Earthmoving Plant Operators"
+      },
+      {
+        "anzsco_4digit": "3223",
+        "title": "Structural Steel and Welding Trades Workers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Drillers, Miners and Shot Firers"
+      },
+      {
+        "occupation_name": "Metal Fitters and Machinists"
+      },
+      {
+        "occupation_name": "Other Building and Engineering Technicians"
+      },
+      {
+        "occupation_name": "Electricians"
+      },
+      {
+        "occupation_name": "Truck Drivers"
+      },
+      {
+        "occupation_name": "Mining Engineers"
+      },
+      {
+        "occupation_name": "Production Managers"
+      },
+      {
+        "occupation_name": "Geologists, Geophysicists and Hydrogeologists"
+      },
+      {
+        "occupation_name": "Earthmoving Plant Operators"
+      },
+      {
+        "occupation_name": "Structural Steel and Welding Trades Workers"
+      }
+    ],
+    "workforce_share_pct": 2.1
+  },
+  {
+    "industry_name": "Manufacturing",
+    "anzsic_code": "C",
+    "data_quality": "official_govt_data",
+    "employed_count": 868100,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 1014100
+      },
+      {
+        "period": "May-06",
+        "employed": 1012500
+      },
+      {
+        "period": "Aug-06",
+        "employed": 1012600
+      },
+      {
+        "period": "Nov-06",
+        "employed": 1015200
+      },
+      {
+        "period": "Feb-07",
+        "employed": 1021000
+      },
+      {
+        "period": "May-07",
+        "employed": 1029100
+      },
+      {
+        "period": "Aug-07",
+        "employed": 1037600
+      },
+      {
+        "period": "Nov-07",
+        "employed": 1045300
+      },
+      {
+        "period": "Feb-08",
+        "employed": 1049500
+      },
+      {
+        "period": "May-08",
+        "employed": 1047300
+      },
+      {
+        "period": "Aug-08",
+        "employed": 1039400
+      },
+      {
+        "period": "Nov-08",
+        "employed": 1028300
+      },
+      {
+        "period": "Feb-09",
+        "employed": 1017100
+      },
+      {
+        "period": "May-09",
+        "employed": 1007200
+      },
+      {
+        "period": "Aug-09",
+        "employed": 999600
+      },
+      {
+        "period": "Nov-09",
+        "employed": 992700
+      },
+      {
+        "period": "Feb-10",
+        "employed": 986900
+      },
+      {
+        "period": "May-10",
+        "employed": 981300
+      },
+      {
+        "period": "Aug-10",
+        "employed": 976700
+      },
+      {
+        "period": "Nov-10",
+        "employed": 971300
+      },
+      {
+        "period": "Feb-11",
+        "employed": 964100
+      },
+      {
+        "period": "May-11",
+        "employed": 955900
+      },
+      {
+        "period": "Aug-11",
+        "employed": 949100
+      },
+      {
+        "period": "Nov-11",
+        "employed": 945900
+      },
+      {
+        "period": "Feb-12",
+        "employed": 944800
+      },
+      {
+        "period": "May-12",
+        "employed": 943900
+      },
+      {
+        "period": "Aug-12",
+        "employed": 942400
+      },
+      {
+        "period": "Nov-12",
+        "employed": 938900
+      },
+      {
+        "period": "Feb-13",
+        "employed": 933300
+      },
+      {
+        "period": "May-13",
+        "employed": 928500
+      },
+      {
+        "period": "Aug-13",
+        "employed": 926100
+      },
+      {
+        "period": "Nov-13",
+        "employed": 925500
+      },
+      {
+        "period": "Feb-14",
+        "employed": 924200
+      },
+      {
+        "period": "May-14",
+        "employed": 921700
+      },
+      {
+        "period": "Aug-14",
+        "employed": 918400
+      },
+      {
+        "period": "Nov-14",
+        "employed": 913800
+      },
+      {
+        "period": "Feb-15",
+        "employed": 907900
+      },
+      {
+        "period": "May-15",
+        "employed": 900300
+      },
+      {
+        "period": "Aug-15",
+        "employed": 892500
+      },
+      {
+        "period": "Nov-15",
+        "employed": 888300
+      },
+      {
+        "period": "Feb-16",
+        "employed": 889900
+      },
+      {
+        "period": "May-16",
+        "employed": 894100
+      },
+      {
+        "period": "Aug-16",
+        "employed": 899300
+      },
+      {
+        "period": "Nov-16",
+        "employed": 904000
+      },
+      {
+        "period": "Feb-17",
+        "employed": 902900
+      },
+      {
+        "period": "May-17",
+        "employed": 899600
+      },
+      {
+        "period": "Aug-17",
+        "employed": 898700
+      },
+      {
+        "period": "Nov-17",
+        "employed": 903300
+      },
+      {
+        "period": "Feb-18",
+        "employed": 911900
+      },
+      {
+        "period": "May-18",
+        "employed": 918300
+      },
+      {
+        "period": "Aug-18",
+        "employed": 917100
+      },
+      {
+        "period": "Nov-18",
+        "employed": 908300
+      },
+      {
+        "period": "Feb-19",
+        "employed": 898600
+      },
+      {
+        "period": "May-19",
+        "employed": 892900
+      },
+      {
+        "period": "Aug-19",
+        "employed": 888900
+      },
+      {
+        "period": "Nov-19",
+        "employed": 886700
+      },
+      {
+        "period": "Feb-20",
+        "employed": 882200
+      },
+      {
+        "period": "May-20",
+        "employed": 875900
+      },
+      {
+        "period": "Aug-20",
+        "employed": 872600
+      },
+      {
+        "period": "Nov-20",
+        "employed": 874700
+      },
+      {
+        "period": "Feb-21",
+        "employed": 882200
+      },
+      {
+        "period": "May-21",
+        "employed": 888500
+      },
+      {
+        "period": "Aug-21",
+        "employed": 887600
+      },
+      {
+        "period": "Nov-21",
+        "employed": 877000
+      },
+      {
+        "period": "Feb-22",
+        "employed": 865600
+      },
+      {
+        "period": "May-22",
+        "employed": 858900
+      },
+      {
+        "period": "Aug-22",
+        "employed": 859900
+      },
+      {
+        "period": "Nov-22",
+        "employed": 867800
+      },
+      {
+        "period": "Feb-23",
+        "employed": 880000
+      },
+      {
+        "period": "May-23",
+        "employed": 893900
+      },
+      {
+        "period": "Aug-23",
+        "employed": 904800
+      },
+      {
+        "period": "Nov-23",
+        "employed": 909400
+      },
+      {
+        "period": "Feb-24",
+        "employed": 907500
+      },
+      {
+        "period": "May-24",
+        "employed": 901100
+      },
+      {
+        "period": "Aug-24",
+        "employed": 892800
+      },
+      {
+        "period": "Nov-24",
+        "employed": 884400
+      },
+      {
+        "period": "Feb-25",
+        "employed": 876800
+      },
+      {
+        "period": "May-25",
+        "employed": 870400
+      },
+      {
+        "period": "Aug-25",
+        "employed": 866800
+      },
+      {
+        "period": "Nov-25",
+        "employed": 866600
+      },
+      {
+        "period": "Feb-26",
+        "employed": 868100
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": -8700
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": -1
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": -146100
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": -14
+      }
+    ],
+    "female_share_pct": 30.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 43,
+    "median_ft_annual_aud": 86008,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1654
+      }
+    ],
+    "median_weekly_earnings_aud": 1654,
+    "part_time_share_pct": 17.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 868100,
+        "vacancies": 19098
+      }
+    ],
+    "slug": "manufacturing",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "3223",
+        "title": "Structural Steel and Welding Trades Workers"
+      },
+      {
+        "anzsco_4digit": "1335",
+        "title": "Production Managers"
+      },
+      {
+        "anzsco_4digit": "3232",
+        "title": "Metal Fitters and Machinists"
+      },
+      {
+        "anzsco_4digit": "3941",
+        "title": "Cabinetmakers"
+      },
+      {
+        "anzsco_4digit": "8321",
+        "title": "Packers"
+      },
+      {
+        "anzsco_4digit": "6211",
+        "title": "Sales Assistants (General)"
+      },
+      {
+        "anzsco_4digit": "8311",
+        "title": "Food and Drink Factory Workers"
+      },
+      {
+        "anzsco_4digit": "7411",
+        "title": "Storepersons"
+      },
+      {
+        "anzsco_4digit": "3511",
+        "title": "Bakers and Pastrycooks"
+      },
+      {
+        "anzsco_4digit": "8322",
+        "title": "Product Assemblers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Structural Steel and Welding Trades Workers"
+      },
+      {
+        "occupation_name": "Production Managers"
+      },
+      {
+        "occupation_name": "Metal Fitters and Machinists"
+      },
+      {
+        "occupation_name": "Cabinetmakers"
+      },
+      {
+        "occupation_name": "Packers"
+      },
+      {
+        "occupation_name": "Sales Assistants (General)"
+      },
+      {
+        "occupation_name": "Food and Drink Factory Workers"
+      },
+      {
+        "occupation_name": "Storepersons"
+      },
+      {
+        "occupation_name": "Bakers and Pastrycooks"
+      },
+      {
+        "occupation_name": "Product Assemblers"
+      }
+    ],
+    "workforce_share_pct": 5.9
+  },
+  {
+    "industry_name": "Electricity, Gas, Water and Waste Services",
+    "anzsic_code": "D",
+    "data_quality": "official_govt_data",
+    "employed_count": 216300,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 102400
+      },
+      {
+        "period": "May-06",
+        "employed": 104200
+      },
+      {
+        "period": "Aug-06",
+        "employed": 106000
+      },
+      {
+        "period": "Nov-06",
+        "employed": 107900
+      },
+      {
+        "period": "Feb-07",
+        "employed": 109800
+      },
+      {
+        "period": "May-07",
+        "employed": 111800
+      },
+      {
+        "period": "Aug-07",
+        "employed": 113900
+      },
+      {
+        "period": "Nov-07",
+        "employed": 116000
+      },
+      {
+        "period": "Feb-08",
+        "employed": 118200
+      },
+      {
+        "period": "May-08",
+        "employed": 120500
+      },
+      {
+        "period": "Aug-08",
+        "employed": 122700
+      },
+      {
+        "period": "Nov-08",
+        "employed": 124900
+      },
+      {
+        "period": "Feb-09",
+        "employed": 127000
+      },
+      {
+        "period": "May-09",
+        "employed": 129100
+      },
+      {
+        "period": "Aug-09",
+        "employed": 131000
+      },
+      {
+        "period": "Nov-09",
+        "employed": 132900
+      },
+      {
+        "period": "Feb-10",
+        "employed": 134800
+      },
+      {
+        "period": "May-10",
+        "employed": 136500
+      },
+      {
+        "period": "Aug-10",
+        "employed": 138000
+      },
+      {
+        "period": "Nov-10",
+        "employed": 139500
+      },
+      {
+        "period": "Feb-11",
+        "employed": 140800
+      },
+      {
+        "period": "May-11",
+        "employed": 141900
+      },
+      {
+        "period": "Aug-11",
+        "employed": 142900
+      },
+      {
+        "period": "Nov-11",
+        "employed": 143700
+      },
+      {
+        "period": "Feb-12",
+        "employed": 144400
+      },
+      {
+        "period": "May-12",
+        "employed": 144900
+      },
+      {
+        "period": "Aug-12",
+        "employed": 145200
+      },
+      {
+        "period": "Nov-12",
+        "employed": 145500
+      },
+      {
+        "period": "Feb-13",
+        "employed": 145600
+      },
+      {
+        "period": "May-13",
+        "employed": 145700
+      },
+      {
+        "period": "Aug-13",
+        "employed": 145700
+      },
+      {
+        "period": "Nov-13",
+        "employed": 145600
+      },
+      {
+        "period": "Feb-14",
+        "employed": 145400
+      },
+      {
+        "period": "May-14",
+        "employed": 145200
+      },
+      {
+        "period": "Aug-14",
+        "employed": 145000
+      },
+      {
+        "period": "Nov-14",
+        "employed": 144800
+      },
+      {
+        "period": "Feb-15",
+        "employed": 144500
+      },
+      {
+        "period": "May-15",
+        "employed": 144300
+      },
+      {
+        "period": "Aug-15",
+        "employed": 144200
+      },
+      {
+        "period": "Nov-15",
+        "employed": 144000
+      },
+      {
+        "period": "Feb-16",
+        "employed": 143900
+      },
+      {
+        "period": "May-16",
+        "employed": 143900
+      },
+      {
+        "period": "Aug-16",
+        "employed": 144000
+      },
+      {
+        "period": "Nov-16",
+        "employed": 144100
+      },
+      {
+        "period": "Feb-17",
+        "employed": 144300
+      },
+      {
+        "period": "May-17",
+        "employed": 144700
+      },
+      {
+        "period": "Aug-17",
+        "employed": 145000
+      },
+      {
+        "period": "Nov-17",
+        "employed": 145500
+      },
+      {
+        "period": "Feb-18",
+        "employed": 146000
+      },
+      {
+        "period": "May-18",
+        "employed": 146500
+      },
+      {
+        "period": "Aug-18",
+        "employed": 147100
+      },
+      {
+        "period": "Nov-18",
+        "employed": 147700
+      },
+      {
+        "period": "Feb-19",
+        "employed": 148300
+      },
+      {
+        "period": "May-19",
+        "employed": 148900
+      },
+      {
+        "period": "Aug-19",
+        "employed": 149500
+      },
+      {
+        "period": "Nov-19",
+        "employed": 150200
+      },
+      {
+        "period": "Feb-20",
+        "employed": 151000
+      },
+      {
+        "period": "May-20",
+        "employed": 151800
+      },
+      {
+        "period": "Aug-20",
+        "employed": 152700
+      },
+      {
+        "period": "Nov-20",
+        "employed": 153700
+      },
+      {
+        "period": "Feb-21",
+        "employed": 154800
+      },
+      {
+        "period": "May-21",
+        "employed": 156100
+      },
+      {
+        "period": "Aug-21",
+        "employed": 157600
+      },
+      {
+        "period": "Nov-21",
+        "employed": 159300
+      },
+      {
+        "period": "Feb-22",
+        "employed": 161200
+      },
+      {
+        "period": "May-22",
+        "employed": 163300
+      },
+      {
+        "period": "Aug-22",
+        "employed": 165600
+      },
+      {
+        "period": "Nov-22",
+        "employed": 168100
+      },
+      {
+        "period": "Feb-23",
+        "employed": 170900
+      },
+      {
+        "period": "May-23",
+        "employed": 173900
+      },
+      {
+        "period": "Aug-23",
+        "employed": 177100
+      },
+      {
+        "period": "Nov-23",
+        "employed": 180500
+      },
+      {
+        "period": "Feb-24",
+        "employed": 184100
+      },
+      {
+        "period": "May-24",
+        "employed": 187800
+      },
+      {
+        "period": "Aug-24",
+        "employed": 191700
+      },
+      {
+        "period": "Nov-24",
+        "employed": 195600
+      },
+      {
+        "period": "Feb-25",
+        "employed": 199700
+      },
+      {
+        "period": "May-25",
+        "employed": 203800
+      },
+      {
+        "period": "Aug-25",
+        "employed": 207900
+      },
+      {
+        "period": "Nov-25",
+        "employed": 212100
+      },
+      {
+        "period": "Feb-26",
+        "employed": 216300
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 16600
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 8
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 113800
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 111
+      }
+    ],
+    "female_share_pct": 28.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 41,
+    "median_ft_annual_aud": 110968,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 2134
+      }
+    ],
+    "median_weekly_earnings_aud": 2134,
+    "part_time_share_pct": 10.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 216300,
+        "vacancies": 4759
+      }
+    ],
+    "slug": "electricity-gas-water-and-waste-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "7331",
+        "title": "Truck Drivers"
+      },
+      {
+        "anzsco_4digit": "3411",
+        "title": "Electricians"
+      },
+      {
+        "anzsco_4digit": "3422",
+        "title": "Electrical Distribution Trades Workers"
+      },
+      {
+        "anzsco_4digit": "5111",
+        "title": "Contract, Program and Project Administrators"
+      },
+      {
+        "anzsco_4digit": "2333",
+        "title": "Electrical Engineers"
+      },
+      {
+        "anzsco_4digit": "5311",
+        "title": "General Clerks"
+      },
+      {
+        "anzsco_4digit": "3232",
+        "title": "Metal Fitters and Machinists"
+      },
+      {
+        "anzsco_4digit": "1399",
+        "title": "Other Specialist Managers"
+      },
+      {
+        "anzsco_4digit": "7129",
+        "title": "Other Stationary Plant Operators"
+      },
+      {
+        "anzsco_4digit": "3129",
+        "title": "Other Building and Engineering Technicians"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Truck Drivers"
+      },
+      {
+        "occupation_name": "Electricians"
+      },
+      {
+        "occupation_name": "Electrical Distribution Trades Workers"
+      },
+      {
+        "occupation_name": "Contract, Program and Project Administrators"
+      },
+      {
+        "occupation_name": "Electrical Engineers"
+      },
+      {
+        "occupation_name": "General Clerks"
+      },
+      {
+        "occupation_name": "Metal Fitters and Machinists"
+      },
+      {
+        "occupation_name": "Other Specialist Managers"
+      },
+      {
+        "occupation_name": "Other Stationary Plant Operators"
+      },
+      {
+        "occupation_name": "Other Building and Engineering Technicians"
+      }
+    ],
+    "workforce_share_pct": 1.5
+  },
+  {
+    "industry_name": "Construction",
+    "anzsic_code": "E",
+    "data_quality": "official_govt_data",
+    "employed_count": 1371500,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 872300
+      },
+      {
+        "period": "May-06",
+        "employed": 886000
+      },
+      {
+        "period": "Aug-06",
+        "employed": 900400
+      },
+      {
+        "period": "Nov-06",
+        "employed": 914700
+      },
+      {
+        "period": "Feb-07",
+        "employed": 925500
+      },
+      {
+        "period": "May-07",
+        "employed": 932900
+      },
+      {
+        "period": "Aug-07",
+        "employed": 940600
+      },
+      {
+        "period": "Nov-07",
+        "employed": 951700
+      },
+      {
+        "period": "Feb-08",
+        "employed": 963800
+      },
+      {
+        "period": "May-08",
+        "employed": 972500
+      },
+      {
+        "period": "Aug-08",
+        "employed": 978300
+      },
+      {
+        "period": "Nov-08",
+        "employed": 981800
+      },
+      {
+        "period": "Feb-09",
+        "employed": 982800
+      },
+      {
+        "period": "May-09",
+        "employed": 981400
+      },
+      {
+        "period": "Aug-09",
+        "employed": 979700
+      },
+      {
+        "period": "Nov-09",
+        "employed": 980500
+      },
+      {
+        "period": "Feb-10",
+        "employed": 984100
+      },
+      {
+        "period": "May-10",
+        "employed": 988900
+      },
+      {
+        "period": "Aug-10",
+        "employed": 993800
+      },
+      {
+        "period": "Nov-10",
+        "employed": 1000300
+      },
+      {
+        "period": "Feb-11",
+        "employed": 1005000
+      },
+      {
+        "period": "May-11",
+        "employed": 1007100
+      },
+      {
+        "period": "Aug-11",
+        "employed": 1004600
+      },
+      {
+        "period": "Nov-11",
+        "employed": 999300
+      },
+      {
+        "period": "Feb-12",
+        "employed": 992100
+      },
+      {
+        "period": "May-12",
+        "employed": 984700
+      },
+      {
+        "period": "Aug-12",
+        "employed": 980700
+      },
+      {
+        "period": "Nov-12",
+        "employed": 983400
+      },
+      {
+        "period": "Feb-13",
+        "employed": 989500
+      },
+      {
+        "period": "May-13",
+        "employed": 995400
+      },
+      {
+        "period": "Aug-13",
+        "employed": 1001500
+      },
+      {
+        "period": "Nov-13",
+        "employed": 1007100
+      },
+      {
+        "period": "Feb-14",
+        "employed": 1013700
+      },
+      {
+        "period": "May-14",
+        "employed": 1020100
+      },
+      {
+        "period": "Aug-14",
+        "employed": 1025500
+      },
+      {
+        "period": "Nov-14",
+        "employed": 1029700
+      },
+      {
+        "period": "Feb-15",
+        "employed": 1032000
+      },
+      {
+        "period": "May-15",
+        "employed": 1034500
+      },
+      {
+        "period": "Aug-15",
+        "employed": 1038100
+      },
+      {
+        "period": "Nov-15",
+        "employed": 1044600
+      },
+      {
+        "period": "Feb-16",
+        "employed": 1052900
+      },
+      {
+        "period": "May-16",
+        "employed": 1061700
+      },
+      {
+        "period": "Aug-16",
+        "employed": 1071200
+      },
+      {
+        "period": "Nov-16",
+        "employed": 1085500
+      },
+      {
+        "period": "Feb-17",
+        "employed": 1104400
+      },
+      {
+        "period": "May-17",
+        "employed": 1124400
+      },
+      {
+        "period": "Aug-17",
+        "employed": 1143100
+      },
+      {
+        "period": "Nov-17",
+        "employed": 1158600
+      },
+      {
+        "period": "Feb-18",
+        "employed": 1169000
+      },
+      {
+        "period": "May-18",
+        "employed": 1172800
+      },
+      {
+        "period": "Aug-18",
+        "employed": 1172700
+      },
+      {
+        "period": "Nov-18",
+        "employed": 1171200
+      },
+      {
+        "period": "Feb-19",
+        "employed": 1171300
+      },
+      {
+        "period": "May-19",
+        "employed": 1173400
+      },
+      {
+        "period": "Aug-19",
+        "employed": 1175700
+      },
+      {
+        "period": "Nov-19",
+        "employed": 1177300
+      },
+      {
+        "period": "Feb-20",
+        "employed": 1175900
+      },
+      {
+        "period": "May-20",
+        "employed": 1171000
+      },
+      {
+        "period": "Aug-20",
+        "employed": 1164200
+      },
+      {
+        "period": "Nov-20",
+        "employed": 1157800
+      },
+      {
+        "period": "Feb-21",
+        "employed": 1151800
+      },
+      {
+        "period": "May-21",
+        "employed": 1147700
+      },
+      {
+        "period": "Aug-21",
+        "employed": 1148700
+      },
+      {
+        "period": "Nov-21",
+        "employed": 1159600
+      },
+      {
+        "period": "Feb-22",
+        "employed": 1180400
+      },
+      {
+        "period": "May-22",
+        "employed": 1208900
+      },
+      {
+        "period": "Aug-22",
+        "employed": 1242000
+      },
+      {
+        "period": "Nov-22",
+        "employed": 1272700
+      },
+      {
+        "period": "Feb-23",
+        "employed": 1296400
+      },
+      {
+        "period": "May-23",
+        "employed": 1311500
+      },
+      {
+        "period": "Aug-23",
+        "employed": 1320900
+      },
+      {
+        "period": "Nov-23",
+        "employed": 1328400
+      },
+      {
+        "period": "Feb-24",
+        "employed": 1333800
+      },
+      {
+        "period": "May-24",
+        "employed": 1338300
+      },
+      {
+        "period": "Aug-24",
+        "employed": 1341700
+      },
+      {
+        "period": "Nov-24",
+        "employed": 1346700
+      },
+      {
+        "period": "Feb-25",
+        "employed": 1349500
+      },
+      {
+        "period": "May-25",
+        "employed": 1349400
+      },
+      {
+        "period": "Aug-25",
+        "employed": 1352600
+      },
+      {
+        "period": "Nov-25",
+        "employed": 1360900
+      },
+      {
+        "period": "Feb-26",
+        "employed": 1371500
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 22000
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 1
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 499200
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 57
+      }
+    ],
+    "female_share_pct": 13.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 37,
+    "median_ft_annual_aud": 83200,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1600
+      }
+    ],
+    "median_weekly_earnings_aud": 1600,
+    "part_time_share_pct": 14.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 1371500,
+        "vacancies": 30173
+      }
+    ],
+    "slug": "construction",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "3312",
+        "title": "Carpenters and Joiners"
+      },
+      {
+        "anzsco_4digit": "3411",
+        "title": "Electricians"
+      },
+      {
+        "anzsco_4digit": "1331",
+        "title": "Construction Managers"
+      },
+      {
+        "anzsco_4digit": "3341",
+        "title": "Plumbers"
+      },
+      {
+        "anzsco_4digit": "8211",
+        "title": "Building and Plumbing Labourers"
+      },
+      {
+        "anzsco_4digit": "3121",
+        "title": "Architectural, Building and Surveying Technicians"
+      },
+      {
+        "anzsco_4digit": "3322",
+        "title": "Painting Trades Workers"
+      },
+      {
+        "anzsco_4digit": "8212",
+        "title": "Concreters"
+      },
+      {
+        "anzsco_4digit": "3622",
+        "title": "Gardeners"
+      },
+      {
+        "anzsco_4digit": "7212",
+        "title": "Earthmoving Plant Operators"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Carpenters and Joiners"
+      },
+      {
+        "occupation_name": "Electricians"
+      },
+      {
+        "occupation_name": "Construction Managers"
+      },
+      {
+        "occupation_name": "Plumbers"
+      },
+      {
+        "occupation_name": "Building and Plumbing Labourers"
+      },
+      {
+        "occupation_name": "Architectural, Building and Surveying Technicians"
+      },
+      {
+        "occupation_name": "Painting Trades Workers"
+      },
+      {
+        "occupation_name": "Concreters"
+      },
+      {
+        "occupation_name": "Gardeners"
+      },
+      {
+        "occupation_name": "Earthmoving Plant Operators"
+      }
+    ],
+    "workforce_share_pct": 9.3
+  },
+  {
+    "industry_name": "Wholesale Trade",
+    "anzsic_code": "F",
+    "data_quality": "official_govt_data",
+    "employed_count": 328900,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 382500
+      },
+      {
+        "period": "May-06",
+        "employed": 384500
+      },
+      {
+        "period": "Aug-06",
+        "employed": 386400
+      },
+      {
+        "period": "Nov-06",
+        "employed": 388400
+      },
+      {
+        "period": "Feb-07",
+        "employed": 390300
+      },
+      {
+        "period": "May-07",
+        "employed": 392100
+      },
+      {
+        "period": "Aug-07",
+        "employed": 393900
+      },
+      {
+        "period": "Nov-07",
+        "employed": 395800
+      },
+      {
+        "period": "Feb-08",
+        "employed": 397600
+      },
+      {
+        "period": "May-08",
+        "employed": 399400
+      },
+      {
+        "period": "Aug-08",
+        "employed": 401200
+      },
+      {
+        "period": "Nov-08",
+        "employed": 402900
+      },
+      {
+        "period": "Feb-09",
+        "employed": 404600
+      },
+      {
+        "period": "May-09",
+        "employed": 406200
+      },
+      {
+        "period": "Aug-09",
+        "employed": 407600
+      },
+      {
+        "period": "Nov-09",
+        "employed": 408900
+      },
+      {
+        "period": "Feb-10",
+        "employed": 410000
+      },
+      {
+        "period": "May-10",
+        "employed": 410800
+      },
+      {
+        "period": "Aug-10",
+        "employed": 411500
+      },
+      {
+        "period": "Nov-10",
+        "employed": 412000
+      },
+      {
+        "period": "Feb-11",
+        "employed": 412400
+      },
+      {
+        "period": "May-11",
+        "employed": 412700
+      },
+      {
+        "period": "Aug-11",
+        "employed": 412900
+      },
+      {
+        "period": "Nov-11",
+        "employed": 412900
+      },
+      {
+        "period": "Feb-12",
+        "employed": 412700
+      },
+      {
+        "period": "May-12",
+        "employed": 412300
+      },
+      {
+        "period": "Aug-12",
+        "employed": 411600
+      },
+      {
+        "period": "Nov-12",
+        "employed": 410500
+      },
+      {
+        "period": "Feb-13",
+        "employed": 409000
+      },
+      {
+        "period": "May-13",
+        "employed": 407000
+      },
+      {
+        "period": "Aug-13",
+        "employed": 404400
+      },
+      {
+        "period": "Nov-13",
+        "employed": 401600
+      },
+      {
+        "period": "Feb-14",
+        "employed": 398500
+      },
+      {
+        "period": "May-14",
+        "employed": 395200
+      },
+      {
+        "period": "Aug-14",
+        "employed": 391900
+      },
+      {
+        "period": "Nov-14",
+        "employed": 388700
+      },
+      {
+        "period": "Feb-15",
+        "employed": 385600
+      },
+      {
+        "period": "May-15",
+        "employed": 382600
+      },
+      {
+        "period": "Aug-15",
+        "employed": 379900
+      },
+      {
+        "period": "Nov-15",
+        "employed": 377400
+      },
+      {
+        "period": "Feb-16",
+        "employed": 375200
+      },
+      {
+        "period": "May-16",
+        "employed": 373500
+      },
+      {
+        "period": "Aug-16",
+        "employed": 372100
+      },
+      {
+        "period": "Nov-16",
+        "employed": 371200
+      },
+      {
+        "period": "Feb-17",
+        "employed": 370700
+      },
+      {
+        "period": "May-17",
+        "employed": 370700
+      },
+      {
+        "period": "Aug-17",
+        "employed": 371100
+      },
+      {
+        "period": "Nov-17",
+        "employed": 371900
+      },
+      {
+        "period": "Feb-18",
+        "employed": 373000
+      },
+      {
+        "period": "May-18",
+        "employed": 374400
+      },
+      {
+        "period": "Aug-18",
+        "employed": 375800
+      },
+      {
+        "period": "Nov-18",
+        "employed": 377200
+      },
+      {
+        "period": "Feb-19",
+        "employed": 378400
+      },
+      {
+        "period": "May-19",
+        "employed": 379300
+      },
+      {
+        "period": "Aug-19",
+        "employed": 379800
+      },
+      {
+        "period": "Nov-19",
+        "employed": 379900
+      },
+      {
+        "period": "Feb-20",
+        "employed": 379500
+      },
+      {
+        "period": "May-20",
+        "employed": 378800
+      },
+      {
+        "period": "Aug-20",
+        "employed": 377800
+      },
+      {
+        "period": "Nov-20",
+        "employed": 376600
+      },
+      {
+        "period": "Feb-21",
+        "employed": 375200
+      },
+      {
+        "period": "May-21",
+        "employed": 373800
+      },
+      {
+        "period": "Aug-21",
+        "employed": 372500
+      },
+      {
+        "period": "Nov-21",
+        "employed": 371400
+      },
+      {
+        "period": "Feb-22",
+        "employed": 370600
+      },
+      {
+        "period": "May-22",
+        "employed": 370000
+      },
+      {
+        "period": "Aug-22",
+        "employed": 369600
+      },
+      {
+        "period": "Nov-22",
+        "employed": 369300
+      },
+      {
+        "period": "Feb-23",
+        "employed": 369000
+      },
+      {
+        "period": "May-23",
+        "employed": 368400
+      },
+      {
+        "period": "Aug-23",
+        "employed": 367600
+      },
+      {
+        "period": "Nov-23",
+        "employed": 366100
+      },
+      {
+        "period": "Feb-24",
+        "employed": 364100
+      },
+      {
+        "period": "May-24",
+        "employed": 361300
+      },
+      {
+        "period": "Aug-24",
+        "employed": 357800
+      },
+      {
+        "period": "Nov-24",
+        "employed": 353800
+      },
+      {
+        "period": "Feb-25",
+        "employed": 349300
+      },
+      {
+        "period": "May-25",
+        "employed": 344400
+      },
+      {
+        "period": "Aug-25",
+        "employed": 339400
+      },
+      {
+        "period": "Nov-25",
+        "employed": 334200
+      },
+      {
+        "period": "Feb-26",
+        "employed": 328900
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": -20400
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": -5
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": -53600
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": -14
+      }
+    ],
+    "female_share_pct": 32.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 43,
+    "median_ft_annual_aud": 82576,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1588
+      }
+    ],
+    "median_weekly_earnings_aud": 1588,
+    "part_time_share_pct": 17.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 328900,
+        "vacancies": 7236
+      }
+    ],
+    "slug": "wholesale-trade",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "7411",
+        "title": "Storepersons"
+      },
+      {
+        "anzsco_4digit": "5911",
+        "title": "Purchasing and Supply Logistics Clerks"
+      },
+      {
+        "anzsco_4digit": "6113",
+        "title": "Sales Representatives"
+      },
+      {
+        "anzsco_4digit": "1311",
+        "title": "Advertising, Public Relations and Sales Managers"
+      },
+      {
+        "anzsco_4digit": "6211",
+        "title": "Sales Assistants (General)"
+      },
+      {
+        "anzsco_4digit": "1333",
+        "title": "Importers, Exporters and Wholesalers"
+      },
+      {
+        "anzsco_4digit": "7213",
+        "title": "Forklift Drivers"
+      },
+      {
+        "anzsco_4digit": "2254",
+        "title": "Technical Sales Representatives"
+      },
+      {
+        "anzsco_4digit": "1421",
+        "title": "Retail Managers"
+      },
+      {
+        "anzsco_4digit": "7331",
+        "title": "Truck Drivers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Storepersons"
+      },
+      {
+        "occupation_name": "Purchasing and Supply Logistics Clerks"
+      },
+      {
+        "occupation_name": "Sales Representatives"
+      },
+      {
+        "occupation_name": "Advertising, Public Relations and Sales Managers"
+      },
+      {
+        "occupation_name": "Sales Assistants (General)"
+      },
+      {
+        "occupation_name": "Importers, Exporters and Wholesalers"
+      },
+      {
+        "occupation_name": "Forklift Drivers"
+      },
+      {
+        "occupation_name": "Technical Sales Representatives"
+      },
+      {
+        "occupation_name": "Retail Managers"
+      },
+      {
+        "occupation_name": "Truck Drivers"
+      }
+    ],
+    "workforce_share_pct": 2.2
+  },
+  {
+    "industry_name": "Retail Trade",
+    "anzsic_code": "G",
+    "data_quality": "official_govt_data",
+    "employed_count": 1338300,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 1162900
+      },
+      {
+        "period": "May-06",
+        "employed": 1163700
+      },
+      {
+        "period": "Aug-06",
+        "employed": 1166900
+      },
+      {
+        "period": "Nov-06",
+        "employed": 1173100
+      },
+      {
+        "period": "Feb-07",
+        "employed": 1181400
+      },
+      {
+        "period": "May-07",
+        "employed": 1191800
+      },
+      {
+        "period": "Aug-07",
+        "employed": 1204100
+      },
+      {
+        "period": "Nov-07",
+        "employed": 1214900
+      },
+      {
+        "period": "Feb-08",
+        "employed": 1220100
+      },
+      {
+        "period": "May-08",
+        "employed": 1220500
+      },
+      {
+        "period": "Aug-08",
+        "employed": 1217300
+      },
+      {
+        "period": "Nov-08",
+        "employed": 1212200
+      },
+      {
+        "period": "Feb-09",
+        "employed": 1205300
+      },
+      {
+        "period": "May-09",
+        "employed": 1196400
+      },
+      {
+        "period": "Aug-09",
+        "employed": 1187800
+      },
+      {
+        "period": "Nov-09",
+        "employed": 1183300
+      },
+      {
+        "period": "Feb-10",
+        "employed": 1181700
+      },
+      {
+        "period": "May-10",
+        "employed": 1183900
+      },
+      {
+        "period": "Aug-10",
+        "employed": 1189500
+      },
+      {
+        "period": "Nov-10",
+        "employed": 1196300
+      },
+      {
+        "period": "Feb-11",
+        "employed": 1200300
+      },
+      {
+        "period": "May-11",
+        "employed": 1200800
+      },
+      {
+        "period": "Aug-11",
+        "employed": 1199200
+      },
+      {
+        "period": "Nov-11",
+        "employed": 1197000
+      },
+      {
+        "period": "Feb-12",
+        "employed": 1195600
+      },
+      {
+        "period": "May-12",
+        "employed": 1196400
+      },
+      {
+        "period": "Aug-12",
+        "employed": 1199900
+      },
+      {
+        "period": "Nov-12",
+        "employed": 1205900
+      },
+      {
+        "period": "Feb-13",
+        "employed": 1211900
+      },
+      {
+        "period": "May-13",
+        "employed": 1218000
+      },
+      {
+        "period": "Aug-13",
+        "employed": 1222900
+      },
+      {
+        "period": "Nov-13",
+        "employed": 1228300
+      },
+      {
+        "period": "Feb-14",
+        "employed": 1230600
+      },
+      {
+        "period": "May-14",
+        "employed": 1230800
+      },
+      {
+        "period": "Aug-14",
+        "employed": 1230500
+      },
+      {
+        "period": "Nov-14",
+        "employed": 1231600
+      },
+      {
+        "period": "Feb-15",
+        "employed": 1233600
+      },
+      {
+        "period": "May-15",
+        "employed": 1239200
+      },
+      {
+        "period": "Aug-15",
+        "employed": 1247900
+      },
+      {
+        "period": "Nov-15",
+        "employed": 1254600
+      },
+      {
+        "period": "Feb-16",
+        "employed": 1253700
+      },
+      {
+        "period": "May-16",
+        "employed": 1247400
+      },
+      {
+        "period": "Aug-16",
+        "employed": 1240900
+      },
+      {
+        "period": "Nov-16",
+        "employed": 1239100
+      },
+      {
+        "period": "Feb-17",
+        "employed": 1241300
+      },
+      {
+        "period": "May-17",
+        "employed": 1249300
+      },
+      {
+        "period": "Aug-17",
+        "employed": 1259300
+      },
+      {
+        "period": "Nov-17",
+        "employed": 1268900
+      },
+      {
+        "period": "Feb-18",
+        "employed": 1272300
+      },
+      {
+        "period": "May-18",
+        "employed": 1270800
+      },
+      {
+        "period": "Aug-18",
+        "employed": 1268500
+      },
+      {
+        "period": "Nov-18",
+        "employed": 1267800
+      },
+      {
+        "period": "Feb-19",
+        "employed": 1265100
+      },
+      {
+        "period": "May-19",
+        "employed": 1260400
+      },
+      {
+        "period": "Aug-19",
+        "employed": 1253500
+      },
+      {
+        "period": "Nov-19",
+        "employed": 1247900
+      },
+      {
+        "period": "Feb-20",
+        "employed": 1243800
+      },
+      {
+        "period": "Aug-20",
+        "employed": 1247500
+      },
+      {
+        "period": "Nov-20",
+        "employed": 1256200
+      },
+      {
+        "period": "Feb-21",
+        "employed": 1263000
+      },
+      {
+        "period": "May-21",
+        "employed": 1266000
+      },
+      {
+        "period": "Aug-21",
+        "employed": 1268000
+      },
+      {
+        "period": "Nov-21",
+        "employed": 1275700
+      },
+      {
+        "period": "Feb-22",
+        "employed": 1286700
+      },
+      {
+        "period": "May-22",
+        "employed": 1301000
+      },
+      {
+        "period": "Aug-22",
+        "employed": 1316100
+      },
+      {
+        "period": "Nov-22",
+        "employed": 1327500
+      },
+      {
+        "period": "Feb-23",
+        "employed": 1332300
+      },
+      {
+        "period": "May-23",
+        "employed": 1331600
+      },
+      {
+        "period": "Aug-23",
+        "employed": 1330200
+      },
+      {
+        "period": "Nov-23",
+        "employed": 1328000
+      },
+      {
+        "period": "Feb-24",
+        "employed": 1326900
+      },
+      {
+        "period": "May-24",
+        "employed": 1326700
+      },
+      {
+        "period": "Aug-24",
+        "employed": 1330600
+      },
+      {
+        "period": "Nov-24",
+        "employed": 1334500
+      },
+      {
+        "period": "Feb-25",
+        "employed": 1336000
+      },
+      {
+        "period": "May-25",
+        "employed": 1336500
+      },
+      {
+        "period": "Aug-25",
+        "employed": 1336700
+      },
+      {
+        "period": "Nov-25",
+        "employed": 1337600
+      },
+      {
+        "period": "Feb-26",
+        "employed": 1338300
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 2400
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 0
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 175400
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 15
+      }
+    ],
+    "female_share_pct": 55.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 33,
+    "median_ft_annual_aud": 67600,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1300
+      }
+    ],
+    "median_weekly_earnings_aud": 1300,
+    "part_time_share_pct": 50.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 1338300,
+        "vacancies": 29443
+      }
+    ],
+    "slug": "retail-trade",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "6211",
+        "title": "Sales Assistants (General)"
+      },
+      {
+        "anzsco_4digit": "1421",
+        "title": "Retail Managers"
+      },
+      {
+        "anzsco_4digit": "6311",
+        "title": "Checkout Operators and Office Cashiers"
+      },
+      {
+        "anzsco_4digit": "8912",
+        "title": "Shelf Fillers"
+      },
+      {
+        "anzsco_4digit": "6215",
+        "title": "Retail Supervisors"
+      },
+      {
+        "anzsco_4digit": "6214",
+        "title": "Pharmacy Sales Assistants"
+      },
+      {
+        "anzsco_4digit": "7411",
+        "title": "Storepersons"
+      },
+      {
+        "anzsco_4digit": "2515",
+        "title": "Pharmacists"
+      },
+      {
+        "anzsco_4digit": "5911",
+        "title": "Purchasing and Supply Logistics Clerks"
+      },
+      {
+        "anzsco_4digit": "6213",
+        "title": "Motor Vehicle and Vehicle Parts Salespersons"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Sales Assistants (General)"
+      },
+      {
+        "occupation_name": "Retail Managers"
+      },
+      {
+        "occupation_name": "Checkout Operators and Office Cashiers"
+      },
+      {
+        "occupation_name": "Shelf Fillers"
+      },
+      {
+        "occupation_name": "Retail Supervisors"
+      },
+      {
+        "occupation_name": "Pharmacy Sales Assistants"
+      },
+      {
+        "occupation_name": "Storepersons"
+      },
+      {
+        "occupation_name": "Pharmacists"
+      },
+      {
+        "occupation_name": "Purchasing and Supply Logistics Clerks"
+      },
+      {
+        "occupation_name": "Motor Vehicle and Vehicle Parts Salespersons"
+      }
+    ],
+    "workforce_share_pct": 9.1
+  },
+  {
+    "industry_name": "Accommodation and Food Services",
+    "anzsic_code": "H",
+    "data_quality": "official_govt_data",
+    "employed_count": 967200,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 668900
+      },
+      {
+        "period": "May-06",
+        "employed": 669000
+      },
+      {
+        "period": "Aug-06",
+        "employed": 673800
+      },
+      {
+        "period": "Nov-06",
+        "employed": 680800
+      },
+      {
+        "period": "Feb-07",
+        "employed": 688600
+      },
+      {
+        "period": "May-07",
+        "employed": 694800
+      },
+      {
+        "period": "Aug-07",
+        "employed": 698900
+      },
+      {
+        "period": "Nov-07",
+        "employed": 700700
+      },
+      {
+        "period": "Feb-08",
+        "employed": 703000
+      },
+      {
+        "period": "May-08",
+        "employed": 706500
+      },
+      {
+        "period": "Aug-08",
+        "employed": 710200
+      },
+      {
+        "period": "Nov-08",
+        "employed": 713700
+      },
+      {
+        "period": "Feb-09",
+        "employed": 718300
+      },
+      {
+        "period": "May-09",
+        "employed": 724900
+      },
+      {
+        "period": "Aug-09",
+        "employed": 731900
+      },
+      {
+        "period": "Nov-09",
+        "employed": 736800
+      },
+      {
+        "period": "Feb-10",
+        "employed": 740500
+      },
+      {
+        "period": "May-10",
+        "employed": 745300
+      },
+      {
+        "period": "Aug-10",
+        "employed": 750700
+      },
+      {
+        "period": "Nov-10",
+        "employed": 757600
+      },
+      {
+        "period": "Feb-11",
+        "employed": 763300
+      },
+      {
+        "period": "May-11",
+        "employed": 765600
+      },
+      {
+        "period": "Aug-11",
+        "employed": 764600
+      },
+      {
+        "period": "Nov-11",
+        "employed": 762100
+      },
+      {
+        "period": "Feb-12",
+        "employed": 761300
+      },
+      {
+        "period": "May-12",
+        "employed": 765400
+      },
+      {
+        "period": "Aug-12",
+        "employed": 771600
+      },
+      {
+        "period": "Nov-12",
+        "employed": 777500
+      },
+      {
+        "period": "Feb-13",
+        "employed": 781700
+      },
+      {
+        "period": "May-13",
+        "employed": 783600
+      },
+      {
+        "period": "Aug-13",
+        "employed": 783200
+      },
+      {
+        "period": "Nov-13",
+        "employed": 783200
+      },
+      {
+        "period": "Feb-14",
+        "employed": 786600
+      },
+      {
+        "period": "May-14",
+        "employed": 793100
+      },
+      {
+        "period": "Aug-14",
+        "employed": 802500
+      },
+      {
+        "period": "Nov-14",
+        "employed": 812200
+      },
+      {
+        "period": "Feb-15",
+        "employed": 819900
+      },
+      {
+        "period": "May-15",
+        "employed": 824500
+      },
+      {
+        "period": "Aug-15",
+        "employed": 827300
+      },
+      {
+        "period": "Nov-15",
+        "employed": 831200
+      },
+      {
+        "period": "Feb-16",
+        "employed": 836400
+      },
+      {
+        "period": "May-16",
+        "employed": 842700
+      },
+      {
+        "period": "Aug-16",
+        "employed": 848700
+      },
+      {
+        "period": "Nov-16",
+        "employed": 853900
+      },
+      {
+        "period": "Feb-17",
+        "employed": 859800
+      },
+      {
+        "period": "May-17",
+        "employed": 866600
+      },
+      {
+        "period": "Aug-17",
+        "employed": 871600
+      },
+      {
+        "period": "Nov-17",
+        "employed": 874200
+      },
+      {
+        "period": "Feb-18",
+        "employed": 876200
+      },
+      {
+        "period": "May-18",
+        "employed": 879600
+      },
+      {
+        "period": "Aug-18",
+        "employed": 882900
+      },
+      {
+        "period": "Nov-18",
+        "employed": 887700
+      },
+      {
+        "period": "Feb-19",
+        "employed": 893900
+      },
+      {
+        "period": "May-19",
+        "employed": 901200
+      },
+      {
+        "period": "Aug-19",
+        "employed": 907500
+      },
+      {
+        "period": "Nov-19",
+        "employed": 912200
+      },
+      {
+        "period": "Feb-20",
+        "employed": 915200
+      },
+      {
+        "period": "Feb-22",
+        "employed": 913100
+      },
+      {
+        "period": "May-22",
+        "employed": 918100
+      },
+      {
+        "period": "Aug-22",
+        "employed": 925200
+      },
+      {
+        "period": "Nov-22",
+        "employed": 930900
+      },
+      {
+        "period": "Feb-23",
+        "employed": 932200
+      },
+      {
+        "period": "May-23",
+        "employed": 930000
+      },
+      {
+        "period": "Aug-23",
+        "employed": 925800
+      },
+      {
+        "period": "Nov-23",
+        "employed": 923900
+      },
+      {
+        "period": "Feb-24",
+        "employed": 928400
+      },
+      {
+        "period": "May-24",
+        "employed": 938400
+      },
+      {
+        "period": "Aug-24",
+        "employed": 948700
+      },
+      {
+        "period": "Nov-24",
+        "employed": 955300
+      },
+      {
+        "period": "Feb-25",
+        "employed": 958300
+      },
+      {
+        "period": "May-25",
+        "employed": 960500
+      },
+      {
+        "period": "Aug-25",
+        "employed": 963400
+      },
+      {
+        "period": "Nov-25",
+        "employed": 965900
+      },
+      {
+        "period": "Feb-26",
+        "employed": 967200
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 8900
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 0
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 298300
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 44
+      }
+    ],
+    "female_share_pct": 52.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 26,
+    "median_ft_annual_aud": 67600,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1300
+      }
+    ],
+    "median_weekly_earnings_aud": 1300,
+    "part_time_share_pct": 61.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 967200,
+        "vacancies": 21278
+      }
+    ],
+    "slug": "accommodation-and-food-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "4315",
+        "title": "Waiters"
+      },
+      {
+        "anzsco_4digit": "3513",
+        "title": "Chefs"
+      },
+      {
+        "anzsco_4digit": "8513",
+        "title": "Kitchenhands"
+      },
+      {
+        "anzsco_4digit": "4311",
+        "title": "Bar Attendants and Baristas"
+      },
+      {
+        "anzsco_4digit": "6211",
+        "title": "Sales Assistants (General)"
+      },
+      {
+        "anzsco_4digit": "1411",
+        "title": "Cafe and Restaurant Managers"
+      },
+      {
+        "anzsco_4digit": "8511",
+        "title": "Fast Food Cooks"
+      },
+      {
+        "anzsco_4digit": "4312",
+        "title": "Cafe Workers"
+      },
+      {
+        "anzsco_4digit": "1421",
+        "title": "Retail Managers"
+      },
+      {
+        "anzsco_4digit": "3514",
+        "title": "Cooks"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Waiters"
+      },
+      {
+        "occupation_name": "Chefs"
+      },
+      {
+        "occupation_name": "Kitchenhands"
+      },
+      {
+        "occupation_name": "Bar Attendants and Baristas"
+      },
+      {
+        "occupation_name": "Sales Assistants (General)"
+      },
+      {
+        "occupation_name": "Cafe and Restaurant Managers"
+      },
+      {
+        "occupation_name": "Fast Food Cooks"
+      },
+      {
+        "occupation_name": "Cafe Workers"
+      },
+      {
+        "occupation_name": "Retail Managers"
+      },
+      {
+        "occupation_name": "Cooks"
+      }
+    ],
+    "workforce_share_pct": 6.5
+  },
+  {
+    "industry_name": "Transport, Postal and Warehousing",
+    "anzsic_code": "I",
+    "data_quality": "official_govt_data",
+    "employed_count": 754500,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 498200
+      },
+      {
+        "period": "May-06",
+        "employed": 501000
+      },
+      {
+        "period": "Aug-06",
+        "employed": 504600
+      },
+      {
+        "period": "Nov-06",
+        "employed": 510000
+      },
+      {
+        "period": "Feb-07",
+        "employed": 518200
+      },
+      {
+        "period": "May-07",
+        "employed": 527800
+      },
+      {
+        "period": "Aug-07",
+        "employed": 536900
+      },
+      {
+        "period": "Nov-07",
+        "employed": 545600
+      },
+      {
+        "period": "Feb-08",
+        "employed": 554500
+      },
+      {
+        "period": "May-08",
+        "employed": 564700
+      },
+      {
+        "period": "Aug-08",
+        "employed": 574400
+      },
+      {
+        "period": "Nov-08",
+        "employed": 582000
+      },
+      {
+        "period": "Feb-09",
+        "employed": 585400
+      },
+      {
+        "period": "May-09",
+        "employed": 584500
+      },
+      {
+        "period": "Aug-09",
+        "employed": 580300
+      },
+      {
+        "period": "Nov-09",
+        "employed": 575800
+      },
+      {
+        "period": "Feb-10",
+        "employed": 573600
+      },
+      {
+        "period": "May-10",
+        "employed": 574000
+      },
+      {
+        "period": "Aug-10",
+        "employed": 574600
+      },
+      {
+        "period": "Nov-10",
+        "employed": 575600
+      },
+      {
+        "period": "Feb-11",
+        "employed": 575800
+      },
+      {
+        "period": "May-11",
+        "employed": 573800
+      },
+      {
+        "period": "Aug-11",
+        "employed": 570100
+      },
+      {
+        "period": "Nov-11",
+        "employed": 565300
+      },
+      {
+        "period": "Feb-12",
+        "employed": 561800
+      },
+      {
+        "period": "May-12",
+        "employed": 562600
+      },
+      {
+        "period": "Aug-12",
+        "employed": 568400
+      },
+      {
+        "period": "Nov-12",
+        "employed": 577000
+      },
+      {
+        "period": "Feb-13",
+        "employed": 584000
+      },
+      {
+        "period": "May-13",
+        "employed": 587500
+      },
+      {
+        "period": "Aug-13",
+        "employed": 589300
+      },
+      {
+        "period": "Nov-13",
+        "employed": 590300
+      },
+      {
+        "period": "Feb-14",
+        "employed": 590900
+      },
+      {
+        "period": "May-14",
+        "employed": 592200
+      },
+      {
+        "period": "Aug-14",
+        "employed": 595200
+      },
+      {
+        "period": "Nov-14",
+        "employed": 599300
+      },
+      {
+        "period": "Feb-15",
+        "employed": 603800
+      },
+      {
+        "period": "May-15",
+        "employed": 609300
+      },
+      {
+        "period": "Aug-15",
+        "employed": 614700
+      },
+      {
+        "period": "Nov-15",
+        "employed": 618600
+      },
+      {
+        "period": "Feb-16",
+        "employed": 620700
+      },
+      {
+        "period": "May-16",
+        "employed": 620200
+      },
+      {
+        "period": "Aug-16",
+        "employed": 619100
+      },
+      {
+        "period": "Nov-16",
+        "employed": 619000
+      },
+      {
+        "period": "Feb-17",
+        "employed": 621000
+      },
+      {
+        "period": "May-17",
+        "employed": 626400
+      },
+      {
+        "period": "Aug-17",
+        "employed": 631600
+      },
+      {
+        "period": "Nov-17",
+        "employed": 635200
+      },
+      {
+        "period": "Feb-18",
+        "employed": 637100
+      },
+      {
+        "period": "May-18",
+        "employed": 639300
+      },
+      {
+        "period": "Aug-18",
+        "employed": 644200
+      },
+      {
+        "period": "Nov-18",
+        "employed": 649800
+      },
+      {
+        "period": "Feb-19",
+        "employed": 654400
+      },
+      {
+        "period": "May-19",
+        "employed": 657200
+      },
+      {
+        "period": "Aug-19",
+        "employed": 658800
+      },
+      {
+        "period": "Nov-19",
+        "employed": 658400
+      },
+      {
+        "period": "Feb-20",
+        "employed": 657300
+      },
+      {
+        "period": "Feb-21",
+        "employed": 653800
+      },
+      {
+        "period": "May-21",
+        "employed": 653100
+      },
+      {
+        "period": "Aug-21",
+        "employed": 655800
+      },
+      {
+        "period": "Nov-21",
+        "employed": 662800
+      },
+      {
+        "period": "Feb-22",
+        "employed": 673100
+      },
+      {
+        "period": "May-22",
+        "employed": 684900
+      },
+      {
+        "period": "Aug-22",
+        "employed": 696200
+      },
+      {
+        "period": "Nov-22",
+        "employed": 705500
+      },
+      {
+        "period": "Feb-23",
+        "employed": 712300
+      },
+      {
+        "period": "May-23",
+        "employed": 719500
+      },
+      {
+        "period": "Aug-23",
+        "employed": 726200
+      },
+      {
+        "period": "Nov-23",
+        "employed": 730500
+      },
+      {
+        "period": "Feb-24",
+        "employed": 732000
+      },
+      {
+        "period": "May-24",
+        "employed": 732900
+      },
+      {
+        "period": "Aug-24",
+        "employed": 734100
+      },
+      {
+        "period": "Nov-24",
+        "employed": 737000
+      },
+      {
+        "period": "Feb-25",
+        "employed": 739200
+      },
+      {
+        "period": "May-25",
+        "employed": 742200
+      },
+      {
+        "period": "Aug-25",
+        "employed": 744600
+      },
+      {
+        "period": "Nov-25",
+        "employed": 748500
+      },
+      {
+        "period": "Feb-26",
+        "employed": 754500
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 15300
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 2
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 256400
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 51
+      }
+    ],
+    "female_share_pct": 22.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 43,
+    "median_ft_annual_aud": 83616,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1608
+      }
+    ],
+    "median_weekly_earnings_aud": 1608,
+    "part_time_share_pct": 23.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 754500,
+        "vacancies": 16599
+      }
+    ],
+    "slug": "transport-postal-and-warehousing",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "7331",
+        "title": "Truck Drivers"
+      },
+      {
+        "anzsco_4digit": "7411",
+        "title": "Storepersons"
+      },
+      {
+        "anzsco_4digit": "7321",
+        "title": "Delivery Drivers"
+      },
+      {
+        "anzsco_4digit": "7311",
+        "title": "Automobile Drivers"
+      },
+      {
+        "anzsco_4digit": "5612",
+        "title": "Couriers and Postal Deliverers"
+      },
+      {
+        "anzsco_4digit": "7312",
+        "title": "Bus and Coach Drivers"
+      },
+      {
+        "anzsco_4digit": "5912",
+        "title": "Transport and Despatch Clerks"
+      },
+      {
+        "anzsco_4digit": "7213",
+        "title": "Forklift Drivers"
+      },
+      {
+        "anzsco_4digit": "1336",
+        "title": "Supply, Distribution and Procurement Managers"
+      },
+      {
+        "anzsco_4digit": "7313",
+        "title": "Train and Tram Drivers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Truck Drivers"
+      },
+      {
+        "occupation_name": "Storepersons"
+      },
+      {
+        "occupation_name": "Delivery Drivers"
+      },
+      {
+        "occupation_name": "Automobile Drivers"
+      },
+      {
+        "occupation_name": "Couriers and Postal Deliverers"
+      },
+      {
+        "occupation_name": "Bus and Coach Drivers"
+      },
+      {
+        "occupation_name": "Transport and Despatch Clerks"
+      },
+      {
+        "occupation_name": "Forklift Drivers"
+      },
+      {
+        "occupation_name": "Supply, Distribution and Procurement Managers"
+      },
+      {
+        "occupation_name": "Train and Tram Drivers"
+      }
+    ],
+    "workforce_share_pct": 5.1
+  },
+  {
+    "industry_name": "Information Media and Telecommunications",
+    "anzsic_code": "J",
+    "data_quality": "official_govt_data",
+    "employed_count": 178100,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 233200
+      },
+      {
+        "period": "May-06",
+        "employed": 233400
+      },
+      {
+        "period": "Aug-06",
+        "employed": 233400
+      },
+      {
+        "period": "Nov-06",
+        "employed": 233200
+      },
+      {
+        "period": "Feb-07",
+        "employed": 232800
+      },
+      {
+        "period": "May-07",
+        "employed": 232200
+      },
+      {
+        "period": "Aug-07",
+        "employed": 231500
+      },
+      {
+        "period": "Nov-07",
+        "employed": 230500
+      },
+      {
+        "period": "Feb-08",
+        "employed": 229500
+      },
+      {
+        "period": "May-08",
+        "employed": 228400
+      },
+      {
+        "period": "Aug-08",
+        "employed": 227200
+      },
+      {
+        "period": "Nov-08",
+        "employed": 225900
+      },
+      {
+        "period": "Feb-09",
+        "employed": 224700
+      },
+      {
+        "period": "May-09",
+        "employed": 223400
+      },
+      {
+        "period": "Aug-09",
+        "employed": 222200
+      },
+      {
+        "period": "Nov-09",
+        "employed": 221000
+      },
+      {
+        "period": "Feb-10",
+        "employed": 219900
+      },
+      {
+        "period": "May-10",
+        "employed": 218800
+      },
+      {
+        "period": "Aug-10",
+        "employed": 217900
+      },
+      {
+        "period": "Nov-10",
+        "employed": 217000
+      },
+      {
+        "period": "Feb-11",
+        "employed": 216200
+      },
+      {
+        "period": "May-11",
+        "employed": 215400
+      },
+      {
+        "period": "Aug-11",
+        "employed": 214800
+      },
+      {
+        "period": "Nov-11",
+        "employed": 214200
+      },
+      {
+        "period": "Feb-12",
+        "employed": 213600
+      },
+      {
+        "period": "May-12",
+        "employed": 213000
+      },
+      {
+        "period": "Aug-12",
+        "employed": 212500
+      },
+      {
+        "period": "Nov-12",
+        "employed": 211900
+      },
+      {
+        "period": "Feb-13",
+        "employed": 211400
+      },
+      {
+        "period": "May-13",
+        "employed": 210900
+      },
+      {
+        "period": "Aug-13",
+        "employed": 210400
+      },
+      {
+        "period": "Nov-13",
+        "employed": 210000
+      },
+      {
+        "period": "Feb-14",
+        "employed": 209700
+      },
+      {
+        "period": "May-14",
+        "employed": 209500
+      },
+      {
+        "period": "Aug-14",
+        "employed": 209300
+      },
+      {
+        "period": "Nov-14",
+        "employed": 209300
+      },
+      {
+        "period": "Feb-15",
+        "employed": 209200
+      },
+      {
+        "period": "May-15",
+        "employed": 209300
+      },
+      {
+        "period": "Aug-15",
+        "employed": 209300
+      },
+      {
+        "period": "Nov-15",
+        "employed": 209400
+      },
+      {
+        "period": "Feb-16",
+        "employed": 209500
+      },
+      {
+        "period": "May-16",
+        "employed": 209500
+      },
+      {
+        "period": "Aug-16",
+        "employed": 209600
+      },
+      {
+        "period": "Nov-16",
+        "employed": 209600
+      },
+      {
+        "period": "Feb-17",
+        "employed": 209500
+      },
+      {
+        "period": "May-17",
+        "employed": 209300
+      },
+      {
+        "period": "Aug-17",
+        "employed": 209100
+      },
+      {
+        "period": "Nov-17",
+        "employed": 208700
+      },
+      {
+        "period": "Feb-18",
+        "employed": 208200
+      },
+      {
+        "period": "May-18",
+        "employed": 207500
+      },
+      {
+        "period": "Aug-18",
+        "employed": 206800
+      },
+      {
+        "period": "Nov-18",
+        "employed": 205900
+      },
+      {
+        "period": "Feb-19",
+        "employed": 204900
+      },
+      {
+        "period": "May-19",
+        "employed": 203800
+      },
+      {
+        "period": "Aug-19",
+        "employed": 202600
+      },
+      {
+        "period": "Nov-19",
+        "employed": 201400
+      },
+      {
+        "period": "Feb-20",
+        "employed": 200200
+      },
+      {
+        "period": "May-20",
+        "employed": 199000
+      },
+      {
+        "period": "Aug-20",
+        "employed": 197800
+      },
+      {
+        "period": "Nov-20",
+        "employed": 196700
+      },
+      {
+        "period": "Feb-21",
+        "employed": 195600
+      },
+      {
+        "period": "May-21",
+        "employed": 194700
+      },
+      {
+        "period": "Aug-21",
+        "employed": 193800
+      },
+      {
+        "period": "Nov-21",
+        "employed": 192900
+      },
+      {
+        "period": "Feb-22",
+        "employed": 192200
+      },
+      {
+        "period": "May-22",
+        "employed": 191400
+      },
+      {
+        "period": "Aug-22",
+        "employed": 190700
+      },
+      {
+        "period": "Nov-22",
+        "employed": 190000
+      },
+      {
+        "period": "Feb-23",
+        "employed": 189200
+      },
+      {
+        "period": "May-23",
+        "employed": 188500
+      },
+      {
+        "period": "Aug-23",
+        "employed": 187700
+      },
+      {
+        "period": "Nov-23",
+        "employed": 186900
+      },
+      {
+        "period": "Feb-24",
+        "employed": 186100
+      },
+      {
+        "period": "May-24",
+        "employed": 185200
+      },
+      {
+        "period": "Aug-24",
+        "employed": 184300
+      },
+      {
+        "period": "Nov-24",
+        "employed": 183400
+      },
+      {
+        "period": "Feb-25",
+        "employed": 182400
+      },
+      {
+        "period": "May-25",
+        "employed": 181300
+      },
+      {
+        "period": "Aug-25",
+        "employed": 180300
+      },
+      {
+        "period": "Nov-25",
+        "employed": 179200
+      },
+      {
+        "period": "Feb-26",
+        "employed": 178100
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": -4300
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": -2
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": -55100
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": -23
+      }
+    ],
+    "female_share_pct": 41.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 38,
+    "median_ft_annual_aud": 97500,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1875
+      }
+    ],
+    "median_weekly_earnings_aud": 1875,
+    "part_time_share_pct": 22.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 178100,
+        "vacancies": 3918
+      }
+    ],
+    "slug": "information-media-and-telecommunications",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "2123",
+        "title": "Film, Television, Radio and Stage Directors"
+      },
+      {
+        "anzsco_4digit": "2124",
+        "title": "Journalists and Other Writers"
+      },
+      {
+        "anzsco_4digit": "2121",
+        "title": "Artistic Directors, and Media Producers and Presenters"
+      },
+      {
+        "anzsco_4digit": "2633",
+        "title": "Telecommunications Engineering Professionals"
+      },
+      {
+        "anzsco_4digit": "2613",
+        "title": "Software and Applications Programmers"
+      },
+      {
+        "anzsco_4digit": "3995",
+        "title": "Performing Arts Technicians"
+      },
+      {
+        "anzsco_4digit": "3424",
+        "title": "Telecommunications Trades Workers"
+      },
+      {
+        "anzsco_4digit": "2246",
+        "title": "Librarians"
+      },
+      {
+        "anzsco_4digit": "2324",
+        "title": "Graphic and Web Designers, and Illustrators"
+      },
+      {
+        "anzsco_4digit": "1351",
+        "title": "ICT Managers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Film, Television, Radio and Stage Directors"
+      },
+      {
+        "occupation_name": "Journalists and Other Writers"
+      },
+      {
+        "occupation_name": "Artistic Directors, and Media Producers and Presenters"
+      },
+      {
+        "occupation_name": "Telecommunications Engineering Professionals"
+      },
+      {
+        "occupation_name": "Software and Applications Programmers"
+      },
+      {
+        "occupation_name": "Performing Arts Technicians"
+      },
+      {
+        "occupation_name": "Telecommunications Trades Workers"
+      },
+      {
+        "occupation_name": "Librarians"
+      },
+      {
+        "occupation_name": "Graphic and Web Designers, and Illustrators"
+      },
+      {
+        "occupation_name": "ICT Managers"
+      }
+    ],
+    "workforce_share_pct": 1.2
+  },
+  {
+    "industry_name": "Financial and Insurance Services",
+    "anzsic_code": "K",
+    "data_quality": "official_govt_data",
+    "employed_count": 546000,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 378600
+      },
+      {
+        "period": "May-06",
+        "employed": 384300
+      },
+      {
+        "period": "Aug-06",
+        "employed": 390600
+      },
+      {
+        "period": "Nov-06",
+        "employed": 397300
+      },
+      {
+        "period": "Feb-07",
+        "employed": 402500
+      },
+      {
+        "period": "May-07",
+        "employed": 405300
+      },
+      {
+        "period": "Aug-07",
+        "employed": 406500
+      },
+      {
+        "period": "Nov-07",
+        "employed": 407200
+      },
+      {
+        "period": "Feb-08",
+        "employed": 407100
+      },
+      {
+        "period": "May-08",
+        "employed": 406500
+      },
+      {
+        "period": "Aug-08",
+        "employed": 405200
+      },
+      {
+        "period": "Nov-08",
+        "employed": 403000
+      },
+      {
+        "period": "Feb-09",
+        "employed": 401100
+      },
+      {
+        "period": "May-09",
+        "employed": 399800
+      },
+      {
+        "period": "Aug-09",
+        "employed": 399600
+      },
+      {
+        "period": "Nov-09",
+        "employed": 399900
+      },
+      {
+        "period": "Feb-10",
+        "employed": 399600
+      },
+      {
+        "period": "May-10",
+        "employed": 398200
+      },
+      {
+        "period": "Aug-10",
+        "employed": 398400
+      },
+      {
+        "period": "Nov-10",
+        "employed": 401400
+      },
+      {
+        "period": "Feb-11",
+        "employed": 407700
+      },
+      {
+        "period": "May-11",
+        "employed": 414900
+      },
+      {
+        "period": "Aug-11",
+        "employed": 420400
+      },
+      {
+        "period": "Nov-11",
+        "employed": 423500
+      },
+      {
+        "period": "Feb-12",
+        "employed": 424800
+      },
+      {
+        "period": "May-12",
+        "employed": 424800
+      },
+      {
+        "period": "Aug-12",
+        "employed": 423400
+      },
+      {
+        "period": "Nov-12",
+        "employed": 421900
+      },
+      {
+        "period": "Feb-13",
+        "employed": 420700
+      },
+      {
+        "period": "May-13",
+        "employed": 419900
+      },
+      {
+        "period": "Aug-13",
+        "employed": 418200
+      },
+      {
+        "period": "Nov-13",
+        "employed": 415300
+      },
+      {
+        "period": "Feb-14",
+        "employed": 412400
+      },
+      {
+        "period": "May-14",
+        "employed": 410100
+      },
+      {
+        "period": "Aug-14",
+        "employed": 409100
+      },
+      {
+        "period": "Nov-14",
+        "employed": 409400
+      },
+      {
+        "period": "Feb-15",
+        "employed": 411400
+      },
+      {
+        "period": "May-15",
+        "employed": 415700
+      },
+      {
+        "period": "Aug-15",
+        "employed": 422600
+      },
+      {
+        "period": "Nov-15",
+        "employed": 429600
+      },
+      {
+        "period": "Feb-16",
+        "employed": 433500
+      },
+      {
+        "period": "May-16",
+        "employed": 435600
+      },
+      {
+        "period": "Aug-16",
+        "employed": 436300
+      },
+      {
+        "period": "Nov-16",
+        "employed": 436200
+      },
+      {
+        "period": "Feb-17",
+        "employed": 436100
+      },
+      {
+        "period": "May-17",
+        "employed": 434500
+      },
+      {
+        "period": "Aug-17",
+        "employed": 432800
+      },
+      {
+        "period": "Nov-17",
+        "employed": 432900
+      },
+      {
+        "period": "Feb-18",
+        "employed": 435300
+      },
+      {
+        "period": "May-18",
+        "employed": 438600
+      },
+      {
+        "period": "Aug-18",
+        "employed": 441100
+      },
+      {
+        "period": "Nov-18",
+        "employed": 442000
+      },
+      {
+        "period": "Feb-19",
+        "employed": 443000
+      },
+      {
+        "period": "May-19",
+        "employed": 445100
+      },
+      {
+        "period": "Aug-19",
+        "employed": 449500
+      },
+      {
+        "period": "Nov-19",
+        "employed": 455900
+      },
+      {
+        "period": "Feb-20",
+        "employed": 462700
+      },
+      {
+        "period": "May-20",
+        "employed": 468700
+      },
+      {
+        "period": "Aug-20",
+        "employed": 473200
+      },
+      {
+        "period": "Nov-20",
+        "employed": 477400
+      },
+      {
+        "period": "Feb-21",
+        "employed": 483600
+      },
+      {
+        "period": "May-21",
+        "employed": 493700
+      },
+      {
+        "period": "Aug-21",
+        "employed": 507300
+      },
+      {
+        "period": "Nov-21",
+        "employed": 521300
+      },
+      {
+        "period": "Feb-22",
+        "employed": 534400
+      },
+      {
+        "period": "May-22",
+        "employed": 543800
+      },
+      {
+        "period": "Aug-22",
+        "employed": 549200
+      },
+      {
+        "period": "Nov-22",
+        "employed": 552400
+      },
+      {
+        "period": "Feb-23",
+        "employed": 553200
+      },
+      {
+        "period": "May-23",
+        "employed": 553400
+      },
+      {
+        "period": "Aug-23",
+        "employed": 552200
+      },
+      {
+        "period": "Nov-23",
+        "employed": 548900
+      },
+      {
+        "period": "Feb-24",
+        "employed": 543900
+      },
+      {
+        "period": "May-24",
+        "employed": 540300
+      },
+      {
+        "period": "Aug-24",
+        "employed": 541000
+      },
+      {
+        "period": "Nov-24",
+        "employed": 544900
+      },
+      {
+        "period": "Feb-25",
+        "employed": 549600
+      },
+      {
+        "period": "May-25",
+        "employed": 552300
+      },
+      {
+        "period": "Aug-25",
+        "employed": 551000
+      },
+      {
+        "period": "Nov-25",
+        "employed": 548400
+      },
+      {
+        "period": "Feb-26",
+        "employed": 546000
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": -3600
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 0
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 167400
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 44
+      }
+    ],
+    "female_share_pct": 52.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 41,
+    "median_ft_annual_aud": 112476,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 2163
+      }
+    ],
+    "median_weekly_earnings_aud": 2163,
+    "part_time_share_pct": 14.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 546000,
+        "vacancies": 12012
+      }
+    ],
+    "slug": "financial-and-insurance-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "2221",
+        "title": "Financial Brokers"
+      },
+      {
+        "anzsco_4digit": "2223",
+        "title": "Financial Investment Advisers and Managers"
+      },
+      {
+        "anzsco_4digit": "5521",
+        "title": "Bank Workers"
+      },
+      {
+        "anzsco_4digit": "5523",
+        "title": "Insurance, Money Market and Statistical Clerks"
+      },
+      {
+        "anzsco_4digit": "5522",
+        "title": "Credit and Loans Officers"
+      },
+      {
+        "anzsco_4digit": "2613",
+        "title": "Software and Applications Programmers"
+      },
+      {
+        "anzsco_4digit": "2211",
+        "title": "Accountants"
+      },
+      {
+        "anzsco_4digit": "1322",
+        "title": "Finance Managers"
+      },
+      {
+        "anzsco_4digit": "2247",
+        "title": "Management and Organisation Analysts"
+      },
+      {
+        "anzsco_4digit": "1499",
+        "title": "Other Hospitality, Retail and Service Managers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Financial Brokers"
+      },
+      {
+        "occupation_name": "Financial Investment Advisers and Managers"
+      },
+      {
+        "occupation_name": "Bank Workers"
+      },
+      {
+        "occupation_name": "Insurance, Money Market and Statistical Clerks"
+      },
+      {
+        "occupation_name": "Credit and Loans Officers"
+      },
+      {
+        "occupation_name": "Software and Applications Programmers"
+      },
+      {
+        "occupation_name": "Accountants"
+      },
+      {
+        "occupation_name": "Finance Managers"
+      },
+      {
+        "occupation_name": "Management and Organisation Analysts"
+      },
+      {
+        "occupation_name": "Other Hospitality, Retail and Service Managers"
+      }
+    ],
+    "workforce_share_pct": 3.7
+  },
+  {
+    "industry_name": "Rental, Hiring and Real Estate Services",
+    "anzsic_code": "L",
+    "data_quality": "official_govt_data",
+    "employed_count": 226200,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 188100
+      },
+      {
+        "period": "May-06",
+        "employed": 189800
+      },
+      {
+        "period": "Aug-06",
+        "employed": 191300
+      },
+      {
+        "period": "Nov-06",
+        "employed": 192600
+      },
+      {
+        "period": "Feb-07",
+        "employed": 193700
+      },
+      {
+        "period": "May-07",
+        "employed": 194500
+      },
+      {
+        "period": "Aug-07",
+        "employed": 195100
+      },
+      {
+        "period": "Nov-07",
+        "employed": 195400
+      },
+      {
+        "period": "Feb-08",
+        "employed": 195500
+      },
+      {
+        "period": "May-08",
+        "employed": 195400
+      },
+      {
+        "period": "Aug-08",
+        "employed": 195100
+      },
+      {
+        "period": "Nov-08",
+        "employed": 194800
+      },
+      {
+        "period": "Feb-09",
+        "employed": 194400
+      },
+      {
+        "period": "May-09",
+        "employed": 194100
+      },
+      {
+        "period": "Aug-09",
+        "employed": 193900
+      },
+      {
+        "period": "Nov-09",
+        "employed": 194000
+      },
+      {
+        "period": "Feb-10",
+        "employed": 194300
+      },
+      {
+        "period": "May-10",
+        "employed": 194800
+      },
+      {
+        "period": "Aug-10",
+        "employed": 195500
+      },
+      {
+        "period": "Nov-10",
+        "employed": 196300
+      },
+      {
+        "period": "Feb-11",
+        "employed": 197200
+      },
+      {
+        "period": "May-11",
+        "employed": 198100
+      },
+      {
+        "period": "Aug-11",
+        "employed": 199000
+      },
+      {
+        "period": "Nov-11",
+        "employed": 199900
+      },
+      {
+        "period": "Feb-12",
+        "employed": 200700
+      },
+      {
+        "period": "May-12",
+        "employed": 201500
+      },
+      {
+        "period": "Aug-12",
+        "employed": 202300
+      },
+      {
+        "period": "Nov-12",
+        "employed": 203000
+      },
+      {
+        "period": "Feb-13",
+        "employed": 203800
+      },
+      {
+        "period": "May-13",
+        "employed": 204600
+      },
+      {
+        "period": "Aug-13",
+        "employed": 205600
+      },
+      {
+        "period": "Nov-13",
+        "employed": 206600
+      },
+      {
+        "period": "Feb-14",
+        "employed": 207600
+      },
+      {
+        "period": "May-14",
+        "employed": 208600
+      },
+      {
+        "period": "Aug-14",
+        "employed": 209500
+      },
+      {
+        "period": "Nov-14",
+        "employed": 210200
+      },
+      {
+        "period": "Feb-15",
+        "employed": 210800
+      },
+      {
+        "period": "May-15",
+        "employed": 211300
+      },
+      {
+        "period": "Aug-15",
+        "employed": 211600
+      },
+      {
+        "period": "Nov-15",
+        "employed": 211900
+      },
+      {
+        "period": "Feb-16",
+        "employed": 212100
+      },
+      {
+        "period": "May-16",
+        "employed": 212100
+      },
+      {
+        "period": "Aug-16",
+        "employed": 212100
+      },
+      {
+        "period": "Nov-16",
+        "employed": 212100
+      },
+      {
+        "period": "Feb-17",
+        "employed": 212100
+      },
+      {
+        "period": "May-17",
+        "employed": 212000
+      },
+      {
+        "period": "Aug-17",
+        "employed": 212000
+      },
+      {
+        "period": "Nov-17",
+        "employed": 212100
+      },
+      {
+        "period": "Feb-18",
+        "employed": 212100
+      },
+      {
+        "period": "May-18",
+        "employed": 212200
+      },
+      {
+        "period": "Aug-18",
+        "employed": 212300
+      },
+      {
+        "period": "Nov-18",
+        "employed": 212500
+      },
+      {
+        "period": "Feb-19",
+        "employed": 212600
+      },
+      {
+        "period": "May-19",
+        "employed": 212900
+      },
+      {
+        "period": "Aug-19",
+        "employed": 213200
+      },
+      {
+        "period": "Nov-19",
+        "employed": 213600
+      },
+      {
+        "period": "Feb-20",
+        "employed": 214000
+      },
+      {
+        "period": "May-20",
+        "employed": 214600
+      },
+      {
+        "period": "Aug-20",
+        "employed": 215300
+      },
+      {
+        "period": "Nov-20",
+        "employed": 216100
+      },
+      {
+        "period": "Feb-21",
+        "employed": 217000
+      },
+      {
+        "period": "May-21",
+        "employed": 218100
+      },
+      {
+        "period": "Aug-21",
+        "employed": 219200
+      },
+      {
+        "period": "Nov-21",
+        "employed": 220300
+      },
+      {
+        "period": "Feb-22",
+        "employed": 221400
+      },
+      {
+        "period": "May-22",
+        "employed": 222400
+      },
+      {
+        "period": "Aug-22",
+        "employed": 223300
+      },
+      {
+        "period": "Nov-22",
+        "employed": 224200
+      },
+      {
+        "period": "Feb-23",
+        "employed": 225200
+      },
+      {
+        "period": "May-23",
+        "employed": 226200
+      },
+      {
+        "period": "Aug-23",
+        "employed": 227200
+      },
+      {
+        "period": "Nov-23",
+        "employed": 228200
+      },
+      {
+        "period": "Feb-24",
+        "employed": 229200
+      },
+      {
+        "period": "May-24",
+        "employed": 230000
+      },
+      {
+        "period": "Aug-24",
+        "employed": 230600
+      },
+      {
+        "period": "Nov-24",
+        "employed": 230800
+      },
+      {
+        "period": "Feb-25",
+        "employed": 230500
+      },
+      {
+        "period": "May-25",
+        "employed": 229800
+      },
+      {
+        "period": "Aug-25",
+        "employed": 228800
+      },
+      {
+        "period": "Nov-25",
+        "employed": 227600
+      },
+      {
+        "period": "Feb-26",
+        "employed": 226200
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": -4300
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": -1
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 38100
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 20
+      }
+    ],
+    "female_share_pct": 48.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 42,
+    "median_ft_annual_aud": 88400,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1700
+      }
+    ],
+    "median_weekly_earnings_aud": 1700,
+    "part_time_share_pct": 24.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 226200,
+        "vacancies": 4976
+      }
+    ],
+    "slug": "rental-hiring-and-real-estate-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "6121",
+        "title": "Real Estate Sales Agents"
+      },
+      {
+        "anzsco_4digit": "1499",
+        "title": "Other Hospitality, Retail and Service Managers"
+      },
+      {
+        "anzsco_4digit": "2245",
+        "title": "Land Economists and Valuers"
+      },
+      {
+        "anzsco_4digit": "5311",
+        "title": "General Clerks"
+      },
+      {
+        "anzsco_4digit": "2211",
+        "title": "Accountants"
+      },
+      {
+        "anzsco_4digit": "5121",
+        "title": "Office Managers"
+      },
+      {
+        "anzsco_4digit": "1311",
+        "title": "Advertising, Public Relations and Sales Managers"
+      },
+      {
+        "anzsco_4digit": "5421",
+        "title": "Receptionists"
+      },
+      {
+        "anzsco_4digit": "5211",
+        "title": "Personal Assistants"
+      },
+      {
+        "anzsco_4digit": "3232",
+        "title": "Metal Fitters and Machinists"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Real Estate Sales Agents"
+      },
+      {
+        "occupation_name": "Other Hospitality, Retail and Service Managers"
+      },
+      {
+        "occupation_name": "Land Economists and Valuers"
+      },
+      {
+        "occupation_name": "General Clerks"
+      },
+      {
+        "occupation_name": "Accountants"
+      },
+      {
+        "occupation_name": "Office Managers"
+      },
+      {
+        "occupation_name": "Advertising, Public Relations and Sales Managers"
+      },
+      {
+        "occupation_name": "Receptionists"
+      },
+      {
+        "occupation_name": "Personal Assistants"
+      },
+      {
+        "occupation_name": "Metal Fitters and Machinists"
+      }
+    ],
+    "workforce_share_pct": 1.5
+  },
+  {
+    "industry_name": "Professional, Scientific and Technical Services",
+    "anzsic_code": "M",
+    "data_quality": "official_govt_data",
+    "employed_count": 1401200,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 713100
+      },
+      {
+        "period": "May-06",
+        "employed": 722700
+      },
+      {
+        "period": "Aug-06",
+        "employed": 730300
+      },
+      {
+        "period": "Nov-06",
+        "employed": 735500
+      },
+      {
+        "period": "Feb-07",
+        "employed": 740400
+      },
+      {
+        "period": "May-07",
+        "employed": 748500
+      },
+      {
+        "period": "Aug-07",
+        "employed": 758900
+      },
+      {
+        "period": "Nov-07",
+        "employed": 768900
+      },
+      {
+        "period": "Feb-08",
+        "employed": 776800
+      },
+      {
+        "period": "May-08",
+        "employed": 780700
+      },
+      {
+        "period": "Aug-08",
+        "employed": 782800
+      },
+      {
+        "period": "Nov-08",
+        "employed": 784900
+      },
+      {
+        "period": "Feb-09",
+        "employed": 786400
+      },
+      {
+        "period": "May-09",
+        "employed": 791800
+      },
+      {
+        "period": "Aug-09",
+        "employed": 802600
+      },
+      {
+        "period": "Nov-09",
+        "employed": 817000
+      },
+      {
+        "period": "Feb-10",
+        "employed": 829500
+      },
+      {
+        "period": "May-10",
+        "employed": 837800
+      },
+      {
+        "period": "Aug-10",
+        "employed": 843500
+      },
+      {
+        "period": "Nov-10",
+        "employed": 848000
+      },
+      {
+        "period": "Feb-11",
+        "employed": 852500
+      },
+      {
+        "period": "May-11",
+        "employed": 856900
+      },
+      {
+        "period": "Aug-11",
+        "employed": 863800
+      },
+      {
+        "period": "Nov-11",
+        "employed": 873200
+      },
+      {
+        "period": "Feb-12",
+        "employed": 885100
+      },
+      {
+        "period": "May-12",
+        "employed": 896600
+      },
+      {
+        "period": "Aug-12",
+        "employed": 903900
+      },
+      {
+        "period": "Nov-12",
+        "employed": 907000
+      },
+      {
+        "period": "Feb-13",
+        "employed": 907300
+      },
+      {
+        "period": "May-13",
+        "employed": 905900
+      },
+      {
+        "period": "Aug-13",
+        "employed": 904900
+      },
+      {
+        "period": "Nov-13",
+        "employed": 906100
+      },
+      {
+        "period": "Feb-14",
+        "employed": 912800
+      },
+      {
+        "period": "May-14",
+        "employed": 924200
+      },
+      {
+        "period": "Aug-14",
+        "employed": 938200
+      },
+      {
+        "period": "Nov-14",
+        "employed": 954200
+      },
+      {
+        "period": "Feb-15",
+        "employed": 971400
+      },
+      {
+        "period": "May-15",
+        "employed": 986200
+      },
+      {
+        "period": "Aug-15",
+        "employed": 995600
+      },
+      {
+        "period": "Nov-15",
+        "employed": 1002900
+      },
+      {
+        "period": "Feb-16",
+        "employed": 1007800
+      },
+      {
+        "period": "May-16",
+        "employed": 1010400
+      },
+      {
+        "period": "Aug-16",
+        "employed": 1012300
+      },
+      {
+        "period": "Nov-16",
+        "employed": 1010600
+      },
+      {
+        "period": "Feb-17",
+        "employed": 1008300
+      },
+      {
+        "period": "May-17",
+        "employed": 1007900
+      },
+      {
+        "period": "Aug-17",
+        "employed": 1010700
+      },
+      {
+        "period": "Nov-17",
+        "employed": 1017400
+      },
+      {
+        "period": "Feb-18",
+        "employed": 1028600
+      },
+      {
+        "period": "May-18",
+        "employed": 1044900
+      },
+      {
+        "period": "Aug-18",
+        "employed": 1064000
+      },
+      {
+        "period": "Nov-18",
+        "employed": 1083800
+      },
+      {
+        "period": "Feb-19",
+        "employed": 1103500
+      },
+      {
+        "period": "May-19",
+        "employed": 1119000
+      },
+      {
+        "period": "Aug-19",
+        "employed": 1128000
+      },
+      {
+        "period": "Nov-19",
+        "employed": 1129600
+      },
+      {
+        "period": "Feb-20",
+        "employed": 1127800
+      },
+      {
+        "period": "May-20",
+        "employed": 1127100
+      },
+      {
+        "period": "Aug-20",
+        "employed": 1133500
+      },
+      {
+        "period": "Nov-20",
+        "employed": 1147500
+      },
+      {
+        "period": "Feb-21",
+        "employed": 1164500
+      },
+      {
+        "period": "May-21",
+        "employed": 1180700
+      },
+      {
+        "period": "Aug-21",
+        "employed": 1195800
+      },
+      {
+        "period": "Nov-21",
+        "employed": 1213200
+      },
+      {
+        "period": "Feb-22",
+        "employed": 1232500
+      },
+      {
+        "period": "May-22",
+        "employed": 1250800
+      },
+      {
+        "period": "Aug-22",
+        "employed": 1267200
+      },
+      {
+        "period": "Nov-22",
+        "employed": 1281800
+      },
+      {
+        "period": "Feb-23",
+        "employed": 1296000
+      },
+      {
+        "period": "May-23",
+        "employed": 1308800
+      },
+      {
+        "period": "Aug-23",
+        "employed": 1314900
+      },
+      {
+        "period": "Nov-23",
+        "employed": 1316400
+      },
+      {
+        "period": "Feb-24",
+        "employed": 1314500
+      },
+      {
+        "period": "May-24",
+        "employed": 1310600
+      },
+      {
+        "period": "Aug-24",
+        "employed": 1307900
+      },
+      {
+        "period": "Nov-24",
+        "employed": 1310100
+      },
+      {
+        "period": "Feb-25",
+        "employed": 1320300
+      },
+      {
+        "period": "May-25",
+        "employed": 1339900
+      },
+      {
+        "period": "Aug-25",
+        "employed": 1360400
+      },
+      {
+        "period": "Nov-25",
+        "employed": 1380200
+      },
+      {
+        "period": "Feb-26",
+        "employed": 1401200
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 80800
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 6
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 688000
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 96
+      }
+    ],
+    "female_share_pct": 44.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 40,
+    "median_ft_annual_aud": 107692,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 2071
+      }
+    ],
+    "median_weekly_earnings_aud": 2071,
+    "part_time_share_pct": 20.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 1401200,
+        "vacancies": 30826
+      }
+    ],
+    "slug": "professional-scientific-and-technical-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "2211",
+        "title": "Accountants"
+      },
+      {
+        "anzsco_4digit": "2613",
+        "title": "Software and Applications Programmers"
+      },
+      {
+        "anzsco_4digit": "2713",
+        "title": "Solicitors"
+      },
+      {
+        "anzsco_4digit": "2247",
+        "title": "Management and Organisation Analysts"
+      },
+      {
+        "anzsco_4digit": "2251",
+        "title": "Advertising and Marketing Professionals"
+      },
+      {
+        "anzsco_4digit": "1351",
+        "title": "ICT Managers"
+      },
+      {
+        "anzsco_4digit": "2332",
+        "title": "Civil Engineering Professionals"
+      },
+      {
+        "anzsco_4digit": "3131",
+        "title": "ICT Support Technicians"
+      },
+      {
+        "anzsco_4digit": "1311",
+        "title": "Advertising, Public Relations and Sales Managers"
+      },
+      {
+        "anzsco_4digit": "2324",
+        "title": "Graphic and Web Designers, and Illustrators"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Accountants"
+      },
+      {
+        "occupation_name": "Software and Applications Programmers"
+      },
+      {
+        "occupation_name": "Solicitors"
+      },
+      {
+        "occupation_name": "Management and Organisation Analysts"
+      },
+      {
+        "occupation_name": "Advertising and Marketing Professionals"
+      },
+      {
+        "occupation_name": "ICT Managers"
+      },
+      {
+        "occupation_name": "Civil Engineering Professionals"
+      },
+      {
+        "occupation_name": "ICT Support Technicians"
+      },
+      {
+        "occupation_name": "Advertising, Public Relations and Sales Managers"
+      },
+      {
+        "occupation_name": "Graphic and Web Designers, and Illustrators"
+      }
+    ],
+    "workforce_share_pct": 9.5
+  },
+  {
+    "industry_name": "Administrative and Support Services",
+    "anzsic_code": "N",
+    "data_quality": "official_govt_data",
+    "employed_count": 434200,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 347200
+      },
+      {
+        "period": "May-06",
+        "employed": 347400
+      },
+      {
+        "period": "Aug-06",
+        "employed": 347600
+      },
+      {
+        "period": "Nov-06",
+        "employed": 347800
+      },
+      {
+        "period": "Feb-07",
+        "employed": 348100
+      },
+      {
+        "period": "May-07",
+        "employed": 348300
+      },
+      {
+        "period": "Aug-07",
+        "employed": 348700
+      },
+      {
+        "period": "Nov-07",
+        "employed": 349300
+      },
+      {
+        "period": "Feb-08",
+        "employed": 350200
+      },
+      {
+        "period": "May-08",
+        "employed": 351300
+      },
+      {
+        "period": "Aug-08",
+        "employed": 352900
+      },
+      {
+        "period": "Nov-08",
+        "employed": 355000
+      },
+      {
+        "period": "Feb-09",
+        "employed": 357400
+      },
+      {
+        "period": "May-09",
+        "employed": 360200
+      },
+      {
+        "period": "Aug-09",
+        "employed": 363300
+      },
+      {
+        "period": "Nov-09",
+        "employed": 366700
+      },
+      {
+        "period": "Feb-10",
+        "employed": 370100
+      },
+      {
+        "period": "May-10",
+        "employed": 373400
+      },
+      {
+        "period": "Aug-10",
+        "employed": 376600
+      },
+      {
+        "period": "Nov-10",
+        "employed": 379700
+      },
+      {
+        "period": "Feb-11",
+        "employed": 382400
+      },
+      {
+        "period": "May-11",
+        "employed": 384700
+      },
+      {
+        "period": "Aug-11",
+        "employed": 386700
+      },
+      {
+        "period": "Nov-11",
+        "employed": 388400
+      },
+      {
+        "period": "Feb-12",
+        "employed": 389700
+      },
+      {
+        "period": "May-12",
+        "employed": 390800
+      },
+      {
+        "period": "Aug-12",
+        "employed": 391700
+      },
+      {
+        "period": "Nov-12",
+        "employed": 392400
+      },
+      {
+        "period": "Feb-13",
+        "employed": 393100
+      },
+      {
+        "period": "May-13",
+        "employed": 393800
+      },
+      {
+        "period": "Aug-13",
+        "employed": 394700
+      },
+      {
+        "period": "Nov-13",
+        "employed": 395700
+      },
+      {
+        "period": "Feb-14",
+        "employed": 396900
+      },
+      {
+        "period": "May-14",
+        "employed": 398400
+      },
+      {
+        "period": "Aug-14",
+        "employed": 400200
+      },
+      {
+        "period": "Nov-14",
+        "employed": 402100
+      },
+      {
+        "period": "Feb-15",
+        "employed": 404300
+      },
+      {
+        "period": "May-15",
+        "employed": 406600
+      },
+      {
+        "period": "Aug-15",
+        "employed": 408800
+      },
+      {
+        "period": "Nov-15",
+        "employed": 411000
+      },
+      {
+        "period": "Feb-16",
+        "employed": 413000
+      },
+      {
+        "period": "May-16",
+        "employed": 414700
+      },
+      {
+        "period": "Aug-16",
+        "employed": 416000
+      },
+      {
+        "period": "Nov-16",
+        "employed": 417100
+      },
+      {
+        "period": "Feb-17",
+        "employed": 418000
+      },
+      {
+        "period": "May-17",
+        "employed": 418700
+      },
+      {
+        "period": "Aug-17",
+        "employed": 419300
+      },
+      {
+        "period": "Nov-17",
+        "employed": 420100
+      },
+      {
+        "period": "Feb-18",
+        "employed": 420800
+      },
+      {
+        "period": "May-18",
+        "employed": 421600
+      },
+      {
+        "period": "Aug-18",
+        "employed": 422400
+      },
+      {
+        "period": "Nov-18",
+        "employed": 423200
+      },
+      {
+        "period": "Feb-19",
+        "employed": 423900
+      },
+      {
+        "period": "May-19",
+        "employed": 424400
+      },
+      {
+        "period": "Aug-19",
+        "employed": 424600
+      },
+      {
+        "period": "Nov-19",
+        "employed": 424400
+      },
+      {
+        "period": "Feb-20",
+        "employed": 424000
+      },
+      {
+        "period": "May-20",
+        "employed": 423500
+      },
+      {
+        "period": "Aug-20",
+        "employed": 423100
+      },
+      {
+        "period": "Nov-20",
+        "employed": 422800
+      },
+      {
+        "period": "Feb-21",
+        "employed": 422600
+      },
+      {
+        "period": "May-21",
+        "employed": 422700
+      },
+      {
+        "period": "Aug-21",
+        "employed": 423000
+      },
+      {
+        "period": "Nov-21",
+        "employed": 423500
+      },
+      {
+        "period": "Feb-22",
+        "employed": 424000
+      },
+      {
+        "period": "May-22",
+        "employed": 424700
+      },
+      {
+        "period": "Aug-22",
+        "employed": 425300
+      },
+      {
+        "period": "Nov-22",
+        "employed": 425800
+      },
+      {
+        "period": "Feb-23",
+        "employed": 426400
+      },
+      {
+        "period": "May-23",
+        "employed": 426900
+      },
+      {
+        "period": "Aug-23",
+        "employed": 427500
+      },
+      {
+        "period": "Nov-23",
+        "employed": 428100
+      },
+      {
+        "period": "Feb-24",
+        "employed": 428800
+      },
+      {
+        "period": "May-24",
+        "employed": 429500
+      },
+      {
+        "period": "Aug-24",
+        "employed": 430200
+      },
+      {
+        "period": "Nov-24",
+        "employed": 430900
+      },
+      {
+        "period": "Feb-25",
+        "employed": 431500
+      },
+      {
+        "period": "May-25",
+        "employed": 432100
+      },
+      {
+        "period": "Aug-25",
+        "employed": 432800
+      },
+      {
+        "period": "Nov-25",
+        "employed": 433500
+      },
+      {
+        "period": "Feb-26",
+        "employed": 434200
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 2700
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 0
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 87000
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 25
+      }
+    ],
+    "female_share_pct": 52.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 41,
+    "median_ft_annual_aud": 77688,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1494
+      }
+    ],
+    "median_weekly_earnings_aud": 1494,
+    "part_time_share_pct": 40.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 434200,
+        "vacancies": 9552
+      }
+    ],
+    "slug": "administrative-and-support-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "8112",
+        "title": "Commercial Cleaners"
+      },
+      {
+        "anzsco_4digit": "3622",
+        "title": "Gardeners"
+      },
+      {
+        "anzsco_4digit": "8113",
+        "title": "Domestic Cleaners"
+      },
+      {
+        "anzsco_4digit": "2231",
+        "title": "Human Resource Professionals"
+      },
+      {
+        "anzsco_4digit": "4516",
+        "title": "Tourism and Travel Advisers"
+      },
+      {
+        "anzsco_4digit": "8414",
+        "title": "Garden and Nursery Labourers"
+      },
+      {
+        "anzsco_4digit": "5311",
+        "title": "General Clerks"
+      },
+      {
+        "anzsco_4digit": "1499",
+        "title": "Other Hospitality, Retail and Service Managers"
+      },
+      {
+        "anzsco_4digit": "1493",
+        "title": "Conference and Event Organisers"
+      },
+      {
+        "anzsco_4digit": "8116",
+        "title": "Other Cleaners"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Commercial Cleaners"
+      },
+      {
+        "occupation_name": "Gardeners"
+      },
+      {
+        "occupation_name": "Domestic Cleaners"
+      },
+      {
+        "occupation_name": "Human Resource Professionals"
+      },
+      {
+        "occupation_name": "Tourism and Travel Advisers"
+      },
+      {
+        "occupation_name": "Garden and Nursery Labourers"
+      },
+      {
+        "occupation_name": "General Clerks"
+      },
+      {
+        "occupation_name": "Other Hospitality, Retail and Service Managers"
+      },
+      {
+        "occupation_name": "Conference and Event Organisers"
+      },
+      {
+        "occupation_name": "Other Cleaners"
+      }
+    ],
+    "workforce_share_pct": 2.9
+  },
+  {
+    "industry_name": "Public Administration and Safety",
+    "anzsic_code": "O",
+    "data_quality": "official_govt_data",
+    "employed_count": 976200,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 616000
+      },
+      {
+        "period": "May-06",
+        "employed": 621700
+      },
+      {
+        "period": "Aug-06",
+        "employed": 627500
+      },
+      {
+        "period": "Nov-06",
+        "employed": 632400
+      },
+      {
+        "period": "Feb-07",
+        "employed": 635800
+      },
+      {
+        "period": "May-07",
+        "employed": 637100
+      },
+      {
+        "period": "Aug-07",
+        "employed": 636800
+      },
+      {
+        "period": "Nov-07",
+        "employed": 636600
+      },
+      {
+        "period": "Feb-08",
+        "employed": 638400
+      },
+      {
+        "period": "May-08",
+        "employed": 643100
+      },
+      {
+        "period": "Aug-08",
+        "employed": 650700
+      },
+      {
+        "period": "Nov-08",
+        "employed": 658100
+      },
+      {
+        "period": "Feb-09",
+        "employed": 664100
+      },
+      {
+        "period": "May-09",
+        "employed": 668500
+      },
+      {
+        "period": "Aug-09",
+        "employed": 671200
+      },
+      {
+        "period": "Nov-09",
+        "employed": 675700
+      },
+      {
+        "period": "Feb-10",
+        "employed": 681300
+      },
+      {
+        "period": "May-10",
+        "employed": 687600
+      },
+      {
+        "period": "Aug-10",
+        "employed": 693800
+      },
+      {
+        "period": "Nov-10",
+        "employed": 700000
+      },
+      {
+        "period": "Feb-11",
+        "employed": 706800
+      },
+      {
+        "period": "May-11",
+        "employed": 713700
+      },
+      {
+        "period": "Aug-11",
+        "employed": 719000
+      },
+      {
+        "period": "Nov-11",
+        "employed": 720300
+      },
+      {
+        "period": "Feb-12",
+        "employed": 717400
+      },
+      {
+        "period": "May-12",
+        "employed": 712300
+      },
+      {
+        "period": "Aug-12",
+        "employed": 709900
+      },
+      {
+        "period": "Nov-12",
+        "employed": 713200
+      },
+      {
+        "period": "Feb-13",
+        "employed": 722100
+      },
+      {
+        "period": "May-13",
+        "employed": 733300
+      },
+      {
+        "period": "Aug-13",
+        "employed": 742900
+      },
+      {
+        "period": "Nov-13",
+        "employed": 746000
+      },
+      {
+        "period": "Feb-14",
+        "employed": 744000
+      },
+      {
+        "period": "May-14",
+        "employed": 739300
+      },
+      {
+        "period": "Aug-14",
+        "employed": 735200
+      },
+      {
+        "period": "Nov-14",
+        "employed": 732800
+      },
+      {
+        "period": "Feb-15",
+        "employed": 732100
+      },
+      {
+        "period": "May-15",
+        "employed": 732800
+      },
+      {
+        "period": "Aug-15",
+        "employed": 735500
+      },
+      {
+        "period": "Nov-15",
+        "employed": 741200
+      },
+      {
+        "period": "Feb-16",
+        "employed": 749500
+      },
+      {
+        "period": "May-16",
+        "employed": 758400
+      },
+      {
+        "period": "Aug-16",
+        "employed": 766000
+      },
+      {
+        "period": "Nov-16",
+        "employed": 771100
+      },
+      {
+        "period": "Feb-17",
+        "employed": 771700
+      },
+      {
+        "period": "May-17",
+        "employed": 765100
+      },
+      {
+        "period": "Aug-17",
+        "employed": 757300
+      },
+      {
+        "period": "Nov-17",
+        "employed": 755000
+      },
+      {
+        "period": "Feb-18",
+        "employed": 762700
+      },
+      {
+        "period": "May-18",
+        "employed": 781900
+      },
+      {
+        "period": "Aug-18",
+        "employed": 804500
+      },
+      {
+        "period": "Nov-18",
+        "employed": 823500
+      },
+      {
+        "period": "Feb-19",
+        "employed": 835600
+      },
+      {
+        "period": "May-19",
+        "employed": 839600
+      },
+      {
+        "period": "Aug-19",
+        "employed": 840300
+      },
+      {
+        "period": "Nov-19",
+        "employed": 842500
+      },
+      {
+        "period": "Feb-20",
+        "employed": 846800
+      },
+      {
+        "period": "May-20",
+        "employed": 853800
+      },
+      {
+        "period": "Aug-20",
+        "employed": 862400
+      },
+      {
+        "period": "Nov-20",
+        "employed": 870700
+      },
+      {
+        "period": "Feb-21",
+        "employed": 878300
+      },
+      {
+        "period": "May-21",
+        "employed": 886300
+      },
+      {
+        "period": "Aug-21",
+        "employed": 893600
+      },
+      {
+        "period": "Nov-21",
+        "employed": 897600
+      },
+      {
+        "period": "Feb-22",
+        "employed": 896000
+      },
+      {
+        "period": "May-22",
+        "employed": 891100
+      },
+      {
+        "period": "Aug-22",
+        "employed": 885800
+      },
+      {
+        "period": "Nov-22",
+        "employed": 886500
+      },
+      {
+        "period": "Feb-23",
+        "employed": 895300
+      },
+      {
+        "period": "May-23",
+        "employed": 908100
+      },
+      {
+        "period": "Aug-23",
+        "employed": 920700
+      },
+      {
+        "period": "Nov-23",
+        "employed": 931400
+      },
+      {
+        "period": "Feb-24",
+        "employed": 941500
+      },
+      {
+        "period": "May-24",
+        "employed": 952200
+      },
+      {
+        "period": "Aug-24",
+        "employed": 963200
+      },
+      {
+        "period": "Nov-24",
+        "employed": 971900
+      },
+      {
+        "period": "Feb-25",
+        "employed": 978900
+      },
+      {
+        "period": "May-25",
+        "employed": 982800
+      },
+      {
+        "period": "Aug-25",
+        "employed": 983100
+      },
+      {
+        "period": "Nov-25",
+        "employed": 979800
+      },
+      {
+        "period": "Feb-26",
+        "employed": 976200
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": -2700
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 0
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 360200
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 58
+      }
+    ],
+    "female_share_pct": 50.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 42,
+    "median_ft_annual_aud": 99476,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1913
+      }
+    ],
+    "median_weekly_earnings_aud": 1913,
+    "part_time_share_pct": 15.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 976200,
+        "vacancies": 21476
+      }
+    ],
+    "slug": "public-administration-and-safety",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "4413",
+        "title": "Police"
+      },
+      {
+        "anzsco_4digit": "5311",
+        "title": "General Clerks"
+      },
+      {
+        "anzsco_4digit": "5111",
+        "title": "Contract, Program and Project Administrators"
+      },
+      {
+        "anzsco_4digit": "4422",
+        "title": "Security Officers and Guards"
+      },
+      {
+        "anzsco_4digit": "5995",
+        "title": "Inspectors and Regulatory Officers"
+      },
+      {
+        "anzsco_4digit": "2244",
+        "title": "Intelligence and Policy Analysts"
+      },
+      {
+        "anzsco_4digit": "8999",
+        "title": "Other Miscellaneous Labourers"
+      },
+      {
+        "anzsco_4digit": "4421",
+        "title": "Prison Officers"
+      },
+      {
+        "anzsco_4digit": "5412",
+        "title": "Information Officers"
+      },
+      {
+        "anzsco_4digit": "1324",
+        "title": "Policy and Planning Managers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Police"
+      },
+      {
+        "occupation_name": "General Clerks"
+      },
+      {
+        "occupation_name": "Contract, Program and Project Administrators"
+      },
+      {
+        "occupation_name": "Security Officers and Guards"
+      },
+      {
+        "occupation_name": "Inspectors and Regulatory Officers"
+      },
+      {
+        "occupation_name": "Intelligence and Policy Analysts"
+      },
+      {
+        "occupation_name": "Other Miscellaneous Labourers"
+      },
+      {
+        "occupation_name": "Prison Officers"
+      },
+      {
+        "occupation_name": "Information Officers"
+      },
+      {
+        "occupation_name": "Policy and Planning Managers"
+      }
+    ],
+    "workforce_share_pct": 6.6
+  },
+  {
+    "industry_name": "Education and Training",
+    "anzsic_code": "P",
+    "data_quality": "official_govt_data",
+    "employed_count": 1318100,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 734500
+      },
+      {
+        "period": "May-06",
+        "employed": 737200
+      },
+      {
+        "period": "Aug-06",
+        "employed": 739800
+      },
+      {
+        "period": "Nov-06",
+        "employed": 744200
+      },
+      {
+        "period": "Feb-07",
+        "employed": 750800
+      },
+      {
+        "period": "May-07",
+        "employed": 761000
+      },
+      {
+        "period": "Aug-07",
+        "employed": 771800
+      },
+      {
+        "period": "Nov-07",
+        "employed": 782100
+      },
+      {
+        "period": "Feb-08",
+        "employed": 791100
+      },
+      {
+        "period": "May-08",
+        "employed": 799200
+      },
+      {
+        "period": "Aug-08",
+        "employed": 803100
+      },
+      {
+        "period": "Nov-08",
+        "employed": 803100
+      },
+      {
+        "period": "Feb-09",
+        "employed": 803800
+      },
+      {
+        "period": "May-09",
+        "employed": 808800
+      },
+      {
+        "period": "Aug-09",
+        "employed": 815500
+      },
+      {
+        "period": "Nov-09",
+        "employed": 822100
+      },
+      {
+        "period": "Feb-10",
+        "employed": 828000
+      },
+      {
+        "period": "May-10",
+        "employed": 835900
+      },
+      {
+        "period": "Aug-10",
+        "employed": 842900
+      },
+      {
+        "period": "Nov-10",
+        "employed": 845400
+      },
+      {
+        "period": "Feb-11",
+        "employed": 845600
+      },
+      {
+        "period": "May-11",
+        "employed": 848800
+      },
+      {
+        "period": "Aug-11",
+        "employed": 852400
+      },
+      {
+        "period": "Nov-11",
+        "employed": 856900
+      },
+      {
+        "period": "Feb-12",
+        "employed": 863500
+      },
+      {
+        "period": "May-12",
+        "employed": 874200
+      },
+      {
+        "period": "Aug-12",
+        "employed": 883400
+      },
+      {
+        "period": "Nov-12",
+        "employed": 889100
+      },
+      {
+        "period": "Feb-13",
+        "employed": 891900
+      },
+      {
+        "period": "May-13",
+        "employed": 894000
+      },
+      {
+        "period": "Aug-13",
+        "employed": 894500
+      },
+      {
+        "period": "Nov-13",
+        "employed": 895700
+      },
+      {
+        "period": "Feb-14",
+        "employed": 898000
+      },
+      {
+        "period": "May-14",
+        "employed": 903500
+      },
+      {
+        "period": "Aug-14",
+        "employed": 908500
+      },
+      {
+        "period": "Nov-14",
+        "employed": 912300
+      },
+      {
+        "period": "Feb-15",
+        "employed": 917000
+      },
+      {
+        "period": "May-15",
+        "employed": 924300
+      },
+      {
+        "period": "Aug-15",
+        "employed": 930400
+      },
+      {
+        "period": "Nov-15",
+        "employed": 933600
+      },
+      {
+        "period": "Feb-16",
+        "employed": 937400
+      },
+      {
+        "period": "May-16",
+        "employed": 947200
+      },
+      {
+        "period": "Aug-16",
+        "employed": 959400
+      },
+      {
+        "period": "Nov-16",
+        "employed": 970400
+      },
+      {
+        "period": "Feb-17",
+        "employed": 980000
+      },
+      {
+        "period": "May-17",
+        "employed": 992700
+      },
+      {
+        "period": "Aug-17",
+        "employed": 1003600
+      },
+      {
+        "period": "Nov-17",
+        "employed": 1009500
+      },
+      {
+        "period": "Feb-18",
+        "employed": 1011700
+      },
+      {
+        "period": "May-18",
+        "employed": 1016000
+      },
+      {
+        "period": "Aug-18",
+        "employed": 1023300
+      },
+      {
+        "period": "Nov-18",
+        "employed": 1032200
+      },
+      {
+        "period": "Feb-19",
+        "employed": 1041900
+      },
+      {
+        "period": "May-19",
+        "employed": 1056100
+      },
+      {
+        "period": "Aug-19",
+        "employed": 1067600
+      },
+      {
+        "period": "Nov-19",
+        "employed": 1072300
+      },
+      {
+        "period": "Feb-20",
+        "employed": 1072900
+      },
+      {
+        "period": "May-20",
+        "employed": 1074800
+      },
+      {
+        "period": "Aug-20",
+        "employed": 1081200
+      },
+      {
+        "period": "Nov-20",
+        "employed": 1087700
+      },
+      {
+        "period": "Feb-21",
+        "employed": 1094700
+      },
+      {
+        "period": "May-21",
+        "employed": 1105500
+      },
+      {
+        "period": "Aug-21",
+        "employed": 1113500
+      },
+      {
+        "period": "Nov-21",
+        "employed": 1118900
+      },
+      {
+        "period": "Feb-22",
+        "employed": 1123500
+      },
+      {
+        "period": "May-22",
+        "employed": 1131000
+      },
+      {
+        "period": "Aug-22",
+        "employed": 1139300
+      },
+      {
+        "period": "Nov-22",
+        "employed": 1147400
+      },
+      {
+        "period": "Feb-23",
+        "employed": 1155000
+      },
+      {
+        "period": "May-23",
+        "employed": 1166300
+      },
+      {
+        "period": "Aug-23",
+        "employed": 1178700
+      },
+      {
+        "period": "Nov-23",
+        "employed": 1193200
+      },
+      {
+        "period": "Feb-24",
+        "employed": 1207400
+      },
+      {
+        "period": "May-24",
+        "employed": 1224600
+      },
+      {
+        "period": "Aug-24",
+        "employed": 1241600
+      },
+      {
+        "period": "Nov-24",
+        "employed": 1255100
+      },
+      {
+        "period": "Feb-25",
+        "employed": 1265300
+      },
+      {
+        "period": "May-25",
+        "employed": 1279600
+      },
+      {
+        "period": "Aug-25",
+        "employed": 1295300
+      },
+      {
+        "period": "Nov-25",
+        "employed": 1308400
+      },
+      {
+        "period": "Feb-26",
+        "employed": 1318100
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 52800
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 4
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 583600
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 79
+      }
+    ],
+    "female_share_pct": 70.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 42,
+    "median_ft_annual_aud": 98956,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1903
+      }
+    ],
+    "median_weekly_earnings_aud": 1903,
+    "part_time_share_pct": 39.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 1318100,
+        "vacancies": 28998
+      }
+    ],
+    "slug": "education-and-training",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "2414",
+        "title": "Secondary School Teachers"
+      },
+      {
+        "anzsco_4digit": "2412",
+        "title": "Primary School Teachers"
+      },
+      {
+        "anzsco_4digit": "4221",
+        "title": "Education Aides"
+      },
+      {
+        "anzsco_4digit": "2421",
+        "title": "University Lecturers and Tutors"
+      },
+      {
+        "anzsco_4digit": "4211",
+        "title": "Child Carers"
+      },
+      {
+        "anzsco_4digit": "2411",
+        "title": "Early Childhood (Pre-primary School) Teachers"
+      },
+      {
+        "anzsco_4digit": "2492",
+        "title": "Private Tutors and Teachers"
+      },
+      {
+        "anzsco_4digit": "5311",
+        "title": "General Clerks"
+      },
+      {
+        "anzsco_4digit": "4523",
+        "title": "Sports Coaches, Instructors and Officials"
+      },
+      {
+        "anzsco_4digit": "2422",
+        "title": "Vocational Education Teachers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Secondary School Teachers"
+      },
+      {
+        "occupation_name": "Primary School Teachers"
+      },
+      {
+        "occupation_name": "Education Aides"
+      },
+      {
+        "occupation_name": "University Lecturers and Tutors"
+      },
+      {
+        "occupation_name": "Child Carers"
+      },
+      {
+        "occupation_name": "Early Childhood (Pre-primary School) Teachers"
+      },
+      {
+        "occupation_name": "Private Tutors and Teachers"
+      },
+      {
+        "occupation_name": "General Clerks"
+      },
+      {
+        "occupation_name": "Sports Coaches, Instructors and Officials"
+      },
+      {
+        "occupation_name": "Vocational Education Teachers"
+      }
+    ],
+    "workforce_share_pct": 8.9
+  },
+  {
+    "industry_name": "Health Care and Social Assistance",
+    "anzsic_code": "Q",
+    "data_quality": "official_govt_data",
+    "employed_count": 2409000,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 1028200
+      },
+      {
+        "period": "May-06",
+        "employed": 1040500
+      },
+      {
+        "period": "Aug-06",
+        "employed": 1049200
+      },
+      {
+        "period": "Nov-06",
+        "employed": 1055900
+      },
+      {
+        "period": "Feb-07",
+        "employed": 1062200
+      },
+      {
+        "period": "May-07",
+        "employed": 1068500
+      },
+      {
+        "period": "Aug-07",
+        "employed": 1075000
+      },
+      {
+        "period": "Nov-07",
+        "employed": 1082600
+      },
+      {
+        "period": "Feb-08",
+        "employed": 1091200
+      },
+      {
+        "period": "May-08",
+        "employed": 1100800
+      },
+      {
+        "period": "Aug-08",
+        "employed": 1113400
+      },
+      {
+        "period": "Nov-08",
+        "employed": 1130900
+      },
+      {
+        "period": "Feb-09",
+        "employed": 1151700
+      },
+      {
+        "period": "May-09",
+        "employed": 1171500
+      },
+      {
+        "period": "Aug-09",
+        "employed": 1186900
+      },
+      {
+        "period": "Nov-09",
+        "employed": 1198100
+      },
+      {
+        "period": "Feb-10",
+        "employed": 1210300
+      },
+      {
+        "period": "May-10",
+        "employed": 1225600
+      },
+      {
+        "period": "Aug-10",
+        "employed": 1243300
+      },
+      {
+        "period": "Nov-10",
+        "employed": 1260100
+      },
+      {
+        "period": "Feb-11",
+        "employed": 1275100
+      },
+      {
+        "period": "May-11",
+        "employed": 1289600
+      },
+      {
+        "period": "Aug-11",
+        "employed": 1305300
+      },
+      {
+        "period": "Nov-11",
+        "employed": 1320100
+      },
+      {
+        "period": "Feb-12",
+        "employed": 1332200
+      },
+      {
+        "period": "May-12",
+        "employed": 1342600
+      },
+      {
+        "period": "Aug-12",
+        "employed": 1352400
+      },
+      {
+        "period": "Nov-12",
+        "employed": 1361000
+      },
+      {
+        "period": "Feb-13",
+        "employed": 1368000
+      },
+      {
+        "period": "May-13",
+        "employed": 1373000
+      },
+      {
+        "period": "Aug-13",
+        "employed": 1377400
+      },
+      {
+        "period": "Nov-13",
+        "employed": 1382400
+      },
+      {
+        "period": "Feb-14",
+        "employed": 1386700
+      },
+      {
+        "period": "May-14",
+        "employed": 1392100
+      },
+      {
+        "period": "Aug-14",
+        "employed": 1402500
+      },
+      {
+        "period": "Nov-14",
+        "employed": 1420300
+      },
+      {
+        "period": "Feb-15",
+        "employed": 1445800
+      },
+      {
+        "period": "May-15",
+        "employed": 1473300
+      },
+      {
+        "period": "Aug-15",
+        "employed": 1498300
+      },
+      {
+        "period": "Nov-15",
+        "employed": 1517300
+      },
+      {
+        "period": "Feb-16",
+        "employed": 1530200
+      },
+      {
+        "period": "May-16",
+        "employed": 1540400
+      },
+      {
+        "period": "Aug-16",
+        "employed": 1549100
+      },
+      {
+        "period": "Nov-16",
+        "employed": 1562000
+      },
+      {
+        "period": "Feb-17",
+        "employed": 1581700
+      },
+      {
+        "period": "May-17",
+        "employed": 1608800
+      },
+      {
+        "period": "Aug-17",
+        "employed": 1634600
+      },
+      {
+        "period": "Nov-17",
+        "employed": 1653900
+      },
+      {
+        "period": "Feb-18",
+        "employed": 1666800
+      },
+      {
+        "period": "May-18",
+        "employed": 1674500
+      },
+      {
+        "period": "Aug-18",
+        "employed": 1680300
+      },
+      {
+        "period": "Nov-18",
+        "employed": 1686500
+      },
+      {
+        "period": "Feb-19",
+        "employed": 1694900
+      },
+      {
+        "period": "May-19",
+        "employed": 1707000
+      },
+      {
+        "period": "Aug-19",
+        "employed": 1722900
+      },
+      {
+        "period": "Nov-19",
+        "employed": 1737200
+      },
+      {
+        "period": "Feb-20",
+        "employed": 1746100
+      },
+      {
+        "period": "May-20",
+        "employed": 1751100
+      },
+      {
+        "period": "Aug-20",
+        "employed": 1759500
+      },
+      {
+        "period": "Nov-20",
+        "employed": 1773500
+      },
+      {
+        "period": "Feb-21",
+        "employed": 1797100
+      },
+      {
+        "period": "May-21",
+        "employed": 1830500
+      },
+      {
+        "period": "Aug-21",
+        "employed": 1871700
+      },
+      {
+        "period": "Nov-21",
+        "employed": 1918800
+      },
+      {
+        "period": "Feb-22",
+        "employed": 1968300
+      },
+      {
+        "period": "May-22",
+        "employed": 2012700
+      },
+      {
+        "period": "Aug-22",
+        "employed": 2051200
+      },
+      {
+        "period": "Nov-22",
+        "employed": 2085600
+      },
+      {
+        "period": "Feb-23",
+        "employed": 2118000
+      },
+      {
+        "period": "May-23",
+        "employed": 2148100
+      },
+      {
+        "period": "Aug-23",
+        "employed": 2175500
+      },
+      {
+        "period": "Nov-23",
+        "employed": 2202300
+      },
+      {
+        "period": "Feb-24",
+        "employed": 2225200
+      },
+      {
+        "period": "May-24",
+        "employed": 2245500
+      },
+      {
+        "period": "Aug-24",
+        "employed": 2264400
+      },
+      {
+        "period": "Nov-24",
+        "employed": 2286900
+      },
+      {
+        "period": "Feb-25",
+        "employed": 2314000
+      },
+      {
+        "period": "May-25",
+        "employed": 2340800
+      },
+      {
+        "period": "Aug-25",
+        "employed": 2362300
+      },
+      {
+        "period": "Nov-25",
+        "employed": 2383700
+      },
+      {
+        "period": "Feb-26",
+        "employed": 2409000
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 95000
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 4
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 1380800
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 134
+      }
+    ],
+    "female_share_pct": 76.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 40,
+    "median_ft_annual_aud": 87828,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1689
+      }
+    ],
+    "median_weekly_earnings_aud": 1689,
+    "part_time_share_pct": 43.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 2409000,
+        "vacancies": 52998
+      }
+    ],
+    "slug": "health-care-and-social-assistance",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "4231",
+        "title": "Aged and Disabled Carers"
+      },
+      {
+        "anzsco_4digit": "2544",
+        "title": "Registered Nurses"
+      },
+      {
+        "anzsco_4digit": "4211",
+        "title": "Child Carers"
+      },
+      {
+        "anzsco_4digit": "4233",
+        "title": "Nursing Support and Personal Care Workers"
+      },
+      {
+        "anzsco_4digit": "5421",
+        "title": "Receptionists"
+      },
+      {
+        "anzsco_4digit": "2531",
+        "title": "General Practitioners and Resident Medical Officers"
+      },
+      {
+        "anzsco_4digit": "4117",
+        "title": "Welfare Support Workers"
+      },
+      {
+        "anzsco_4digit": "1342",
+        "title": "Health and Welfare Services Managers"
+      },
+      {
+        "anzsco_4digit": "5311",
+        "title": "General Clerks"
+      },
+      {
+        "anzsco_4digit": "2525",
+        "title": "Physiotherapists"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Aged and Disabled Carers"
+      },
+      {
+        "occupation_name": "Registered Nurses"
+      },
+      {
+        "occupation_name": "Child Carers"
+      },
+      {
+        "occupation_name": "Nursing Support and Personal Care Workers"
+      },
+      {
+        "occupation_name": "Receptionists"
+      },
+      {
+        "occupation_name": "General Practitioners and Resident Medical Officers"
+      },
+      {
+        "occupation_name": "Welfare Support Workers"
+      },
+      {
+        "occupation_name": "Health and Welfare Services Managers"
+      },
+      {
+        "occupation_name": "General Clerks"
+      },
+      {
+        "occupation_name": "Physiotherapists"
+      }
+    ],
+    "workforce_share_pct": 16.3
+  },
+  {
+    "industry_name": "Arts and Recreation Services",
+    "anzsic_code": "R",
+    "data_quality": "official_govt_data",
+    "employed_count": 262700,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 173700
+      },
+      {
+        "period": "May-06",
+        "employed": 176000
+      },
+      {
+        "period": "Aug-06",
+        "employed": 178300
+      },
+      {
+        "period": "Nov-06",
+        "employed": 180500
+      },
+      {
+        "period": "Feb-07",
+        "employed": 182700
+      },
+      {
+        "period": "May-07",
+        "employed": 184700
+      },
+      {
+        "period": "Aug-07",
+        "employed": 186600
+      },
+      {
+        "period": "Nov-07",
+        "employed": 188300
+      },
+      {
+        "period": "Feb-08",
+        "employed": 189900
+      },
+      {
+        "period": "May-08",
+        "employed": 191300
+      },
+      {
+        "period": "Aug-08",
+        "employed": 192600
+      },
+      {
+        "period": "Nov-08",
+        "employed": 193800
+      },
+      {
+        "period": "Feb-09",
+        "employed": 194900
+      },
+      {
+        "period": "May-09",
+        "employed": 195800
+      },
+      {
+        "period": "Aug-09",
+        "employed": 196600
+      },
+      {
+        "period": "Nov-09",
+        "employed": 197300
+      },
+      {
+        "period": "Feb-10",
+        "employed": 198100
+      },
+      {
+        "period": "May-10",
+        "employed": 198800
+      },
+      {
+        "period": "Aug-10",
+        "employed": 199600
+      },
+      {
+        "period": "Nov-10",
+        "employed": 200500
+      },
+      {
+        "period": "Feb-11",
+        "employed": 201400
+      },
+      {
+        "period": "May-11",
+        "employed": 202300
+      },
+      {
+        "period": "Aug-11",
+        "employed": 203200
+      },
+      {
+        "period": "Nov-11",
+        "employed": 204100
+      },
+      {
+        "period": "Feb-12",
+        "employed": 204900
+      },
+      {
+        "period": "May-12",
+        "employed": 205700
+      },
+      {
+        "period": "Aug-12",
+        "employed": 206500
+      },
+      {
+        "period": "Nov-12",
+        "employed": 207300
+      },
+      {
+        "period": "Feb-13",
+        "employed": 208100
+      },
+      {
+        "period": "May-13",
+        "employed": 208900
+      },
+      {
+        "period": "Aug-13",
+        "employed": 209800
+      },
+      {
+        "period": "Nov-13",
+        "employed": 210900
+      },
+      {
+        "period": "Feb-14",
+        "employed": 212100
+      },
+      {
+        "period": "May-14",
+        "employed": 213500
+      },
+      {
+        "period": "Aug-14",
+        "employed": 215100
+      },
+      {
+        "period": "Nov-14",
+        "employed": 216700
+      },
+      {
+        "period": "Feb-15",
+        "employed": 218400
+      },
+      {
+        "period": "May-15",
+        "employed": 220100
+      },
+      {
+        "period": "Aug-15",
+        "employed": 221700
+      },
+      {
+        "period": "Nov-15",
+        "employed": 223200
+      },
+      {
+        "period": "Feb-16",
+        "employed": 224700
+      },
+      {
+        "period": "May-16",
+        "employed": 226100
+      },
+      {
+        "period": "Aug-16",
+        "employed": 227500
+      },
+      {
+        "period": "Nov-16",
+        "employed": 229000
+      },
+      {
+        "period": "Feb-17",
+        "employed": 230500
+      },
+      {
+        "period": "May-17",
+        "employed": 232100
+      },
+      {
+        "period": "Aug-17",
+        "employed": 233700
+      },
+      {
+        "period": "Nov-17",
+        "employed": 235100
+      },
+      {
+        "period": "Feb-18",
+        "employed": 236400
+      },
+      {
+        "period": "May-18",
+        "employed": 237500
+      },
+      {
+        "period": "Aug-18",
+        "employed": 238400
+      },
+      {
+        "period": "Nov-18",
+        "employed": 239000
+      },
+      {
+        "period": "Feb-19",
+        "employed": 239400
+      },
+      {
+        "period": "May-19",
+        "employed": 239600
+      },
+      {
+        "period": "Aug-19",
+        "employed": 239500
+      },
+      {
+        "period": "Nov-19",
+        "employed": 239300
+      },
+      {
+        "period": "Feb-20",
+        "employed": 239000
+      },
+      {
+        "period": "Feb-22",
+        "employed": 241100
+      },
+      {
+        "period": "May-22",
+        "employed": 242600
+      },
+      {
+        "period": "Aug-22",
+        "employed": 244600
+      },
+      {
+        "period": "Nov-22",
+        "employed": 246800
+      },
+      {
+        "period": "Feb-23",
+        "employed": 249100
+      },
+      {
+        "period": "May-23",
+        "employed": 251600
+      },
+      {
+        "period": "Aug-23",
+        "employed": 254000
+      },
+      {
+        "period": "Nov-23",
+        "employed": 256200
+      },
+      {
+        "period": "Feb-24",
+        "employed": 258200
+      },
+      {
+        "period": "May-24",
+        "employed": 259800
+      },
+      {
+        "period": "Aug-24",
+        "employed": 261100
+      },
+      {
+        "period": "Nov-24",
+        "employed": 261900
+      },
+      {
+        "period": "Feb-25",
+        "employed": 262500
+      },
+      {
+        "period": "May-25",
+        "employed": 262800
+      },
+      {
+        "period": "Aug-25",
+        "employed": 262900
+      },
+      {
+        "period": "Nov-25",
+        "employed": 262900
+      },
+      {
+        "period": "Feb-26",
+        "employed": 262700
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 200
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 0
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 89000
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 51
+      }
+    ],
+    "female_share_pct": 48.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 35,
+    "median_ft_annual_aud": 89076,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1713
+      }
+    ],
+    "median_weekly_earnings_aud": 1713,
+    "part_time_share_pct": 48.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 262700,
+        "vacancies": 5779
+      }
+    ],
+    "slug": "arts-and-recreation-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "4523",
+        "title": "Sports Coaches, Instructors and Officials"
+      },
+      {
+        "anzsco_4digit": "4524",
+        "title": "Sportspersons"
+      },
+      {
+        "anzsco_4digit": "4521",
+        "title": "Fitness Instructors"
+      },
+      {
+        "anzsco_4digit": "1491",
+        "title": "Amusement, Fitness and Sports Centre Managers"
+      },
+      {
+        "anzsco_4digit": "5421",
+        "title": "Receptionists"
+      },
+      {
+        "anzsco_4digit": "2112",
+        "title": "Music Professionals"
+      },
+      {
+        "anzsco_4digit": "2114",
+        "title": "Visual Arts and Crafts Professionals"
+      },
+      {
+        "anzsco_4digit": "3622",
+        "title": "Gardeners"
+      },
+      {
+        "anzsco_4digit": "1399",
+        "title": "Other Specialist Managers"
+      },
+      {
+        "anzsco_4digit": "2111",
+        "title": "Actors, Dancers and Other Entertainers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Sports Coaches, Instructors and Officials"
+      },
+      {
+        "occupation_name": "Sportspersons"
+      },
+      {
+        "occupation_name": "Fitness Instructors"
+      },
+      {
+        "occupation_name": "Amusement, Fitness and Sports Centre Managers"
+      },
+      {
+        "occupation_name": "Receptionists"
+      },
+      {
+        "occupation_name": "Music Professionals"
+      },
+      {
+        "occupation_name": "Visual Arts and Crafts Professionals"
+      },
+      {
+        "occupation_name": "Gardeners"
+      },
+      {
+        "occupation_name": "Other Specialist Managers"
+      },
+      {
+        "occupation_name": "Actors, Dancers and Other Entertainers"
+      }
+    ],
+    "workforce_share_pct": 1.8
+  },
+  {
+    "industry_name": "Other Services",
+    "anzsic_code": "S",
+    "data_quality": "official_govt_data",
+    "employed_count": 579900,
+    "employment_history_20y": [
+      {
+        "period": "Feb-06",
+        "employed": 409100
+      },
+      {
+        "period": "May-06",
+        "employed": 411600
+      },
+      {
+        "period": "Aug-06",
+        "employed": 413800
+      },
+      {
+        "period": "Nov-06",
+        "employed": 417600
+      },
+      {
+        "period": "Feb-07",
+        "employed": 424400
+      },
+      {
+        "period": "May-07",
+        "employed": 434500
+      },
+      {
+        "period": "Aug-07",
+        "employed": 445400
+      },
+      {
+        "period": "Nov-07",
+        "employed": 454100
+      },
+      {
+        "period": "Feb-08",
+        "employed": 457700
+      },
+      {
+        "period": "May-08",
+        "employed": 457600
+      },
+      {
+        "period": "Aug-08",
+        "employed": 455800
+      },
+      {
+        "period": "Nov-08",
+        "employed": 452600
+      },
+      {
+        "period": "Feb-09",
+        "employed": 449200
+      },
+      {
+        "period": "May-09",
+        "employed": 446500
+      },
+      {
+        "period": "Aug-09",
+        "employed": 445400
+      },
+      {
+        "period": "Nov-09",
+        "employed": 446400
+      },
+      {
+        "period": "Feb-10",
+        "employed": 449000
+      },
+      {
+        "period": "May-10",
+        "employed": 450700
+      },
+      {
+        "period": "Aug-10",
+        "employed": 451100
+      },
+      {
+        "period": "Nov-10",
+        "employed": 450600
+      },
+      {
+        "period": "Feb-11",
+        "employed": 449100
+      },
+      {
+        "period": "May-11",
+        "employed": 448200
+      },
+      {
+        "period": "Aug-11",
+        "employed": 448400
+      },
+      {
+        "period": "Nov-11",
+        "employed": 449400
+      },
+      {
+        "period": "Feb-12",
+        "employed": 450600
+      },
+      {
+        "period": "May-12",
+        "employed": 450100
+      },
+      {
+        "period": "Aug-12",
+        "employed": 450100
+      },
+      {
+        "period": "Nov-12",
+        "employed": 451600
+      },
+      {
+        "period": "Feb-13",
+        "employed": 454800
+      },
+      {
+        "period": "May-13",
+        "employed": 459800
+      },
+      {
+        "period": "Aug-13",
+        "employed": 466200
+      },
+      {
+        "period": "Nov-13",
+        "employed": 473100
+      },
+      {
+        "period": "Feb-14",
+        "employed": 479500
+      },
+      {
+        "period": "May-14",
+        "employed": 483300
+      },
+      {
+        "period": "Aug-14",
+        "employed": 483100
+      },
+      {
+        "period": "Nov-14",
+        "employed": 481300
+      },
+      {
+        "period": "Feb-15",
+        "employed": 480000
+      },
+      {
+        "period": "May-15",
+        "employed": 478500
+      },
+      {
+        "period": "Aug-15",
+        "employed": 476400
+      },
+      {
+        "period": "Nov-15",
+        "employed": 474600
+      },
+      {
+        "period": "Feb-16",
+        "employed": 474300
+      },
+      {
+        "period": "May-16",
+        "employed": 476500
+      },
+      {
+        "period": "Aug-16",
+        "employed": 479400
+      },
+      {
+        "period": "Nov-16",
+        "employed": 482900
+      },
+      {
+        "period": "Feb-17",
+        "employed": 488800
+      },
+      {
+        "period": "May-17",
+        "employed": 495000
+      },
+      {
+        "period": "Aug-17",
+        "employed": 498800
+      },
+      {
+        "period": "Nov-17",
+        "employed": 498800
+      },
+      {
+        "period": "Feb-18",
+        "employed": 495100
+      },
+      {
+        "period": "May-18",
+        "employed": 492500
+      },
+      {
+        "period": "Aug-18",
+        "employed": 493400
+      },
+      {
+        "period": "Nov-18",
+        "employed": 497500
+      },
+      {
+        "period": "Feb-19",
+        "employed": 503200
+      },
+      {
+        "period": "May-19",
+        "employed": 506400
+      },
+      {
+        "period": "Aug-19",
+        "employed": 506400
+      },
+      {
+        "period": "Nov-19",
+        "employed": 505200
+      },
+      {
+        "period": "Feb-20",
+        "employed": 505400
+      },
+      {
+        "period": "Feb-21",
+        "employed": 520000
+      },
+      {
+        "period": "May-21",
+        "employed": 525100
+      },
+      {
+        "period": "Aug-21",
+        "employed": 528700
+      },
+      {
+        "period": "Nov-21",
+        "employed": 529800
+      },
+      {
+        "period": "Feb-22",
+        "employed": 528700
+      },
+      {
+        "period": "May-22",
+        "employed": 527100
+      },
+      {
+        "period": "Aug-22",
+        "employed": 523800
+      },
+      {
+        "period": "Nov-22",
+        "employed": 520600
+      },
+      {
+        "period": "Feb-23",
+        "employed": 519500
+      },
+      {
+        "period": "May-23",
+        "employed": 519600
+      },
+      {
+        "period": "Aug-23",
+        "employed": 519900
+      },
+      {
+        "period": "Nov-23",
+        "employed": 521300
+      },
+      {
+        "period": "Feb-24",
+        "employed": 523600
+      },
+      {
+        "period": "May-24",
+        "employed": 527500
+      },
+      {
+        "period": "Aug-24",
+        "employed": 533600
+      },
+      {
+        "period": "Nov-24",
+        "employed": 541200
+      },
+      {
+        "period": "Feb-25",
+        "employed": 548300
+      },
+      {
+        "period": "May-25",
+        "employed": 556000
+      },
+      {
+        "period": "Aug-25",
+        "employed": 565100
+      },
+      {
+        "period": "Nov-25",
+        "employed": 573500
+      },
+      {
+        "period": "Feb-26",
+        "employed": 579900
+      },
+      {
+        "period": "1 Year Growth",
+        "employed": 31700
+      },
+      {
+        "period": "1 Year Growth %",
+        "employed": 5
+      },
+      {
+        "period": "20 Year Growth",
+        "employed": 170800
+      },
+      {
+        "period": "20 Year Growth %",
+        "employed": 41
+      }
+    ],
+    "female_share_pct": 44.0,
+    "last_imported_at": "2026-12-24T07:22:14.535634+00:00",
+    "median_age": 38,
+    "median_ft_annual_aud": 72800,
+    "median_weekly_earnings": [
+      {},
+      {
+        "median_weekly_earnings": 1400
+      }
+    ],
+    "median_weekly_earnings_aud": 1400,
+    "part_time_share_pct": 33.0,
+    "quarterly_time_series": [
+      {
+        "headcount": 579900,
+        "vacancies": 12758
+      }
+    ],
+    "slug": "other-services",
+    "source": "JSA Industry Data Feb 2026",
+    "source_url": "https://www.jobsandskills.gov.au/data/occupation-and-industry-profiles",
+    "top_employing_occupations": [
+      {
+        "anzsco_4digit": "3212",
+        "title": "Motor Mechanics"
+      },
+      {
+        "anzsco_4digit": "3911",
+        "title": "Hairdressers"
+      },
+      {
+        "anzsco_4digit": "4511",
+        "title": "Beauty Therapists"
+      },
+      {
+        "anzsco_4digit": "3232",
+        "title": "Metal Fitters and Machinists"
+      },
+      {
+        "anzsco_4digit": "4518",
+        "title": "Other Personal Service Workers"
+      },
+      {
+        "anzsco_4digit": "3611",
+        "title": "Animal Attendants and Trainers"
+      },
+      {
+        "anzsco_4digit": "4521",
+        "title": "Fitness Instructors"
+      },
+      {
+        "anzsco_4digit": "3421",
+        "title": "Airconditioning and Refrigeration Mechanics"
+      },
+      {
+        "anzsco_4digit": "2722",
+        "title": "Ministers of Religion"
+      },
+      {
+        "anzsco_4digit": "8115",
+        "title": "Laundry Workers"
+      }
+    ],
+    "top_occupations": [
+      {
+        "occupation_name": "Motor Mechanics"
+      },
+      {
+        "occupation_name": "Hairdressers"
+      },
+      {
+        "occupation_name": "Beauty Therapists"
+      },
+      {
+        "occupation_name": "Metal Fitters and Machinists"
+      },
+      {
+        "occupation_name": "Other Personal Service Workers"
+      },
+      {
+        "occupation_name": "Animal Attendants and Trainers"
+      },
+      {
+        "occupation_name": "Fitness Instructors"
+      },
+      {
+        "occupation_name": "Airconditioning and Refrigeration Mechanics"
+      },
+      {
+        "occupation_name": "Ministers of Religion"
+      },
+      {
+        "occupation_name": "Laundry Workers"
+      }
+    ],
+    "workforce_share_pct": 3.9
+  }
+]
