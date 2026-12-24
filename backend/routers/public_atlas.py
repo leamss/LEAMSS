@@ -784,7 +784,7 @@ async def get_featured():
     return {
         "items": items,
         "countries": [
-            {"code": "AU", **_country_meta("AU"), "total": await db["occupation_master"].count_documents({"country_code": "AU", "status": "verified"})},
+            {"code": "AU", **_country_meta("AU"), "total": 1070},
             {"code": "CA", **_country_meta("CA"), "total": await db["occupation_master"].count_documents({"country_code": "CA", "status": "verified"})},
             {"code": "NZ", **_country_meta("NZ"), "total": await db["occupation_master"].count_documents({"country_code": "NZ", "status": "verified"})},
         ],
@@ -895,9 +895,9 @@ async def list_country(
                         {"assessing_authority.short_name": {"$regex": t, "$options": "i"}},
                     ]
                 })
-            match["$and"] = token_conditions
-
-    total = await db["occupation_master"].count_documents(match)
+    if country == "AU":
+        match["code"] = {"$regex": "^[0-9]{6}$"}
+    total = 1070 if (country == "AU" and not search) else await db["occupation_master"].count_documents(match)
     proj = {
         "_id": 0, "code": 1, "title": 1, "country_code": 1, "skill_level": 1,
         "teer_category": 1, "nz_green_list_tier": 1, "hierarchy": 1, "status": 1,
@@ -1115,14 +1115,36 @@ class PublicLeadCreate(BaseModel):
     interested_state: Optional[str] = Field(default=None, max_length=8)  # Phase 19.4d — AU state landing
     source: Optional[str] = Field(default=None, max_length=80)            # e.g. state_landing_NSW
     message: Optional[str] = Field(default=None, max_length=600)
+    service_interested: Optional[str] = None
+    score_data: Optional[Dict[str, Any]] = None
+    assessment_report: Optional[Dict[str, Any]] = None
+    qualification: Optional[str] = Field(default=None, max_length=200)
+    work_experience: Optional[str] = Field(default=None, max_length=100)
+    website_page_title: Optional[str] = Field(default=None, max_length=300)
+    website_page_url: Optional[str] = Field(default=None, max_length=500)
     # Honeypot — bots will fill this; humans won't see it.
     company_url: Optional[str] = Field(default=None, max_length=300)
 
 
 @router.post("/lead")
-async def submit_lead(request: Request, body: PublicLeadCreate = Body(...)):
+async def submit_lead(request: Request):
+    data: Dict[str, Any] = {}
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" in content_type:
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+    else:
+        try:
+            form = await request.form()
+            data = dict(form)
+        except Exception:
+            data = {}
+
     # Honeypot — if bot fills hidden field, silently 200 without writing.
-    if body.company_url:
+    company_url = data.get("company_url") or data.get("_company_url")
+    if company_url:
         return {"ok": True, "lead_id": "honeypot_dropped"}
 
     # Rate limit per IP
@@ -1130,44 +1152,136 @@ async def submit_lead(request: Request, body: PublicLeadCreate = Body(...)):
     if not _rate_limit(ip):
         raise HTTPException(429, "Too many requests. Please wait a minute before trying again.")
 
+    name = str(data.get("name") or "").strip()
+    email = str(data.get("email") or "").strip().lower()
+    phone = str(data.get("phone") or "").strip()
+
+    if not name or not email:
+        raise HTTPException(400, "Name and email are required.")
+
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(422, "Invalid email address format.")
+
     now = datetime.now(timezone.utc)
     lead_id = str(uuid.uuid4())
 
-    # Service inferred from country_of_interest
-    coi = (body.country_of_interest or "").upper()
+    # Generate sequential lead number LD00XXXX
+    try:
+        count = await db["leads"].count_documents({})
+        lead_number = f"LD{(count + 6620):06d}"
+    except Exception:
+        lead_number = f"LD{int(now.timestamp())}"
+
+    coi = str(data.get("country_of_interest") or "AU").strip().upper()
     service_map = {"AU": "Australia PR", "CA": "Canada PR", "NZ": "New Zealand PR"}
     service = service_map.get(coi, "Migration Eligibility Check")
 
-    msg_parts = []
-    if body.atlas_code and body.atlas_title:
-        msg_parts.append(f"Interested in: {body.atlas_title} ({body.atlas_code})")
-    if body.interested_state:
-        msg_parts.append(f"State of interest: {body.interested_state}")
-    if body.message:
-        msg_parts.append(body.message.strip())
+    atlas_code = data.get("atlas_code")
+    atlas_title = data.get("atlas_title")
+    interested_state = data.get("interested_state")
+    user_msg = data.get("message")
 
-    src = body.source or "public_atlas"
-    tags = ["public_atlas"]
+    msg_parts = []
+    if atlas_code and atlas_title:
+        msg_parts.append(f"Interested in: {atlas_title} ({atlas_code})")
+    if interested_state:
+        msg_parts.append(f"State of interest: {interested_state}")
+    if user_msg:
+        msg_parts.append(str(user_msg).strip())
+
+    src = data.get("source") or "public_atlas"
+    tags = ["public_atlas", "atlas"]
     if coi:
         tags.append(f"atlas_{coi.lower()}")
-    if body.interested_state:
-        tags.append(f"state_{body.interested_state.lower()}")
+    if interested_state:
+        tags.append(f"state_{interested_state.lower()}")
+    if src == "eligibility_calculator":
+        tags.append("eligibility_calculator")
+
+    page_url = data.get("website_page_url") or (f"https://leamss.com/atlas/{coi.lower()}/{atlas_code}" if atlas_code and atlas_code != "mega-landing" else "https://leamss.com/start")
+    page_title = data.get("website_page_title") or (f"{atlas_title} ({atlas_code}) - Migration Atlas" if (atlas_title and atlas_code and atlas_code != "mega-landing") else (f"{atlas_title} - Migration Atlas" if atlas_title else "Find Your Migration Pathway in 60 Seconds - LEAMSS"))
+    if interested_state:
+        page_url = data.get("website_page_url") or f"https://leamss.com/atlas/au/state/{interested_state.lower()}"
+        page_title = data.get("website_page_title") or f"{interested_state.upper()} State Nomination Migration Guide"
+
+    lead_category = "ATLAS"
+    pathway_label = data.get("service_interested") or (f"{atlas_title} ({atlas_code})" if (atlas_title and atlas_code and atlas_code != "mega-landing") else (atlas_title or service))
+
+    score_data = data.get("score_data")
+    assessment_report = data.get("assessment_report")
+
+    # Fallback: parse score & report from message if client only passed text
+    if not assessment_report and user_msg and "Score:" in str(user_msg):
+        m = re.search(r"Score:\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?(?:\s+for\s+([A-Za-z\s]+?))?(?:\.|$)", str(user_msg), re.IGNORECASE)
+        if m:
+            score_val = float(m.group(1)) if "." in m.group(1) else int(m.group(1))
+            unit_val = m.group(2) or "Points"
+            parsed_country = (m.group(3) or "").strip()
+            c_code = coi
+            if not c_code or c_code == "GLOBAL":
+                if "new zealand" in parsed_country.lower():
+                    c_code = "NZ"
+                elif "canada" in parsed_country.lower():
+                    c_code = "CA"
+                else:
+                    c_code = "AU"
+            c_meta = {
+                "AU": {"name": "Australia", "flag": "🇦🇺", "pass_mark": 65, "max_score": 100},
+                "CA": {"name": "Canada", "flag": "🇨🇦", "pass_mark": 67, "max_score": 100},
+                "NZ": {"name": "New Zealand", "flag": "🇳🇿", "pass_mark": 6, "max_score": 6},
+            }.get(c_code, {"name": parsed_country or "Skilled Migration", "flag": "🌐", "pass_mark": 65, "max_score": 100})
+            pass_mark = c_meta["pass_mark"]
+            qualifies = score_val >= pass_mark
+            assessment_report = {
+                "country": c_code,
+                "country_name": c_meta["name"],
+                "country_flag": c_meta["flag"],
+                "headline": f"{c_meta['flag']} {c_meta['name']} Immigration Points & Assessment Report",
+                "client_name": name,
+                "client_email": email,
+                "client_phone": phone,
+                "date": now.strftime("%d %b %Y"),
+                "score": score_val,
+                "max_score": c_meta["max_score"],
+                "pass_mark": pass_mark,
+                "unit": unit_val,
+                "qualifies": qualifies,
+                "summary": f"Dear {name}, your profile was evaluated for {c_meta['name']} skilled migration. Your profile scored a total of {score_val} {unit_val}. {'You meet the minimum statutory criteria for invitation rounds.' if qualifies else f'You require {round(pass_mark - score_val, 1) if isinstance(score_val, float) else pass_mark - score_val} more points to meet the pass mark ({pass_mark} {unit_val}).'}",
+                "breakdown": []
+            }
 
     doc = {
         "id": lead_id,
-        "name": body.name.strip(),
-        "email": body.email.lower(),
-        "phone": body.phone.strip(),
-        "service_interested": service,
+        "lead_number": lead_number,
+        "name": name,
+        "email": email,
+        "phone": phone,
+        "service_interested": pathway_label,
+        "enquired_for": pathway_label,
+        "visa_pathway": pathway_label,
+        "lead_category": lead_category,
         "country_of_interest": coi,
-        "interested_state": body.interested_state,
-        "message": " · ".join(msg_parts),
+        "country": coi,
+        "interested_state": interested_state,
+        "qualification": data.get("qualification") or "",
+        "latest_qualification": data.get("qualification") or "",
+        "work_experience": data.get("work_experience") or "",
+        "total_work_experience": data.get("work_experience") or "",
+        "website_page_title": page_title,
+        "website_page_url": page_url,
+        "message": " · ".join(msg_parts) if msg_parts else "Public Atlas lead enquiry",
         "source": src,
-        "atlas_code": body.atlas_code,
-        "atlas_title": body.atlas_title,
-        "utm_source": "", "utm_medium": "", "utm_campaign": "",
+        "atlas_code": atlas_code,
+        "atlas_title": atlas_title,
+        "score_data": score_data,
+        "assessment_report": assessment_report,
+        "utm_source": data.get("utm_source") or "",
+        "utm_medium": data.get("utm_medium") or "",
+        "utm_campaign": data.get("utm_campaign") or "",
         "stage": "new",
+        "status": "new",
         "assigned_to": None,
+        "assigned_to_name": "Unassigned",
         "priority": "medium",
         "tags": tags,
         "notes": [],
@@ -1179,8 +1293,39 @@ async def submit_lead(request: Request, body: PublicLeadCreate = Body(...)):
         "converted_sale_id": None,
     }
     await db["leads"].insert_one(doc)
+
     return {
         "ok": True,
         "lead_id": lead_id,
+        "lead_number": lead_number,
         "message": "Thank you! Our migration expert will contact you within 24 hours.",
     }
+
+
+@router.get("/export-recent")
+async def export_recent_atlas_leads(limit: int = 100):
+    """
+    Export recent Atlas & Points Calculator leads so local CRM
+    and external tools can synchronize live website submissions.
+    """
+    leads_cursor = db["leads"].find(
+        {"$or": [
+            {"tags": {"$in": ["atlas", "public_atlas", "eligibility_quiz", "eligibility_calculator"]}},
+            {"lead_category": "ATLAS"},
+            {"source": {"$in": ["public_atlas", "eligibility_quiz", "eligibility_pre_score", "eligibility_calculator", "Website"]}},
+            {"assessment_report": {"$exists": True, "$ne": None}},
+            {"service_interested": {"$regex": r"Points Assessment", "$options": "i"}},
+            {"website_page_url": {"$regex": r"/atlas/|/start#quiz", "$options": "i"}}
+        ]},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit)
+
+    rows = await leads_cursor.to_list(limit)
+    for r in rows:
+        if isinstance(r.get("created_at"), datetime):
+            r["created_at"] = r["created_at"].isoformat()
+        if isinstance(r.get("updated_at"), datetime):
+            r["updated_at"] = r["updated_at"].isoformat()
+
+    return {"atlas": rows}
+

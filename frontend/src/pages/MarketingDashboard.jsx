@@ -13,8 +13,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import {
   ArrowLeft, Plus, Users, Target, Mail, Star, Trophy, BarChart3, Send,
   Trash2, Edit, Phone, Globe, TrendingUp, Filter, Search, MessageSquare,
-  Calendar, CheckCircle, XCircle, Eye, ChevronRight, FileText, Download, UserPlus
+  Calendar, CheckCircle, XCircle, Eye, ChevronRight, FileText, Download, UserPlus, RefreshCw
 } from 'lucide-react';
+import ClientAssessmentReportModal, {
+  hasLeadAssessmentReport,
+  normalizeLeadReport,
+  printLeadAssessmentReport,
+} from '../components/marketing/ClientAssessmentReportModal';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname.includes('leamss.com') ? 'https://api.leamss.com' : 'http://localhost:8001');
 const API = `${BACKEND_URL}/api`;
@@ -30,8 +35,12 @@ const MarketingDashboard = () => {
   const [leadDialog, setLeadDialog] = useState({ open: false, data: null, mode: 'create' });
   const [selectedLead, setSelectedLead] = useState(null);
   const [leadStageFilter, setLeadStageFilter] = useState('all');
+  const [leadSearch, setLeadSearch] = useState('');
+  const [reportFilterOnly, setReportFilterOnly] = useState(false);
+  const [syncingWebsite, setSyncingWebsite] = useState(false);
   const [followUpDialog, setFollowUpDialog] = useState({ open: false, leadId: null });
   const [pendingFollowUps, setPendingFollowUps] = useState([]);
+  const [reportDialog, setReportDialog] = useState({ open: false, lead: null });
   
   // Campaigns
   const [campaigns, setCampaigns] = useState([]);
@@ -47,7 +56,7 @@ const MarketingDashboard = () => {
   
   // Promos
   const [promos, setPromos] = useState([]);
-  const [promoDialog, setPromoDialog] = useState({ open: false, data: {} });
+  const [promoDialog, setPromoDialog] = useState({ open: false, data: {}, mode: 'create' });
 
   // Scorecards (eligibility leads)
   const [scorecardLeads, setScorecardLeads] = useState([]);
@@ -97,6 +106,20 @@ const MarketingDashboard = () => {
   const openPdf = (scoreId) => {
     if (!scoreId) { toast.error('No scorecard PDF for this lead'); return; }
     window.open(`${API}/eligibility/report/${scoreId}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleSyncWebsiteLeads = async () => {
+    setSyncingWebsite(true);
+    try {
+      const res = await axios.post(`${API}/leads/sync-website`, {}, getAuthHeader());
+      const synced = res.data?.synced ?? 0;
+      toast.success(synced > 0 ? `Synced ${synced} website/calculator leads` : 'Website leads are up to date');
+      loadData();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to sync website leads');
+    } finally {
+      setSyncingWebsite(false);
+    }
   };
 
   const handleAssign = async () => {
@@ -207,20 +230,32 @@ const MarketingDashboard = () => {
 
   const handleSavePromo = async () => {
     try {
-      await axios.post(`${API}/marketing/promo`, promoDialog.data, getAuthHeader());
-      toast.success('Promo code created!');
-      setPromoDialog({ open: false, data: {} });
+      if (promoDialog.mode === 'edit' && promoDialog.data?.id) {
+        await axios.put(`${API}/marketing/promo/${promoDialog.data.id}`, promoDialog.data, getAuthHeader());
+        toast.success(`Promo code ${promoDialog.data.code} updated successfully!`);
+      } else {
+        await axios.post(`${API}/marketing/promo`, promoDialog.data, getAuthHeader());
+        toast.success('Promo code created successfully!');
+      }
+      setPromoDialog({ open: false, data: {}, mode: 'create' });
       loadData();
-    } catch (e) { toast.error('Failed'); }
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || 'Failed to save promo code');
+    }
   };
 
   const stageColors = {
     new: 'bg-sky-100 text-sky-700 border-sky-200',
     contacted: 'bg-leamss-teal-100 text-leamss-teal-700 border-leamss-teal-200',
+    not_connected: 'bg-slate-100 text-slate-700 border-slate-200',
+    payment_done: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    prospect: 'bg-indigo-100 text-indigo-700 border-indigo-200',
     qualified: 'bg-leamss-orange-100 text-leamss-orange-700 border-leamss-orange-200',
     proposal: 'bg-amber-100 text-amber-700 border-amber-200',
     negotiation: 'bg-orange-100 text-orange-700 border-orange-200',
+    converted: 'bg-emerald-100 text-emerald-700 border-emerald-200',
     won: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+    not_interested: 'bg-red-100 text-red-700 border-red-200',
     lost: 'bg-red-100 text-red-700 border-red-200',
   };
 
@@ -416,28 +451,205 @@ const MarketingDashboard = () => {
         )}
 
         {/* ===== LEAD CRM TAB ===== */}
-        {activeTab === 'leads' && (
+        {activeTab === 'leads' && (() => {
+          const reportCount = leads.filter(hasLeadAssessmentReport).length;
+          const q = leadSearch.trim().toLowerCase();
+          const filteredLeads = leads.filter((l) => {
+            if (leadStageFilter !== 'all' && l.stage !== leadStageFilter) return false;
+            if (reportFilterOnly && !hasLeadAssessmentReport(l)) return false;
+            if (q) {
+              const hay = `${l.name || ''} ${l.email || ''} ${l.phone || ''} ${l.lead_number || ''} ${l.service_interested || ''}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          return (
           <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Input
+                    placeholder="Search client name, email, phone..."
+                    value={leadSearch}
+                    onChange={(e) => setLeadSearch(e.target.value)}
+                    className="pl-9 bg-white h-9 text-sm"
+                    data-testid="lead-search-input"
+                  />
+                </div>
                 <Select value={leadStageFilter} onValueChange={setLeadStageFilter}>
-                  <SelectTrigger className="w-[140px]" data-testid="lead-stage-filter"><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-[155px] bg-white h-9" data-testid="lead-stage-filter"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Stages</SelectItem>
                     <SelectItem value="new">New</SelectItem>
                     <SelectItem value="contacted">Contacted</SelectItem>
+                    <SelectItem value="not_connected">Not Connected</SelectItem>
+                    <SelectItem value="payment_done">Payment Done</SelectItem>
+                    <SelectItem value="prospect">Prospect</SelectItem>
                     <SelectItem value="qualified">Qualified</SelectItem>
                     <SelectItem value="proposal">Proposal</SelectItem>
                     <SelectItem value="negotiation">Negotiation</SelectItem>
+                    <SelectItem value="converted">Converted</SelectItem>
                     <SelectItem value="won">Won</SelectItem>
+                    <SelectItem value="not_interested">Not Interested</SelectItem>
                     <SelectItem value="lost">Lost</SelectItem>
                   </SelectContent>
                 </Select>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={reportFilterOnly ? 'default' : 'outline'}
+                  className={reportFilterOnly ? 'bg-[#1b4332] hover:bg-[#143427] text-white h-9' : 'bg-white h-9 text-slate-700'}
+                  onClick={() => setReportFilterOnly(!reportFilterOnly)}
+                  data-testid="filter-assessment-reports-btn"
+                >
+                  <FileText className="h-3.5 w-3.5 mr-1.5" />
+                  Calculator Reports ({reportCount})
+                </Button>
               </div>
-              <Button className="bg-[#2a777a] hover:bg-[#236466] text-white" onClick={() => setLeadDialog({ open: true, data: { source: 'manual' }, mode: 'create' })} data-testid="add-lead-btn">
-                <Plus className="h-4 w-4 mr-2" />Add Lead
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="bg-white h-9 text-slate-700"
+                  onClick={handleSyncWebsiteLeads}
+                  disabled={syncingWebsite}
+                  data-testid="sync-website-leads-btn"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${syncingWebsite ? 'animate-spin' : ''}`} />
+                  {syncingWebsite ? 'Syncing...' : 'Sync Website Leads'}
+                </Button>
+                <Button className="bg-[#2a777a] hover:bg-[#236466] text-white h-9" onClick={() => setLeadDialog({ open: true, data: { source: 'manual' }, mode: 'create' })} data-testid="add-lead-btn">
+                  <Plus className="h-4 w-4 mr-1.5" />Add Lead
+                </Button>
+              </div>
             </div>
+
+            {/* Selected Lead Detail Panel (shown at top so admin sees it immediately) */}
+            {selectedLead && (() => {
+              const normSel = hasLeadAssessmentReport(selectedLead) ? normalizeLeadReport(selectedLead) : null;
+              return (
+                <Card className="p-6 border-2 border-[#2a777a]/30 shadow-md">
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <h3 className="text-lg font-semibold text-slate-900">{selectedLead.name}</h3>
+                      <p className="text-xs text-slate-500">{selectedLead.lead_number || selectedLead.id?.slice(0, 8)} · Added {selectedLead.created_at ? new Date(selectedLead.created_at).toLocaleDateString('en-GB') : ''}</p>
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={() => setSelectedLead(null)}><XCircle className="h-5 w-5" /></Button>
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+                    <div><Label className="text-xs text-slate-500">Email</Label><p className="text-sm font-medium">{selectedLead.email}</p></div>
+                    <div><Label className="text-xs text-slate-500">Phone</Label><p className="text-sm font-medium">{selectedLead.phone}</p></div>
+                    <div><Label className="text-xs text-slate-500">Service</Label><p className="text-sm font-medium">{selectedLead.service_interested}</p></div>
+                    <div><Label className="text-xs text-slate-500">Source</Label><p className="text-sm font-medium capitalize">{selectedLead.source?.replace(/_/g, ' ')}</p></div>
+                  </div>
+
+                  {/* Generated Assessment Report Card if available */}
+                  {normSel && (
+                    <div className="mb-5 rounded-xl border border-[#1b4332]/25 bg-gradient-to-br from-emerald-50/40 via-white to-slate-50 p-4">
+                      <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-2xl">{normSel.flag}</span>
+                          <div>
+                            <h4 className="font-bold text-slate-800 text-sm">
+                              {normSel.countryName} Immigration Points &amp; Assessment Report
+                            </h4>
+                            <p className="text-xs text-slate-500">
+                              Prepared for {normSel.clientName} · {normSel.dateStr}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            className="bg-[#1b4332] hover:bg-[#143427] text-white text-xs h-8 font-semibold flex items-center gap-1"
+                            onClick={() => setReportDialog({ open: true, lead: selectedLead })}
+                          >
+                            <Eye className="h-3.5 w-3.5" /> Full Report
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-slate-700 border-slate-300 hover:bg-slate-100 text-xs h-8 font-semibold flex items-center gap-1"
+                            onClick={() => printLeadAssessmentReport(selectedLead)}
+                          >
+                            <Download className="h-3.5 w-3.5" /> Print / PDF
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Scorecard pill */}
+                      <div className="flex items-center gap-4 p-3 bg-white rounded-lg border border-slate-200 mb-3 flex-wrap">
+                        <div className="text-center px-4 border-r border-slate-200">
+                          <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Score</p>
+                          <p className="text-2xl font-black text-[#1b4332]">
+                            {normSel.score}
+                            <span className="text-xs font-normal text-slate-400"> / {normSel.maxScore} {normSel.unit}</span>
+                          </p>
+                        </div>
+                        <div className="flex-1 min-w-[200px]">
+                          {normSel.qualifies ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-100 px-3 py-1 rounded-full">
+                              <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />
+                              Qualifies for Minimum Threshold (Pass Mark: {normSel.passMark} {normSel.unit})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-amber-100 px-3 py-1 rounded-full">
+                              Requires {typeof normSel.score === 'number' ? Math.max(0, Math.round((normSel.passMark - normSel.score) * 10) / 10) : 'additional'} more points (Pass Mark: {normSel.passMark} {normSel.unit})
+                            </span>
+                          )}
+                          <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                            {normSel.summary}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Parameter Breakdown Table if available */}
+                      {normSel.breakdown.length > 0 && (
+                        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                          <table className="w-full text-xs">
+                            <thead className="bg-slate-50 text-slate-600 border-b">
+                              <tr>
+                                <th className="text-left p-2.5 font-semibold">Evaluation Parameter</th>
+                                <th className="text-left p-2.5 font-semibold">Selected Qualification / Status</th>
+                                <th className="text-right p-2.5 font-semibold">Points Awarded</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {normSel.breakdown.map((b, i) => (
+                                <tr key={i} className="hover:bg-slate-50">
+                                  <td className="p-2.5 font-medium text-slate-800">{b.label || b.id}</td>
+                                  <td className="p-2.5 text-slate-600">{b.valLabel || b.tag || '—'}</td>
+                                  <td className="p-2.5 text-right font-bold text-[#1b4332]">+{b.pts} pts</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Notes */}
+                  <div>
+                    <Label className="text-sm font-medium mb-2">Notes</Label>
+                    <div className="space-y-2 max-h-40 overflow-y-auto mb-2">
+                      {(selectedLead.notes || []).map((note, idx) => (
+                        <div key={idx} className="bg-slate-50 p-2 rounded text-sm">
+                          {typeof note === 'string' ? note : <><span className="font-medium text-[#2a777a]">{note.added_by_name || note.author}</span>: {note.text}</>}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <Input id="note-input" placeholder="Add a note..." className="flex-1" onKeyDown={(e) => {
+                        if (e.key === 'Enter' && e.target.value) { handleAddNote(selectedLead.id, e.target.value); e.target.value = ''; }
+                      }} />
+                    </div>
+                  </div>
+                </Card>
+              );
+            })()}
 
             {/* Leads Table */}
             <Card className="overflow-hidden">
@@ -452,23 +664,52 @@ const MarketingDashboard = () => {
                     <th className="text-center p-4">Actions</th>
                   </tr></thead>
                   <tbody>
-                    {leads.filter(l => leadStageFilter === 'all' || l.stage === leadStageFilter).map(lead => (
+                    {filteredLeads.map(lead => {
+                      const hasRep = hasLeadAssessmentReport(lead);
+                      const normRow = hasRep ? normalizeLeadReport(lead) : null;
+                      return (
                       <tr key={lead.id} className="border-b hover:bg-slate-50/50 cursor-pointer" onClick={() => setSelectedLead(lead)} data-testid={`lead-row-${lead.id}`}>
                         <td className="p-4">
                           <p className="font-medium text-slate-800">{lead.name}</p>
-                          <p className="text-xs text-slate-500">{new Date(lead.created_at).toLocaleDateString()}</p>
+                          <p className="text-xs text-slate-500">{lead.created_at ? new Date(lead.created_at).toLocaleDateString('en-GB') : ''}</p>
                         </td>
                         <td className="p-4">
                           <p className="text-slate-700">{lead.email}</p>
                           <p className="text-xs text-slate-500">{lead.phone}</p>
                         </td>
-                        <td className="p-4 text-slate-600">{lead.service_interested}</td>
+                        <td className="p-4 text-slate-600">
+                          <p className="font-medium text-slate-800">{lead.service_interested || 'General Inquiry'}</p>
+                          {normRow && (
+                            <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                              <span className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                                normRow.qualifies
+                                  ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                                  : 'text-amber-800 bg-amber-50 border-amber-200'
+                              }`}>
+                                <CheckCircle className={`h-3 w-3 ${normRow.qualifies ? 'text-emerald-600' : 'text-amber-600'}`} />
+                                Score: {normRow.score}/{normRow.maxScore} {normRow.unit}
+                              </span>
+                            </div>
+                          )}
+                        </td>
                         <td className="p-4"><Badge variant="outline" className="text-xs capitalize">{lead.source?.replace(/_/g, ' ')}</Badge></td>
                         <td className="p-4 text-center">
-                          <Badge className={`capitalize ${stageColors[lead.stage] || ''}`}>{lead.stage}</Badge>
+                          <Badge className={`capitalize ${stageColors[lead.stage] || 'bg-slate-100 text-slate-700'}`}>{lead.stage?.replace(/_/g, ' ')}</Badge>
                         </td>
                         <td className="p-4 text-center" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-center gap-1">
+                          <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                            {hasRep && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-[#1b4332] border-[#1b4332]/40 bg-emerald-50 hover:bg-[#1b4332] hover:text-white h-8 px-2.5 text-xs font-bold flex items-center gap-1 transition-all"
+                                onClick={() => setReportDialog({ open: true, lead })}
+                                title="View Client Assessment Report"
+                                data-testid={`view-report-btn-${lead.id}`}
+                              >
+                                <FileText className="h-3.5 w-3.5" /> Report
+                              </Button>
+                            )}
                             <Button size="sm" variant="ghost" onClick={() => setLeadDialog({ open: true, data: lead, mode: 'edit' })}><Edit className="h-4 w-4" /></Button>
                             <Button size="sm" variant="ghost" onClick={() => setFollowUpDialog({ open: true, leadId: lead.id, data: { type: 'call', message: '' } })}><Phone className="h-4 w-4" /></Button>
                             {lead.stage !== 'won' && lead.stage !== 'lost' && (
@@ -484,56 +725,120 @@ const MarketingDashboard = () => {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
-              {leads.filter(l => leadStageFilter === 'all' || l.stage === leadStageFilter).length === 0 && (
-                <div className="p-8 text-center text-slate-500">No leads found. Start capturing leads!</div>
+              {filteredLeads.length === 0 && (
+                <div className="p-8 text-center text-slate-500">No leads match your filters.</div>
               )}
             </Card>
-
-            {/* Lead Detail Panel */}
-            {selectedLead && (
-              <Card className="p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-lg font-semibold">{selectedLead.name}</h3>
-                  <Button variant="ghost" size="sm" onClick={() => setSelectedLead(null)}><XCircle className="h-5 w-5" /></Button>
-                </div>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
-                  <div><Label className="text-xs text-slate-500">Email</Label><p className="text-sm font-medium">{selectedLead.email}</p></div>
-                  <div><Label className="text-xs text-slate-500">Phone</Label><p className="text-sm font-medium">{selectedLead.phone}</p></div>
-                  <div><Label className="text-xs text-slate-500">Service</Label><p className="text-sm font-medium">{selectedLead.service_interested}</p></div>
-                  <div><Label className="text-xs text-slate-500">Source</Label><p className="text-sm font-medium capitalize">{selectedLead.source?.replace(/_/g, ' ')}</p></div>
-                </div>
-                {/* Notes */}
-                <div>
-                  <Label className="text-sm font-medium mb-2">Notes</Label>
-                  <div className="space-y-2 max-h-40 overflow-y-auto mb-2">
-                    {(selectedLead.notes || []).map((note, idx) => (
-                      <div key={idx} className="bg-slate-50 p-2 rounded text-sm">
-                        <span className="font-medium text-[#2a777a]">{note.added_by_name}</span>: {note.text}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex gap-2">
-                    <Input id="note-input" placeholder="Add a note..." className="flex-1" onKeyDown={(e) => {
-                      if (e.key === 'Enter' && e.target.value) { handleAddNote(selectedLead.id, e.target.value); e.target.value = ''; }
-                    }} />
-                  </div>
-                </div>
-              </Card>
-            )}
           </div>
-        )}
+          );
+        })()}
 
         {/* ===== SCORECARDS TAB ===== */}
-        {activeTab === 'scorecards' && (
-          <div className="space-y-4" data-testid="scorecards-tab">
+        {activeTab === 'scorecards' && (() => {
+          const calculatorLeads = leads.filter(hasLeadAssessmentReport);
+          return (
+          <div className="space-y-6" data-testid="scorecards-tab">
+            {/* Eligibility Calculator Assessment Reports from Lead CRM */}
             <Card className="p-4">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div>
-                  <h3 className="font-semibold text-slate-800 flex items-center gap-2"><FileText className="h-4 w-4 text-[#2a777a]" /> Eligibility Scorecard Leads</h3>
+                  <h3 className="font-semibold text-slate-800 flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-[#1b4332]" /> Eligibility Calculator Client Reports
+                  </h3>
+                  <p className="text-sm text-slate-500">Clients who completed the Points Calculator on leamss.com/start. Open the full multi-section Assessment Report or download PDF.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSyncWebsiteLeads}
+                    disabled={syncingWebsite}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${syncingWebsite ? 'animate-spin' : ''}`} />
+                    Sync Website
+                  </Button>
+                  <Badge className="bg-[#1b4332] text-white">{calculatorLeads.length} reports</Badge>
+                </div>
+              </div>
+            </Card>
+
+            <Card className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-slate-500 text-xs uppercase">
+                    <tr>
+                      <th className="text-left px-4 py-3">Client</th>
+                      <th className="text-left px-4 py-3">Contact</th>
+                      <th className="text-left px-4 py-3">Target Country</th>
+                      <th className="text-center px-4 py-3">Score</th>
+                      <th className="text-center px-4 py-3">Status</th>
+                      <th className="text-right px-4 py-3">Report</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {calculatorLeads.length === 0 && (
+                      <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-400">No calculator reports synced yet. Click &quot;Sync Website&quot; to fetch latest submissions.</td></tr>
+                    )}
+                    {calculatorLeads.map((ld) => {
+                      const norm = normalizeLeadReport(ld);
+                      return (
+                        <tr key={ld.id} className="hover:bg-slate-50">
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-800">{norm.clientName}</p>
+                            <p className="text-xs text-slate-400">{norm.dateStr} · {norm.leadNumber}</p>
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">
+                            <p className="text-xs flex items-center gap-1"><Mail className="h-3 w-3 text-slate-400" /> {norm.clientEmail}</p>
+                            <p className="text-xs flex items-center gap-1"><Phone className="h-3 w-3 text-slate-400" /> {norm.clientPhone}</p>
+                          </td>
+                          <td className="px-4 py-3 text-slate-700 font-medium">{norm.flag} {norm.countryName}</td>
+                          <td className="px-4 py-3 text-center">
+                            <span className="font-bold text-[#1b4332]">{norm.score}</span>
+                            <span className="text-xs text-slate-400">/{norm.maxScore} {norm.unit}</span>
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            {norm.qualifies ? (
+                              <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200">Qualifies</Badge>
+                            ) : (
+                              <Badge className="bg-amber-100 text-amber-800 border border-amber-200">Needs Points</Badge>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center justify-end gap-2">
+                              <Button
+                                size="sm"
+                                className="bg-[#1b4332] hover:bg-[#143427] text-white text-xs h-8"
+                                onClick={() => setReportDialog({ open: true, lead: ld })}
+                              >
+                                <Eye className="h-3.5 w-3.5 mr-1" /> View Report
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-xs h-8"
+                                onClick={() => printLeadAssessmentReport(ld)}
+                              >
+                                <Download className="h-3.5 w-3.5 mr-1" /> PDF
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+
+            <Card className="p-4">
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <div>
+                  <h3 className="font-semibold text-slate-800 flex items-center gap-2"><FileText className="h-4 w-4 text-[#2a777a]" /> Pathway-Fit Scorecard Leads</h3>
                   <p className="text-sm text-slate-500">Visitors who downloaded their pathway-fit PDF. View the report and assign to a partner / sales person.</p>
                 </div>
                 <Badge className="bg-[#2a777a] text-white">{scorecardLeads.length} leads</Badge>
@@ -593,17 +898,23 @@ const MarketingDashboard = () => {
               </div>
             </Card>
           </div>
-        )}
+          );
+        })()}
 
 
         {/* ===== CAMPAIGNS TAB ===== */}
         {activeTab === 'campaigns' && (
           <div className="space-y-6">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-lg font-semibold">Email Campaigns</h3>
-              <Button className="bg-[#2a777a] hover:bg-[#236466] text-white" onClick={() => setCampaignDialog({ open: true, data: { target_audience: 'all' }, mode: 'create' })} data-testid="create-campaign-btn">
-                <Plus className="h-4 w-4 mr-2" />New Campaign
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" onClick={() => navigate('/admin/marketing/email')}>
+                  <Mail className="h-4 w-4 mr-2" />Open Email Marketing Studio
+                </Button>
+                <Button className="bg-[#2a777a] hover:bg-[#236466] text-white" onClick={() => setCampaignDialog({ open: true, data: { target_audience: 'all' }, mode: 'create' })} data-testid="create-campaign-btn">
+                  <Plus className="h-4 w-4 mr-2" />New Campaign
+                </Button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -717,26 +1028,88 @@ const MarketingDashboard = () => {
           <div className="space-y-6">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold">Promo Codes</h3>
-              <Button className="bg-[#2a777a] hover:bg-[#236466] text-white" onClick={() => setPromoDialog({ open: true, data: { discount_type: 'percentage', discount_value: 10, max_uses: 100 } })} data-testid="create-promo-btn">
+              <Button
+                className="bg-[#2a777a] hover:bg-[#236466] text-white"
+                onClick={() => setPromoDialog({ open: true, mode: 'create', data: { discount_type: 'percentage', discount_value: 10, max_uses: 100, is_active: true, active: true } })}
+                data-testid="create-promo-btn"
+              >
                 <Plus className="h-4 w-4 mr-2" />Create Promo
               </Button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {promos.map(p => (
-                <Card key={p.id} className={`p-5 ${p.active ? '' : 'opacity-60'}`} data-testid={`promo-${p.code}`}>
-                  <div className="flex items-center justify-between mb-2">
-                    <code className="text-lg font-bold text-[#2a777a] bg-teal-50 px-3 py-1 rounded">{p.code}</code>
-                    <Badge className={p.active ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}>{p.active ? 'Active' : 'Inactive'}</Badge>
-                  </div>
-                  <p className="text-sm text-slate-600">{p.discount_type === 'percentage' ? `${p.discount_value}% off` : `Flat ${p.discount_value} off`}</p>
-                  <p className="text-xs text-slate-500 mt-1">Used: {p.used_count || 0} / {p.max_uses || 'Unlimited'}</p>
-                  <div className="flex gap-2 mt-3">
-                    <Button size="sm" variant="ghost" className="text-red-500" onClick={async () => { await axios.delete(`${API}/marketing/promo/${p.id}`, getAuthHeader()); loadData(); }}>
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </Card>
-              ))}
+              {promos.map(p => {
+                const used = p.current_uses ?? p.used_count ?? 0;
+                const max = p.max_uses;
+                const isLimitReached = Boolean(max && max > 0 && used >= max);
+                const isExpired = isLimitReached || p.status === 'expired';
+                const isExplicitActive = p.is_active !== undefined ? p.is_active : (p.active !== undefined ? p.active : true);
+                const isActive = isExplicitActive && !isExpired;
+
+                return (
+                  <Card key={p.id} className={`p-5 transition-all ${isActive ? 'bg-white hover:shadow-md' : 'bg-slate-50/80 border-dashed opacity-80'}`} data-testid={`promo-${p.code}`}>
+                    <div className="flex items-center justify-between mb-2">
+                      <code className="text-lg font-bold text-[#2a777a] bg-teal-50 px-3 py-1 rounded">{p.code}</code>
+                      <Badge className={
+                        isActive ? 'bg-emerald-100 text-emerald-800 border-emerald-200' :
+                        isExpired ? 'bg-rose-100 text-rose-800 border-rose-300 font-semibold' :
+                        'bg-slate-100 text-slate-800 border-slate-200'
+                      }>
+                        {isActive ? 'Active' : isExpired ? 'Expired' : 'Inactive'}
+                      </Badge>
+                    </div>
+                    <p className="text-sm font-semibold text-slate-700">{p.discount_type === 'percentage' ? `${p.discount_value}% off` : `Flat ₹${p.discount_value} off`}</p>
+                    <p className="text-xs text-slate-500 mt-1 font-medium">
+                      Used: <strong className={isExpired ? 'text-rose-700 font-bold' : 'text-slate-700'}>{used}</strong> / {max || 'Unlimited'}
+                    </p>
+                    {p.notes && <p className="text-xs text-slate-400 mt-1 italic line-clamp-1">{p.notes}</p>}
+                    
+                    <div className="flex items-center justify-between mt-4 pt-3 border-t border-slate-100">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs font-medium text-slate-700 hover:text-[#2a777a] hover:border-[#2a777a] flex items-center gap-1.5"
+                        onClick={() => setPromoDialog({
+                          open: true,
+                          mode: 'edit',
+                          data: {
+                            id: p.id,
+                            code: p.code,
+                            discount_type: p.discount_type || 'percentage',
+                            discount_value: p.discount_value ?? 10,
+                            max_uses: p.max_uses ?? 100,
+                            is_active: p.is_active !== undefined ? p.is_active : (p.active !== undefined ? p.active : true),
+                            active: p.is_active !== undefined ? p.is_active : (p.active !== undefined ? p.active : true),
+                            current_uses: used,
+                            notes: p.notes || ''
+                          }
+                        })}
+                        data-testid={`edit-promo-${p.code}`}
+                      >
+                        <Edit className="h-3.5 w-3.5" />
+                        Edit Details
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 text-xs text-red-500 hover:text-red-700 hover:bg-red-50"
+                        title="Deactivate / Delete"
+                        onClick={async () => {
+                          if (window.confirm(`Deactivate promo code ${p.code}?`)) {
+                            await axios.delete(`${API}/marketing/promo/${p.id}`, getAuthHeader());
+                            toast.success(`Promo code ${p.code} deactivated`);
+                            loadData();
+                          }
+                        }}
+                        data-testid={`delete-promo-${p.code}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 mr-1" />
+                        Deactivate
+                      </Button>
+                    </div>
+                  </Card>
+                );
+              })}
             </div>
           </div>
         )}
@@ -835,21 +1208,101 @@ const MarketingDashboard = () => {
 
       {/* Promo Dialog */}
       <Dialog open={promoDialog.open} onOpenChange={(o) => setPromoDialog({ ...promoDialog, open: o })}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Create Promo Code</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <div><Label>Code *</Label><Input placeholder="e.g., SUMMER2026" value={promoDialog.data?.code || ''} onChange={(e) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, code: e.target.value.toUpperCase() } })} /></div>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-lg font-bold text-slate-800">
+              {promoDialog.mode === 'edit' ? 'Edit Promo Code Details' : 'Create New Promo Code'}
+            </DialogTitle>
+          </DialogHeader>
+
+          {promoDialog.mode === 'edit' && (
+            <div className="bg-teal-50 border border-teal-200 rounded-lg p-3 text-xs text-teal-800 flex items-center justify-between">
+              <div>
+                <span className="font-semibold">Current Usage:</span> {promoDialog.data?.current_uses ?? 0} successful client payments
+              </div>
+              <Badge variant="outline" className="bg-white border-teal-300 text-teal-700">
+                {promoDialog.data?.current_uses ?? 0} / {promoDialog.data?.max_uses || '∞'}
+              </Badge>
+            </div>
+          )}
+
+          <div className="space-y-3.5 pt-1">
+            <div>
+              <Label className="text-xs font-semibold text-slate-700">Promo Code *</Label>
+              <Input
+                placeholder="e.g., SUMMER2026"
+                className="font-mono uppercase font-bold tracking-wider"
+                value={promoDialog.data?.code || ''}
+                onChange={(e) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, code: e.target.value.toUpperCase() } })}
+              />
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
-              <div><Label>Discount Type</Label>
-                <Select value={promoDialog.data?.discount_type || 'percentage'} onValueChange={(v) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, discount_type: v } })}>
+              <div>
+                <Label className="text-xs font-semibold text-slate-700">Discount Type</Label>
+                <Select
+                  value={promoDialog.data?.discount_type || 'percentage'}
+                  onValueChange={(v) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, discount_type: v } })}
+                >
                   <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent><SelectItem value="percentage">Percentage (%)</SelectItem><SelectItem value="flat">Flat Amount</SelectItem></SelectContent>
+                  <SelectContent>
+                    <SelectItem value="percentage">Percentage (%)</SelectItem>
+                    <SelectItem value="flat">Flat Amount (₹)</SelectItem>
+                  </SelectContent>
                 </Select>
               </div>
-              <div><Label>Discount Value</Label><Input type="number" value={promoDialog.data?.discount_value || 10} onChange={(e) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, discount_value: parseFloat(e.target.value) } })} /></div>
+              <div>
+                <Label className="text-xs font-semibold text-slate-700">
+                  {promoDialog.data?.discount_type === 'percentage' ? 'Discount Percentage (%)' : 'Discount Amount (₹)'}
+                </Label>
+                <Input
+                  type="number"
+                  value={promoDialog.data?.discount_value ?? 10}
+                  onChange={(e) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, discount_value: parseFloat(e.target.value) || 0 } })}
+                />
+              </div>
             </div>
-            <div><Label>Max Uses</Label><Input type="number" value={promoDialog.data?.max_uses || 100} onChange={(e) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, max_uses: parseInt(e.target.value) } })} /></div>
-            <Button onClick={handleSavePromo} className="w-full bg-[#2a777a] hover:bg-[#236466] text-white">Create Promo Code</Button>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs font-semibold text-slate-700">Status</Label>
+                <Select
+                  value={promoDialog.data?.is_active !== false && promoDialog.data?.active !== false ? 'active' : 'inactive'}
+                  onValueChange={(v) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, is_active: v === 'active', active: v === 'active' } })}
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="active">Active</SelectItem>
+                    <SelectItem value="inactive">Inactive</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs font-semibold text-slate-700">Max User Limit (Uses)</Label>
+                <Input
+                  type="number"
+                  min="1"
+                  placeholder="e.g. 2, 5, 50"
+                  value={promoDialog.data?.max_uses ?? 100}
+                  onChange={(e) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, max_uses: parseInt(e.target.value) || 1 } })}
+                />
+              </div>
+            </div>
+
+            <div>
+              <Label className="text-xs font-semibold text-slate-700">Internal Description / Notes</Label>
+              <Input
+                placeholder="e.g., Summer 2026 Special Campaign"
+                value={promoDialog.data?.notes || ''}
+                onChange={(e) => setPromoDialog({ ...promoDialog, data: { ...promoDialog.data, notes: e.target.value } })}
+              />
+            </div>
+
+            <div className="pt-2">
+              <Button onClick={handleSavePromo} className="w-full bg-[#2a777a] hover:bg-[#236466] text-white font-medium">
+                {promoDialog.mode === 'edit' ? 'Save & Update Promo Code' : 'Create Promo Code'}
+              </Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
@@ -892,6 +1345,13 @@ const MarketingDashboard = () => {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Generated Client Assessment Report Modal */}
+      <ClientAssessmentReportModal
+        open={reportDialog.open}
+        lead={reportDialog.lead}
+        onClose={() => setReportDialog({ open: false, lead: null })}
+      />
 
     </div>
   );
