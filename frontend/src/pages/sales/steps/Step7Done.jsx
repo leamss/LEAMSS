@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import {
   ArrowRight, FileText, Loader2, MessageSquare, Search, Send, Trophy, UserCheck,
   FileBadge, Link2, Mail, Copy, Lock, CheckCircle2, Circle, Clock, Paperclip,
+  Download, Printer, Eye, ExternalLink, RefreshCw,
 } from 'lucide-react';
 import { formatApiError } from '@/lib/apiErrors';
 import { API } from '../lib/constants';
@@ -41,6 +42,9 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
   const [selectedPartner, setSelectedPartner] = useState('');
   const [loadingPartners, setLoadingPartners] = useState(false);
 
+  const [printingReport, setPrintingReport] = useState(false);
+  const [activeSnapshotId, setActiveSnapshotId] = useState(saved?.latest_report_snapshot_id || null);
+
   useEffect(() => {
     if (!saved?.id) return;
     setLoadingChecklist(true);
@@ -51,10 +55,52 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
     // Phase 6.10.3 — Unified Workflow tracker
     setLoadingLifecycle(true);
     axios.get(`${API}/sales/assessments/${saved.id}/lifecycle`, { headers })
-      .then(r => setLifecycle(r.data))
+      .then(r => {
+        setLifecycle(r.data);
+        const repStep = r.data?.steps?.find(s => s.key === 'report_generated' && s.completed);
+        if (repStep?.snapshot_id || (repStep?.detail && repStep.detail.startsWith('RPT-'))) {
+          setActiveSnapshotId(repStep.snapshot_id || repStep.detail);
+        }
+      })
       .catch(() => {})
       .finally(() => setLoadingLifecycle(false));
   }, [saved?.id, headers]);
+
+  const handlePrintReport = async () => {
+    let snapId = activeSnapshotId || saved?.latest_report_snapshot_id;
+    if (!snapId && lifecycle?.steps) {
+      const repStep = lifecycle.steps.find(s => s.key === 'report_generated' && s.completed);
+      if (repStep?.snapshot_id || (repStep?.detail && repStep.detail.startsWith('RPT-'))) {
+        snapId = repStep.snapshot_id || repStep.detail;
+      }
+    }
+    const token = localStorage.getItem('token');
+    if (snapId) {
+      window.open(`${API}/assessment-reports/${snapId}/pdf?token=${token}`, '_blank');
+      return;
+    }
+    if (!saved?.id) {
+      toast.error('Save the assessment first');
+      return;
+    }
+    setPrintingReport(true);
+    try {
+      const r = await axios.post(
+        `${API}/assessment-reports/generate`,
+        { assessment_id: saved.id, persona: 'client', mode: 'combined', include_unverified: true },
+        { headers, timeout: 120000 }
+      );
+      const newSnapId = r.data.snapshot_id;
+      setActiveSnapshotId(newSnapId);
+      window.open(`${API}/assessment-reports/${newSnapId}/pdf?token=${token}`, '_blank');
+      toast.success('Report generated & opened for printing');
+    } catch (e) {
+      toast.error(formatApiError(e, 'Failed to generate report for printing'));
+    } finally {
+      setPrintingReport(false);
+    }
+  };
+
 
   const openCreatePAFlow = async () => {
     if (!needsPartnerPicker) {
@@ -166,7 +212,12 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
             {creatingPA ? 'Creating…' : loadingPartners ? 'Loading…' : 'Create Pre-Assessment'}
           </Button>
         )}
-        <ReportActions saved={saved} data-testid="report-actions" />
+        <ReportActions
+          saved={saved}
+          activeSnapshotId={activeSnapshotId}
+          onReportReady={(id) => setActiveSnapshotId(id)}
+          data-testid="report-actions"
+        />
         <Button
           size="default"
           variant="outline"
@@ -180,10 +231,20 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
         <Button size="default" variant="outline" onClick={() => setShareDialogOpen(true)} data-testid="save-share-btn" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50">
           <Send className="h-4 w-4 mr-1" />Save &amp; Share
         </Button>
-        <Button size="default" variant="outline" onClick={() => window.print()} data-testid="export-pdf">
-          <FileText className="h-4 w-4 mr-1" />Print / PDF
+        <Button
+          size="default"
+          variant="outline"
+          onClick={handlePrintReport}
+          disabled={printingReport}
+          data-testid="export-pdf"
+          className="border-slate-300 text-slate-700 hover:bg-slate-50"
+          title="Print or view 24-page PDF Report"
+        >
+          {printingReport ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Printer className="h-4 w-4 mr-1 text-slate-600" />}
+          Print / PDF
         </Button>
       </div>
+
 
       {saved?.linked_pa_id && (
         <div className="bg-emerald-50 border-l-4 border-l-emerald-500 p-3 rounded text-xs" data-testid="linked-pa-banner">
@@ -240,19 +301,48 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
                     )}
                   </div>
                   {s.detail && (
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {s.detail}
+                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                      <span className="text-[11px] text-slate-500">{s.detail}</span>
+                      {s.key === 'report_generated' && (s.snapshot_id || s.detail?.startsWith('RPT-')) && (
+                        <span className="inline-flex items-center gap-1.5 ml-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const sid = s.snapshot_id || s.detail;
+                              const token = localStorage.getItem('token');
+                              window.open(`${API}/assessment-reports/${sid}/pdf?token=${token}`, '_blank');
+                            }}
+                            className="text-[11px] font-medium text-indigo-600 hover:text-indigo-800 hover:underline inline-flex items-center gap-0.5 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200"
+                            data-testid="lifecycle-view-pdf"
+                          >
+                            <Eye className="h-3 w-3" />View PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const sid = s.snapshot_id || s.detail;
+                              const token = localStorage.getItem('token');
+                              window.open(`${API}/assessment-reports/${sid}/html?token=${token}`, '_blank');
+                            }}
+                            className="text-[11px] font-medium text-teal-700 hover:text-teal-900 hover:underline inline-flex items-center gap-0.5 bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200"
+                            data-testid="lifecycle-view-html"
+                          >
+                            Web View
+                          </button>
+                        </span>
+                      )}
                       {s.link && (
                         <button
                           onClick={() => navigate(s.link)}
-                          className="ml-2 text-indigo-600 hover:underline"
+                          className="ml-2 text-[11px] text-indigo-600 hover:underline"
                           data-testid={`lifecycle-link-${s.key}`}
                         >
                           Open →
                         </button>
                       )}
-                    </p>
+                    </div>
                   )}
+
                 </li>
               );
             })}
@@ -457,15 +547,51 @@ export default function Step7Done({ saved, createPA, navigate, headers, creating
 // ════════════════════════════════════════════════════════════════
 // Phase 6.10 Part 2 — Professional Report Engine actions
 // ════════════════════════════════════════════════════════════════
-function ReportActions({ saved }) {
+function ReportActions({ saved, activeSnapshotId, onReportReady }) {
   const [generating, setGenerating] = useState(false);
-  const [snap, setSnap] = useState(null);
+  const [downloading, setDownloading] = useState(false);
+  const [snapId, setSnapId] = useState(activeSnapshotId || saved?.latest_report_snapshot_id || null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
   const token = localStorage.getItem('token');
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
 
-  const generate = async () => {
+  useEffect(() => {
+    if (activeSnapshotId) {
+      setSnapId(activeSnapshotId);
+    } else if (saved?.latest_report_snapshot_id) {
+      setSnapId(saved.latest_report_snapshot_id);
+    }
+  }, [activeSnapshotId, saved?.latest_report_snapshot_id]);
+
+  const downloadPdf = async (targetId) => {
+    const idToUse = targetId || snapId;
+    if (!idToUse) return;
+    setDownloading(true);
+    try {
+      const pdfUrl = `${API}/assessment-reports/${idToUse}/pdf`;
+      const resp = await fetch(pdfUrl, { headers });
+      if (!resp.ok) {
+        throw new Error(`PDF download failed (${resp.status}): ${resp.statusText}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `LEAMSS_Report_${(saved?.client_name || 'client').replace(/\s+/g, '_')}_${idToUse}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+      toast.success('Report PDF downloaded successfully');
+    } catch (e) {
+      toast.error(formatApiError(e, 'PDF download failed'));
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const generate = async (isRegen = false) => {
     if (!saved?.id) {
       toast.error('Save the assessment first');
       return;
@@ -477,28 +603,15 @@ function ReportActions({ saved }) {
         { assessment_id: saved.id, persona: 'client', mode: 'combined', include_unverified: true },
         { headers, timeout: 120000 }
       );
-      setSnap(r.data);
-      // Auto-open PDF in new tab
-      const pdfUrl = `${API}/assessment-reports/${r.data.snapshot_id}/pdf`;
-      const resp = await fetch(pdfUrl, { headers });
-      if (!resp.ok) {
-        throw new Error(`PDF download failed (${resp.status}): ${resp.statusText}`);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.target = '_blank';
-      link.rel = 'noopener';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 120000);
-      toast.success('Report generated successfully', {
+      const newSnapId = r.data.snapshot_id;
+      setSnapId(newSnapId);
+      if (onReportReady) onReportReady(newSnapId);
+      toast.success(isRegen ? 'Report re-generated successfully' : 'Report generated successfully', {
         description: r.data.warnings?.length
           ? `${r.data.warnings.length} verification warning(s) — admin should verify KB`
-          : 'Snapshot is immutable · Branded PDF opened in new tab',
+          : 'Snapshot is immutable · Branded PDF ready',
       });
+      await downloadPdf(newSnapId);
     } catch (e) {
       toast.error(formatApiError(e, 'Report generation failed'));
     } finally {
@@ -507,12 +620,12 @@ function ReportActions({ saved }) {
   };
 
   const createShare = async () => {
-    if (!snap) {
+    if (!snapId) {
       toast.error('Generate the report first');
       return;
     }
     try {
-      const r = await axios.post(`${API}/assessment-reports/${snap.snapshot_id}/share`,
+      const r = await axios.post(`${API}/assessment-reports/${snapId}/share`,
         { expires_in_days: 30 }, { headers });
       const url = `${window.location.origin}/reports/view/${r.data.share_token}`;
       setShareUrl(url);
@@ -527,17 +640,36 @@ function ReportActions({ saved }) {
 
   return (
     <>
-      {!snap ? (
-        <Button size="default" className="bg-amber-600 hover:bg-amber-700"
-          onClick={generate} disabled={generating} data-testid="generate-report-btn">
+      {!snapId ? (
+        <Button size="default" className="bg-amber-600 hover:bg-amber-700 text-white font-medium"
+          onClick={() => generate(false)} disabled={generating} data-testid="generate-report-btn">
           {generating ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <FileBadge className="h-4 w-4 mr-1" />}
           {generating ? 'Generating…' : 'Generate Report'}
         </Button>
       ) : (
-        <Button size="default" variant="outline" className="border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100"
-          onClick={createShare} data-testid="share-report-btn">
-          <Link2 className="h-4 w-4 mr-1" />Public Link
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            size="default"
+            className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-medium shadow-sm"
+            onClick={() => downloadPdf()}
+            disabled={downloading || generating}
+            data-testid="download-report-btn"
+            title="Download the 24-page PDF Assessment Report"
+          >
+            {downloading ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Download className="h-4 w-4 mr-1" />}
+            {downloading ? 'Downloading…' : 'Download PDF'}
+          </Button>
+          <Button
+            size="default"
+            variant="outline"
+            className="border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 px-2.5"
+            onClick={createShare}
+            data-testid="share-report-btn"
+            title="Public Share Link"
+          >
+            <Link2 className="h-4 w-4" />
+          </Button>
+        </div>
       )}
       {shareOpen && shareUrl && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" data-testid="share-modal">
@@ -577,6 +709,7 @@ function ReportActions({ saved }) {
     </>
   );
 }
+
 
 
 // ════════════════════════════════════════════════════════════════

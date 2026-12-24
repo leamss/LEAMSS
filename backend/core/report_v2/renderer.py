@@ -59,14 +59,45 @@ def _load_css() -> str:
 
 
 def _find_browser_executable() -> str | None:
+    # 1. Environment variable override
+    env_path = os.environ.get("CHROME_PATH") or os.environ.get("BROWSER_PATH")
+    if env_path and os.path.exists(env_path):
+        return env_path
+
+    # 2. Check PATH via shutil.which
+    import shutil
+    for name in [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "chrome",
+        "msedge",
+    ]:
+        found = shutil.which(name)
+        if found and os.path.exists(found):
+            return found
+
+    # 3. Check known OS locations
     for p in [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        # macOS
+        r"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        r"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        r"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        r"/Applications/Chromium.app/Contents/MacOS/Chromium",
+        # Linux
+        "/usr/bin/google-chrome-stable",
         "/usr/bin/google-chrome",
         "/usr/bin/chromium-browser",
         "/usr/bin/chromium",
+        "/snap/bin/chromium",
+        "/usr/local/bin/google-chrome",
+        "/usr/local/bin/chromium",
+        # Windows
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     ]:
         if os.path.exists(p):
             return p
@@ -84,22 +115,57 @@ def _render_via_browser(html_str: str) -> bytes:
     with tempfile.TemporaryDirectory() as tmpdir:
         in_html = os.path.join(tmpdir, "report.html")
         out_pdf = os.path.join(tmpdir, "report.pdf")
+        user_data = os.path.join(tmpdir, "user_data")
+        crash_dumps = os.path.join(tmpdir, "crashes")
+        os.makedirs(user_data, exist_ok=True)
+        os.makedirs(crash_dumps, exist_ok=True)
+
         with open(in_html, "w", encoding="utf-8") as f:
             f.write(html_str)
 
-        cmd = [
+        base_cmd = [
             browser,
-            "--headless",
             "--disable-gpu",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-extensions",
+            "--no-first-run",
+            f"--user-data-dir={user_data}",
+            f"--crash-dumps-dir={crash_dumps}",
             "--no-pdf-header-footer",
+            "--run-all-compositor-stages-before-draw",
             f"--print-to-pdf={out_pdf}",
             in_html,
         ]
-        res = subprocess.run(cmd, capture_output=True, timeout=60)
-        if res.returncode != 0 or not os.path.exists(out_pdf):
-            raise RuntimeError(f"Browser PDF export failed (exit code {res.returncode}): {res.stderr}")
+
+        # First try modern headless flag (--headless=new)
+        res = subprocess.run([browser, "--headless=new"] + base_cmd[1:], capture_output=True, timeout=60)
+        if res.returncode != 0 or not os.path.exists(out_pdf) or os.path.getsize(out_pdf) == 0:
+            # Fall back to legacy headless flag
+            res = subprocess.run([browser, "--headless"] + base_cmd[1:], capture_output=True, timeout=60)
+
+        if res.returncode != 0 or not os.path.exists(out_pdf) or os.path.getsize(out_pdf) == 0:
+            err_msg = res.stderr.decode("utf-8", errors="replace") if res.stderr else "empty stderr"
+            raise RuntimeError(f"Browser PDF export failed (exit code {res.returncode}): {err_msg}")
+
         with open(out_pdf, "rb") as f:
             return f.read()
+
+
+def render_html_v2(snapshot: Dict[str, Any]) -> str:
+    """Render the LEAMSS Assessment Report as an HTML string using the v2 templates."""
+    snap = dict(snapshot)
+    snap.setdefault("render_tier", "full")
+
+    css_text = _load_css()
+    logo_uri = _data_uri(_LOGO_PATH)
+
+    template = _env.get_template("base.html")
+    return template.render(
+        snap=snap,
+        css=css_text,
+        logo_data_uri=logo_uri,
+    )
 
 
 def render_pdf_v2(snapshot: Dict[str, Any]) -> bytes:
@@ -116,15 +182,7 @@ def render_pdf_v2(snapshot: Dict[str, Any]) -> bytes:
     snap = dict(snapshot)  # shallow copy — never mutate caller's payload
     snap.setdefault("render_tier", "full")
 
-    css_text = _load_css()
-    logo_uri = _data_uri(_LOGO_PATH)
-
-    template = _env.get_template("base.html")
-    html_str = template.render(
-        snap=snap,
-        css=css_text,
-        logo_data_uri=logo_uri,
-    )
+    html_str = render_html_v2(snap)
 
     # 1. Try Headless Browser (Edge / Chrome) for pixel-perfect HTML UI/UX fidelity
     try:
@@ -153,5 +211,6 @@ def render_pdf_v2(snapshot: Dict[str, Any]) -> bytes:
         return render_pdf(snapshot)
 
 
-__all__ = ["render_pdf_v2"]
+__all__ = ["render_pdf_v2", "render_html_v2"]
+
 

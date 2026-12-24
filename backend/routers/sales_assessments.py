@@ -686,6 +686,8 @@ async def assessment_lifecycle(assessment_id: str, current_user: dict = Depends(
             "completed": bool(last_report),
             "timestamp": last_report.get("generated_at") if last_report else None,
             "detail": last_report.get("snapshot_id") if last_report else None,
+            "snapshot_id": last_report.get("snapshot_id") if last_report else None,
+            "pdf_url": f"/api/assessment-reports/{last_report['snapshot_id']}/pdf" if last_report else None,
         },
         {
             "key": "pa_created",

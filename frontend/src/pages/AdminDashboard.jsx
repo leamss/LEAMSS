@@ -18,7 +18,7 @@ import {
   Search, DollarSign, TrendingUp, CheckCircle, XCircle, Clock,
   MessageSquare, Filter, Calendar, RefreshCw, AlertTriangle, Copy, Mail, Gift,
   Menu, X, Bell, Loader2, CreditCard, BarChart3, Activity, Megaphone,
-  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Building2
+  ArrowRightLeft, Zap, BookOpen, Star, UserCheck, ClipboardList, Sparkles, Calculator, Database, Package, Home, Shield, ShieldOff, Target, Layers, IndianRupee, Trophy, Globe, Wand2, Building2
 } from 'lucide-react';
 import BulkOperations from '@/pages/BulkOperations';
 import SLATracker from '@/pages/SLATracker';
@@ -447,6 +447,17 @@ const AdminDashboard = () => {
       const msg = error?.response?.data?.detail || error?.message || 'Unknown error';
       console.error('Impersonate failed:', error);
       toast.error(`Failed to impersonate: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+    }
+  };
+
+  const handleResetUserMFA = async (targetUser) => {
+    if (!window.confirm(`Remove MFA / 2FA verification requirement for ${targetUser.name}?`)) return;
+    try {
+      await axios.post(`${API}/users/${targetUser.id}/reset-mfa`, {}, getAuthHeader());
+      toast.success(`MFA / 2FA verification removed for ${targetUser.name}`);
+      setAllUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, two_fa_enabled: false, two_fa_required: false } : u));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to remove MFA');
     }
   };
 
@@ -2538,29 +2549,50 @@ const AdminDashboard = () => {
                   <UserPlus className="mr-2 h-4 w-4" />Create User
                 </Button>
               </div>
-              {['admin', 'case_manager', 'partner', 'client'].map(role => {
-                const roleUsers = filteredUsers.filter(u => u.role === role);
-                if (roleUsers.length === 0) return null;
+              {[
+                { id: 'admin', title: 'Administrators', filter: u => u.role === 'admin' || u.role === 'admin_owner' || u.role === 'super_admin' },
+                { id: 'employee', title: 'Employees & Team Members', filter: u => u.user_type === 'internal' || u.employee_id || (!['admin', 'admin_owner', 'super_admin', 'case_manager', 'partner', 'client'].includes(u.role)) },
+                { id: 'case_manager', title: 'Case Managers', filter: u => u.role === 'case_manager' && u.user_type !== 'internal' && !u.employee_id },
+                { id: 'partner', title: 'Partners', filter: u => u.role === 'partner' },
+                { id: 'client', title: 'Clients', filter: u => u.role === 'client' },
+              ].map(group => {
+                const groupUsers = filteredUsers.filter(group.filter);
+                if (groupUsers.length === 0) return null;
                 return (
-                  <Card key={role} className="p-6" data-testid={`users-${role}`}>
-                    <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800">
-                      {role === 'case_manager' ? 'Case Managers' : role === 'admin' ? 'Administrators' : `${role}s`}
-                      <Badge className="ml-2 bg-slate-100 text-slate-600">{roleUsers.length}</Badge>
+                  <Card key={group.id} className="p-6" data-testid={`users-${group.id}`}>
+                    <h3 className="text-lg font-semibold mb-4 capitalize text-slate-800 flex items-center justify-between">
+                      <span>{group.title}</span>
+                      <Badge className="ml-2 bg-slate-100 text-slate-600">{groupUsers.length}</Badge>
                     </h3>
                     <div className="space-y-3">
-                      {roleUsers.map((usr) => (
-                        <div key={usr.id} className="flex justify-between items-center p-3 border rounded-lg hover:bg-slate-50">
+                      {groupUsers.map((usr) => (
+                        <div key={usr.id} className="flex flex-col sm:flex-row sm:justify-between sm:items-center p-3 border rounded-lg hover:bg-slate-50 gap-2">
                           <div>
-                            <p className="font-medium text-slate-800">
-                              {usr.name}
-                            </p>
-                            <p className="text-sm text-slate-600">{usr.email}</p>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="font-medium text-slate-800">{usr.name}</p>
+                              {usr.employee_id && <Badge variant="outline" className="text-[10px] font-mono">{usr.employee_id}</Badge>}
+                              <Badge className="bg-teal-50 text-teal-700 text-[10px]">{usr.designation || usr.rbac_role || usr.role}</Badge>
+                              {(usr.two_fa_enabled || usr.two_fa_required) && (
+                                <Badge className="bg-amber-100 text-amber-800 text-[10px]">2FA Active</Badge>
+                              )}
+                            </div>
+                            <p className="text-sm text-slate-600">{usr.email} {usr.department ? `· ${usr.department}` : ''}</p>
                           </div>
-                          <div className="flex gap-2">
-                            {usr.role !== 'admin' && <Button onClick={() => openTicketForUser(usr)} size="sm" variant="outline" className="text-[#f7620b] border-[#f7620b] hover:bg-[#f7620b]/10" data-testid={`ticket-for-${usr.id}`}><MessageSquare className="h-4 w-4 mr-1" />Ticket</Button>}
-                            {usr.role !== 'admin' && <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)"><Eye className="h-4 w-4 mr-1" />Switch</Button>}
+                          <div className="flex gap-2 items-center flex-wrap">
+                            {(usr.two_fa_enabled || usr.two_fa_required) && (
+                              <Button onClick={() => handleResetUserMFA(usr)} size="sm" variant="outline" className="text-amber-700 border-amber-300 hover:bg-amber-50 text-xs" title="Remove MFA / 2FA verification">
+                                <ShieldOff className="h-3.5 w-3.5 mr-1" />Remove MFA
+                              </Button>
+                            )}
+                            {usr.role !== 'admin' && usr.role !== 'admin_owner' && usr.role !== 'super_admin' && (
+                              <Button onClick={() => handleImpersonate(usr)} size="sm" className="bg-[#2a777a] hover:bg-[#236466] text-white" data-testid={`switch-user-${usr.id}`} title="Switch to this user's account (full impersonation)">
+                                <Eye className="h-4 w-4 mr-1" />Switch
+                              </Button>
+                            )}
                             <Button onClick={() => setUserDialog({ open: true, mode: 'edit', data: usr })} size="sm" variant="outline" data-testid={`edit-user-${usr.id}`}><Edit className="h-4 w-4" /></Button>
-                            {usr.role !== 'admin' && <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>}
+                            {usr.role !== 'admin' && usr.role !== 'admin_owner' && usr.role !== 'super_admin' && (
+                              <Button onClick={() => handleDeleteUser(usr.id)} size="sm" variant="destructive" data-testid={`delete-user-${usr.id}`}><Trash2 className="h-4 w-4" /></Button>
+                            )}
                           </div>
                         </div>
                       ))}

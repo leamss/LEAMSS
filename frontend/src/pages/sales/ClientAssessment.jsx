@@ -363,22 +363,21 @@ export default function ClientAssessment() {
         </Card>
 
         {/* Navigation */}
-        {step < 8 && (
-          <div className="flex justify-between" data-testid="step-nav">
-            <Button variant="outline" onClick={goBack} disabled={step === 1} data-testid="back-btn">
-              <ChevronLeft className="h-4 w-4 mr-1" />Back
+        <div className="flex justify-between" data-testid="step-nav">
+          <Button variant="outline" onClick={goBack} disabled={step === 1} data-testid="back-btn">
+            <ChevronLeft className="h-4 w-4 mr-1" />{step === 8 ? '← Back to Review & Edit' : 'Back'}
+          </Button>
+          {step < 7 ? (
+            <Button onClick={goNext} className="bg-indigo-600 hover:bg-indigo-700" disabled={!canAdvance(step, data)} data-testid="next-btn">
+              Next<ChevronRight className="h-4 w-4 ml-1" />
             </Button>
-            {step < 7 ? (
-              <Button onClick={goNext} className="bg-indigo-600 hover:bg-indigo-700" disabled={!canAdvance(step, data)} data-testid="next-btn">
-                Next<ChevronRight className="h-4 w-4 ml-1" />
-              </Button>
-            ) : (
-              <Button onClick={saveAssessment} className="bg-emerald-600 hover:bg-emerald-700" data-testid="save-assessment-btn">
-                <Save className="h-4 w-4 mr-1" />{editingId ? 'Update Assessment' : 'Save Assessment & Continue'}
-              </Button>
-            )}
-          </div>
-        )}
+          ) : step === 7 ? (
+            <Button onClick={saveAssessment} className="bg-emerald-600 hover:bg-emerald-700" data-testid="save-assessment-btn">
+              <Save className="h-4 w-4 mr-1" />{editingId ? 'Update Assessment' : 'Save Assessment & Continue'}
+            </Button>
+          ) : null}
+        </div>
+
       </div>
     </div>
   );

@@ -16,6 +16,7 @@ Endpoints:
   GET    /public/{share_token}       — public metadata (no auth)
   GET    /public/{share_token}/pdf   — public PDF stream (no auth)
 """
+import asyncio
 import hashlib
 import json
 import re
@@ -28,10 +29,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from core.auth import get_current_user
+from core.auth import get_current_user, get_current_user_optional
 from core.database import db
 from core.report_renderer import now_human, render_pdf as render_pdf_v1
-from core.report_v2 import render_pdf_v2
+from core.report_v2 import render_pdf_v2, render_html_v2
 from routers.eoi_backlog import build_eoi_for_occupation, eoi_pool_total
 from core.sales_calculator import calculate_with_rules
 
@@ -691,11 +692,34 @@ async def get_report(snapshot_id: str, current_user: dict = Depends(get_current_
     return _strip(d)
 
 
+async def _resolve_report_user(
+    token: Optional[str] = Query(None),
+    cred_user: Optional[dict] = Depends(get_current_user_optional),
+) -> dict:
+    if cred_user:
+        return cred_user
+    if token:
+        import jwt
+        from core.auth import JWT_SECRET
+        from core.database import users_col
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+            user_id = payload.get("sub")
+            if user_id:
+                user = await users_col.find_one({"id": user_id}, {"_id": 0})
+                if user:
+                    return user
+        except Exception:
+            pass
+    raise HTTPException(status_code=401, detail="Not authorised")
+
+
 @router.get("/{snapshot_id}/pdf")
 async def stream_pdf(
     snapshot_id: str,
     tier: str = "full",
-    current_user: dict = Depends(get_current_user),
+    token: Optional[str] = Query(None),
+    cred_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """Phase 7.3 — tier-aware PDF stream.
 
@@ -706,6 +730,7 @@ async def stream_pdf(
     Admins and the snapshot owner can request any tier. Tier is recorded on the snapshot
     via /upgrade-tier (internal logic, no Stripe).
     """
+    current_user = await _resolve_report_user(token=token, cred_user=cred_user)
     d = await REPORT_SNAPSHOTS.find_one({"snapshot_id": snapshot_id})
     if not d:
         raise HTTPException(status_code=404, detail="Report not found")
@@ -714,12 +739,34 @@ async def stream_pdf(
     snap_data = d.get("data") or {}
     snap_data["snapshot_id"] = d.get("snapshot_id")
     snap_data["render_tier"] = tier if tier in ("teaser", "full", "proposal") else "full"
-    pdf_bytes = render_pdf(snap_data)
+    pdf_bytes = await asyncio.to_thread(render_pdf, snap_data)
     filename = f"LEAMSS_Report_{(d.get('client_name') or 'client').replace(' ', '_')}_{snapshot_id}.pdf"
     return Response(
         content=pdf_bytes, media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
+
+
+@router.get("/{snapshot_id}/html")
+async def stream_html(
+    snapshot_id: str,
+    tier: str = "full",
+    token: Optional[str] = Query(None),
+    cred_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Render and return the full 24-page branded HTML report for browser viewing and printing."""
+    current_user = await _resolve_report_user(token=token, cred_user=cred_user)
+    d = await REPORT_SNAPSHOTS.find_one({"snapshot_id": snapshot_id})
+    if not d:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if not _is_admin(current_user) and d.get("generated_by") != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Not the owner")
+    snap_data = d.get("data") or {}
+    snap_data["snapshot_id"] = d.get("snapshot_id")
+    snap_data["render_tier"] = tier if tier in ("teaser", "full", "proposal") else "full"
+    html_str = render_html_v2(snap_data)
+    return Response(content=html_str, media_type="text/html")
+
 
 
 class UpgradeTierRequest(BaseModel):
@@ -859,12 +906,32 @@ async def public_pdf(share_token: str):
     snap_data["snapshot_id"] = d.get("snapshot_id")
     # Public link respects snapshot tier or defaults to full
     snap_data["render_tier"] = d.get("render_tier") or "full"
-    pdf_bytes = render_pdf(snap_data)
+    pdf_bytes = await asyncio.to_thread(render_pdf, snap_data)
     filename = f"LEAMSS_Report_{(d.get('client_name') or 'client').replace(' ', '_')}.pdf"
     return Response(
         content=pdf_bytes, media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
+
+
+@router.get("/public/{share_token}/html")
+async def public_html(share_token: str):
+    share = await REPORT_SHARES.find_one({"share_token": share_token})
+    if not share:
+        raise HTTPException(status_code=404, detail="Invalid share link")
+    if share.get("revoked"):
+        raise HTTPException(status_code=410, detail="Share link has been revoked")
+    if _expired(share):
+        raise HTTPException(status_code=410, detail="Share link expired")
+    d = await REPORT_SNAPSHOTS.find_one({"snapshot_id": share["snapshot_id"]})
+    if not d:
+        raise HTTPException(status_code=404, detail="Report not found")
+    snap_data = d.get("data") or {}
+    snap_data["snapshot_id"] = d.get("snapshot_id")
+    snap_data["render_tier"] = d.get("render_tier") or "full"
+    html_str = render_html_v2(snap_data)
+    return Response(content=html_str, media_type="text/html")
+
 
 
 class EmailRequest(BaseModel):
