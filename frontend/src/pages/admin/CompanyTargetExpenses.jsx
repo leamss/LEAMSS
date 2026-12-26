@@ -82,6 +82,8 @@ export default function CompanyTargetExpenses() {
   const [clientPaymentsSearch, setClientPaymentsSearch] = useState('');
   const [clientPaymentsFilter, setClientPaymentsFilter] = useState('all');
   const [clientPaymentsPage, setClientPaymentsPage] = useState(1);
+  const [clientPaymentsSortField, setClientPaymentsSortField] = useState('recency');
+  const [clientPaymentsSortOrder, setClientPaymentsSortOrder] = useState('desc');
 
   // Create New Quarter Modal
   const [showCreatePoolModal, setShowCreatePoolModal] = useState(false);
@@ -508,18 +510,50 @@ export default function CompanyTargetExpenses() {
   const companyNetProfitLoss = Number(nrr.company_net_profit_loss ?? ((actualNetRevenue + partnerInflows) - totalExpenses));
   const isCompanyProfitable = companyNetProfitLoss >= 0;
 
-  // Filter & Pagination for Client Payments
-  const filteredClientPayments = clientPayments.filter(p => {
-    const term = clientPaymentsSearch.toLowerCase().trim();
-    const matchSearch = !term || (
-      String(p.client_name || '').toLowerCase().includes(term)
-      || String(p.package_name || '').toLowerCase().includes(term)
-      || String(p.transaction_ref || '').toLowerCase().includes(term)
-      || String(p.payment_method || '').toLowerCase().includes(term)
-    );
-    const matchFilter = clientPaymentsFilter === 'all' || p.source === clientPaymentsFilter;
-    return matchSearch && matchFilter;
-  });
+  // Toggle Sort for Client Payments Table
+  const togglePaymentSort = (field) => {
+    if (clientPaymentsSortField === field) {
+      setClientPaymentsSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setClientPaymentsSortField(field);
+      setClientPaymentsSortOrder('desc');
+    }
+    setClientPaymentsPage(1);
+  };
+
+  // Filter & Sort for Client Payments
+  const filteredClientPayments = [...clientPayments]
+    .filter(p => {
+      const term = clientPaymentsSearch.toLowerCase().trim();
+      const matchSearch = !term || (
+        String(p.client_name || '').toLowerCase().includes(term)
+        || String(p.package_name || '').toLowerCase().includes(term)
+        || String(p.transaction_ref || '').toLowerCase().includes(term)
+        || String(p.payment_method || '').toLowerCase().includes(term)
+      );
+      const matchFilter = clientPaymentsFilter === 'all' || p.source === clientPaymentsFilter;
+      return matchSearch && matchFilter;
+    })
+    .sort((a, b) => {
+      if (clientPaymentsSortField === 'recency') {
+        return 0;
+      }
+      let valA = a[clientPaymentsSortField];
+      let valB = b[clientPaymentsSortField];
+      if (clientPaymentsSortField === 'date') {
+        valA = new Date(valA || 0).getTime();
+        valB = new Date(valB || 0).getTime();
+      } else if (['gross_amount', 'gateway_cut', 'total_cut', 'net_axis_amount'].includes(clientPaymentsSortField)) {
+        valA = Number(valA || 0);
+        valB = Number(valB || 0);
+      } else {
+        valA = String(valA || '').toLowerCase();
+        valB = String(valB || '').toLowerCase();
+      }
+      if (valA < valB) return clientPaymentsSortOrder === 'asc' ? -1 : 1;
+      if (valA > valB) return clientPaymentsSortOrder === 'asc' ? 1 : -1;
+      return 0;
+    });
 
   const PAYMENTS_PER_PAGE = 10;
   const totalPaymentPages = Math.max(1, Math.ceil(filteredClientPayments.length / PAYMENTS_PER_PAGE));
@@ -1384,15 +1418,70 @@ export default function CompanyTargetExpenses() {
               <CardContent className="p-0">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 select-none">
                       <tr>
-                        <th className="py-2.5 px-3">Client Name</th>
+                        <th
+                          className="py-2.5 px-3 cursor-pointer hover:bg-slate-100 transition-colors"
+                          onClick={() => togglePaymentSort('client_name')}
+                          title="Click to sort by Client Name"
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Client Name</span>
+                            {clientPaymentsSortField === 'client_name' && (
+                              <span className="text-emerald-700 font-bold">{clientPaymentsSortOrder === 'asc' ? '↑' : '↓'}</span>
+                            )}
+                          </div>
+                        </th>
                         <th className="py-2.5 px-3">Package / Service</th>
                         <th className="py-2.5 px-3">Txn Reference &amp; Channel</th>
-                        <th className="py-2.5 px-3">Date (IST)</th>
-                        <th className="py-2.5 px-3 text-right">Gross Amount</th>
-                        <th className="py-2.5 px-3 text-right text-rose-700">Gateway Cut (MDR + GST)</th>
-                        <th className="py-2.5 px-3 text-right text-emerald-800">Net in Axis Bank</th>
+                        <th
+                          className="py-2.5 px-3 cursor-pointer hover:bg-slate-100 transition-colors"
+                          onClick={() => togglePaymentSort('date')}
+                          title="Click to sort by Date"
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Date (IST)</span>
+                            {clientPaymentsSortField === 'date' && (
+                              <span className="text-emerald-700 font-bold">{clientPaymentsSortOrder === 'asc' ? '↑' : '↓'}</span>
+                            )}
+                          </div>
+                        </th>
+                        <th
+                          className="py-2.5 px-3 text-right cursor-pointer hover:bg-slate-100 transition-colors"
+                          onClick={() => togglePaymentSort('gross_amount')}
+                          title="Click to sort by Gross Amount"
+                        >
+                          <div className="flex items-center justify-end gap-1">
+                            <span>Gross Amount</span>
+                            {clientPaymentsSortField === 'gross_amount' && (
+                              <span className="text-emerald-700 font-bold">{clientPaymentsSortOrder === 'asc' ? '↑' : '↓'}</span>
+                            )}
+                          </div>
+                        </th>
+                        <th
+                          className="py-2.5 px-3 text-right text-rose-700 cursor-pointer hover:bg-slate-100 transition-colors"
+                          onClick={() => togglePaymentSort('total_cut')}
+                          title="Click to sort by Gateway Cut"
+                        >
+                          <div className="flex items-center justify-end gap-1">
+                            <span>Gateway Cut (MDR + GST)</span>
+                            {clientPaymentsSortField === 'total_cut' && (
+                              <span className="text-rose-800 font-bold">{clientPaymentsSortOrder === 'asc' ? '↑' : '↓'}</span>
+                            )}
+                          </div>
+                        </th>
+                        <th
+                          className="py-2.5 px-3 text-right text-emerald-800 cursor-pointer hover:bg-slate-100 transition-colors"
+                          onClick={() => togglePaymentSort('net_axis_amount')}
+                          title="Click to sort by Net Settled"
+                        >
+                          <div className="flex items-center justify-end gap-1">
+                            <span>Net in Axis Bank</span>
+                            {clientPaymentsSortField === 'net_axis_amount' && (
+                              <span className="text-emerald-800 font-bold">{clientPaymentsSortOrder === 'asc' ? '↑' : '↓'}</span>
+                            )}
+                          </div>
+                        </th>
                         <th className="py-2.5 px-3 text-center">Axis UTR &amp; Status</th>
                       </tr>
                     </thead>

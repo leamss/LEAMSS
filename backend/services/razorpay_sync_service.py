@@ -222,8 +222,12 @@ async def process_razorpay_payment_entity(
     if isinstance(created_timestamp, (int, float)) and created_timestamp > 0:
         dt = datetime.fromtimestamp(created_timestamp, tz=timezone.utc)
         payment_date_iso = dt.isoformat()
-    else:
-        payment_date_iso = datetime.now(timezone.utc).isoformat()
+    raw_fee = payment.get("fee")
+    raw_tax = payment.get("tax")
+    fee_cut = round(float(raw_fee) / 100.0, 2) if raw_fee is not None else None
+    gst_on_fee = round(float(raw_tax) / 100.0, 2) if raw_tax is not None else None
+    base_fee = round(fee_cut - (gst_on_fee or 0.0), 2) if fee_cut is not None else None
+    is_intl = bool(payment.get("international")) or (str(contact).startswith("+") and not str(contact).startswith("+91"))
 
     # Build structured history entry
     history_entry = {
@@ -241,7 +245,13 @@ async def process_razorpay_payment_entity(
         "error_code": error_code if payment_status == "failed" else "",
         "error_description": error_desc if payment_status == "failed" else "",
         "created_at": payment_date_iso,
+        "is_international": is_intl,
     }
+    if fee_cut is not None:
+        history_entry["gateway_cut"] = fee_cut
+        history_entry["fee_cut"] = base_fee
+        history_entry["gst_on_fee"] = gst_on_fee
+        history_entry["net_amount"] = round(amount_rupees - fee_cut, 2)
 
     # Match existing lead
     if target_lead_id and target_lead_id.strip():
@@ -285,8 +295,14 @@ async def process_razorpay_payment_entity(
             update_fields["paid_at"] = payment_date_iso
             update_fields["payment_date"] = payment_date_iso
             update_fields["razorpay_payment_id"] = payment_id
-            update_fields["payment_method"] = method
-            update_fields["payment_mode"] = method.upper()
+            update_fields["payment_method"] = "Razorpay International Link" if is_intl else method
+            update_fields["payment_mode"] = "INTERNATIONAL" if is_intl else method.upper()
+            update_fields["is_international"] = is_intl
+            if fee_cut is not None:
+                update_fields["gateway_cut"] = fee_cut
+                update_fields["fee_cut"] = base_fee
+                update_fields["gst_on_fee"] = gst_on_fee
+                update_fields["net_axis_amount"] = round(amount_rupees - fee_cut, 2)
             if vpa:
                 update_fields["payment_vpa"] = vpa
 
@@ -404,8 +420,13 @@ async def process_razorpay_payment_entity(
             "payment_date": payment_date_iso if is_paid else None,
             "razorpay_payment_id": payment_id if is_paid else "",
             "razorpay_payment_link_id": link_id,
-            "payment_method": method,
-            "payment_mode": method.upper(),
+            "payment_method": "Razorpay International Link" if is_intl else method,
+            "payment_mode": "INTERNATIONAL" if is_intl else method.upper(),
+            "is_international": is_intl,
+            "gateway_cut": fee_cut or (round(amount_rupees * 0.04 * 1.18, 2) if is_intl else round(amount_rupees * 0.02 * 1.18, 2)),
+            "fee_cut": base_fee or (round(amount_rupees * 0.04, 2) if is_intl else round(amount_rupees * 0.02, 2)),
+            "gst_on_fee": gst_on_fee or (round((amount_rupees * 0.04) * 0.18, 2) if is_intl else round((amount_rupees * 0.02) * 0.18, 2)),
+            "net_axis_amount": round(amount_rupees - (fee_cut or (round(amount_rupees * 0.04 * 1.18, 2) if is_intl else round(amount_rupees * 0.02 * 1.18, 2))), 2),
             "payment_history": [history_entry],
             "last_payment_error": error_desc if payment_status == "failed" else "",
             "tags": ["website", "consultation", "razorpay", link_id],

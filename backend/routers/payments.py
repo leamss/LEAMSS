@@ -1332,12 +1332,21 @@ async def get_axis_bank_ledger(
         lead_id = l.get("id", "")
         lead_name = l.get("name") or l.get("client_name") or l.get("email", "Consultation Client")
 
-        item_channel = "QR Scanner (Razorpay UPI)" if "upi" in str(l.get("payment_method", "")).lower() else "Razorpay Payment Link"
-        rate = 0.02
-        fee_cut = round(amount * rate, 2)
-        gst_on_fee = round(fee_cut * 0.18, 2)
-        total_cut = round(fee_cut + gst_on_fee, 2)
-        net_axis = round(amount - total_cut, 2)
+        phone = str(l.get("phone") or l.get("mobile") or "").strip()
+        is_intl = bool(l.get("is_international")) or (phone.startswith("+") and not phone.startswith("+91"))
+        item_channel = "Razorpay International Link" if is_intl else ("QR Scanner (Razorpay UPI)" if "upi" in str(l.get("payment_method", "")).lower() else "Razorpay Payment Link")
+        rate = 0.04 if is_intl else 0.02
+        stored_total_cut = float(l.get("gateway_cut") or 0.0) or None
+        if stored_total_cut and stored_total_cut > 0:
+            fee_cut = round(float(l.get("fee_cut") or (stored_total_cut / 1.18)), 2)
+            gst_on_fee = round(float(l.get("gst_on_fee") or (stored_total_cut - fee_cut)), 2)
+            total_cut = round(stored_total_cut, 2)
+            net_axis = round(amount - total_cut, 2)
+        else:
+            fee_cut = round(amount * rate, 2)
+            gst_on_fee = round(fee_cut * 0.18, 2)
+            total_cut = round(fee_cut + gst_on_fee, 2)
+            net_axis = round(amount - total_cut, 2)
 
         created = l.get("payment_date") or l.get("payment_time") or l.get("updated_at") or l.get("created_at") or l.get("date")
         if isinstance(created, datetime):

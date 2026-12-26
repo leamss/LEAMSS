@@ -408,20 +408,50 @@ async def get_or_seed_policy_config() -> Dict[str, Any]:
 # ──────────────────────────────────────────────────────────────
 
 def _parse_dt_utc(val: Any) -> Optional[datetime]:
-    """Safely parses a datetime or ISO-8601 string into a UTC-aware datetime."""
+    """Safely parses a datetime, numeric timestamp, or date/time string into a UTC-aware datetime."""
     if val is None:
         return None
     if isinstance(val, datetime):
         return val.astimezone(timezone.utc) if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    if isinstance(val, (int, float)) and val > 0:
+        try:
+            ts = val if val < 10000000000 else val / 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        except Exception:
+            pass
     if isinstance(val, str):
         s = val.strip()
         if not s:
             return None
+        if s.isdigit():
+            try:
+                ts = int(s)
+                ts = ts if ts < 10000000000 else ts / 1000.0
+                return datetime.fromtimestamp(ts, tz=timezone.utc)
+            except Exception:
+                pass
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
             return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
         except Exception:
-            return None
+            pass
+        for fmt in (
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M",
+            "%d/%m/%Y %H:%M:%S",
+            "%d/%m/%Y %H:%M",
+            "%d-%m-%Y %H:%M:%S",
+            "%d-%m-%Y %H:%M",
+            "%Y-%m-%d",
+            "%d/%m/%Y",
+            "%d-%m-%Y",
+            "%Y/%m/%d",
+        ):
+            try:
+                dt = datetime.strptime(s, fmt)
+                return dt.replace(tzinfo=IST_TZ).astimezone(timezone.utc)
+            except Exception:
+                continue
     return None
 
 
@@ -446,17 +476,48 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
     client_payments: List[Dict[str, Any]] = []
     seen_payment_keys = set()
 
-    def _calc_axis_gateway_cut(amount: float, method_str: str = "", txn_ref: str = "") -> Dict[str, Any]:
+    def _calc_axis_gateway_cut(
+        amount: float,
+        method_str: str = "",
+        txn_ref: str = "",
+        stored_fee: Optional[float] = None,
+        stored_tax: Optional[float] = None,
+        stored_total_cut: Optional[float] = None,
+        is_international: bool = False,
+        client_phone: str = "",
+    ) -> Dict[str, Any]:
+        # 1. If exact gateway cut was already recorded from Razorpay API / Webhook
+        if stored_total_cut is not None and stored_total_cut > 0:
+            fee_cut = round(stored_fee if stored_fee is not None else (stored_total_cut / 1.18), 2)
+            gst_on_fee = round(stored_tax if stored_tax is not None else (stored_total_cut - fee_cut), 2)
+            net_axis = round(amount - stored_total_cut, 2)
+            rate_pct = round((fee_cut / amount) * 100, 1) if amount > 0 else 2.0
+            return {
+                "channel": "Razorpay International Link" if is_international else ("Razorpay Payment Link" if str(txn_ref).startswith("pay_") else "Online Gateway"),
+                "rate_pct": rate_pct,
+                "fee_cut": fee_cut,
+                "gst_on_fee": gst_on_fee,
+                "total_cut": round(stored_total_cut, 2),
+                "net_axis": net_axis,
+            }
+
         norm = f"{method_str or ''} {txn_ref or ''}".lower()
+        norm_phone = str(client_phone or "").strip()
+        is_intl = (
+            is_international
+            or any(k in norm for k in ["paypal", "international", "foreign", "cross-border"])
+            or (norm_phone.startswith("+") and not norm_phone.startswith("+91"))
+        )
+
         if any(k in norm for k in ["direct", "neft", "bank transfer", "cash", "cheque", "rtgs"]):
             channel = "Direct Axis Bank NEFT"
             rate = 0.0
+        elif is_intl:
+            channel = "PayPal International" if "paypal" in norm else "Razorpay International Link"
+            rate = 0.044 if "paypal" in norm else 0.04  # Razorpay international standard is 4.0%
         elif any(k in norm for k in ["qr", "upi"]):
             channel = "QR Scanner (Razorpay UPI)"
             rate = 0.02
-        elif any(k in norm for k in ["paypal", "international"]):
-            channel = "PayPal International"
-            rate = 0.044
         else:
             channel = "Razorpay Payment Link"
             rate = 0.02
@@ -669,14 +730,16 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
             },
             {
                 "_id": 0, "id": 1, "unique_id": 1, "name": 1, "client_name": 1, "first_name": 1, "last_name": 1,
-                "email": 1, "service": 1, "program": 1, "campaign": 1, "target_country": 1,
+                "email": 1, "phone": 1, "mobile": 1, "service": 1, "program": 1, "campaign": 1, "target_country": 1,
                 "payment_status": 1, "is_paid": 1, "stage": 1, "paid_at": 1, "payment_date": 1,
                 "updated_at": 1, "created_at": 1, "payment_amount": 1, "amount_paid": 1, "amount": 1,
                 "payment_mode": 1, "payment_method": 1, "razorpay_payment_id": 1, "transaction_id": 1,
                 "payment_history": 1, "sale_id": 1, "case_id": 1, "timeline": 1,
+                "gateway_cut": 1, "fee_cut": 1, "gst_on_fee": 1, "is_international": 1,
             }
         ):
             lid = str(lead.get("id") or lead.get("unique_id") or "")
+            client_phone = str(lead.get("phone") or lead.get("mobile") or "").strip()
             client_name = (
                 lead.get("name")
                 or lead.get("client_name")
@@ -719,11 +782,12 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
                     if p_status in ["failed", "cancelled", "refunded"]:
                         continue
                     dt = (
-                        _parse_dt_utc(entry.get("date"))
+                        _parse_dt_utc(entry.get("created_at"))
                         or _parse_dt_utc(entry.get("paid_at"))
-                        or _parse_dt_utc(entry.get("created_at"))
+                        or _parse_dt_utc(entry.get("date"))
                         or _parse_dt_utc(lead.get("paid_at"))
                         or _parse_dt_utc(lead.get("payment_date"))
+                        or _parse_dt_utc(lead.get("created_at"))
                         or _parse_dt_utc(lead.get("updated_at"))
                     )
                     if dt and start_utc <= dt < end_utc:
@@ -737,7 +801,16 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
                         sales_collections += amt
                         pay_m = entry.get("method") or entry.get("payment_method") or lead.get("payment_mode") or lead.get("payment_method") or "Razorpay Payment Link"
                         t_ref = entry.get("payment_id") or entry.get("transaction_id") or lead.get("razorpay_payment_id") or f"TXN-LD{lid[:6].upper()}"
-                        cut = _calc_axis_gateway_cut(amt, pay_m, t_ref)
+                        cut = _calc_axis_gateway_cut(
+                            amt,
+                            pay_m,
+                            t_ref,
+                            stored_fee=float(entry.get("fee_cut") or lead.get("fee_cut") or 0.0) or None,
+                            stored_tax=float(entry.get("gst_on_fee") or lead.get("gst_on_fee") or 0.0) or None,
+                            stored_total_cut=float(entry.get("gateway_cut") or lead.get("gateway_cut") or 0.0) or None,
+                            is_international=bool(entry.get("is_international") or lead.get("is_international")),
+                            client_phone=client_phone,
+                        )
                         client_payments.append({
                             "id": f"pay_lead_{lid}_{idx}",
                             "sale_id": str(lead.get("sale_id") or lid),
@@ -788,7 +861,16 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
                             seen_payment_keys.add(f"tx_{t_ref}")
                             sales_collections += amt
                             pay_m = lead.get("payment_mode") or lead.get("payment_method") or "QR Scanner (Razorpay UPI)"
-                            cut = _calc_axis_gateway_cut(amt, pay_m, t_ref)
+                            cut = _calc_axis_gateway_cut(
+                                amt,
+                                pay_m,
+                                t_ref,
+                                stored_fee=float(lead.get("fee_cut") or 0.0) or None,
+                                stored_tax=float(lead.get("gst_on_fee") or 0.0) or None,
+                                stored_total_cut=float(lead.get("gateway_cut") or 0.0) or None,
+                                is_international=bool(lead.get("is_international")),
+                                client_phone=client_phone,
+                            )
                             client_payments.append({
                                 "id": f"pay_lead_{lid}",
                                 "sale_id": str(lead.get("sale_id") or lid),
@@ -877,12 +959,17 @@ async def compute_quarterly_live_nrr(year: int, quarter: int) -> Dict[str, Any]:
     except Exception:
         pass
 
-    # Sort client payments by true UTC timestamp descending
+    # Sort client payments: newest date first, with verified real payments (pay_...) and genuine client amounts at the top
     def _get_payment_sort_key(p):
         d_str = p.get("date")
         d_dt = _parse_dt_utc(d_str)
+        day_str = d_dt.strftime("%Y-%m-%d") if d_dt else "1970-01-01"
         ts = d_dt.timestamp() if d_dt else 0.0
-        return (ts, float(p.get("gross_amount") or 0.0))
+        t_ref = str(p.get("transaction_ref") or "")
+        amt = float(p.get("gross_amount") or 0.0)
+        is_real_pg = 1 if t_ref.startswith(("pay_", "pi_", "ch_", "PAYID-")) else 0
+        not_test = 0 if amt <= 10.0 else 1
+        return (day_str, is_real_pg, not_test, ts, amt)
 
     client_payments.sort(key=_get_payment_sort_key, reverse=True)
 
