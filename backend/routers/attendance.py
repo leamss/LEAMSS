@@ -54,6 +54,7 @@ from core.attendance_logic import (
     auto_punch_out_unclosed_shifts, flag_missed_checkouts, get_wfh_monthly_usage, is_user_eligible_for_regular_wfh,
     record_late_mark, get_late_marks_count, is_working_day,
     has_approved_leave_on, mark_lwp_for_date, parse_date,
+    revert_late_mark_for_date,
     AVAILABLE_SHIFTS, SHIFTS_BY_ID, DEFAULT_SHIFT,
     get_week_monday, get_week_range, get_next_week_range,
     get_employee_active_shift, is_weekly_off, is_department_saturday_off,
@@ -3624,6 +3625,9 @@ async def decide_regularization(
                 },
                 upsert=True,
             )
+
+            # Revert late mark for this date if it was marked late
+            await revert_late_mark_for_date(reg["user_id"], date_str)
 
             try:
                 await attendance_activity_logs_col.insert_one({

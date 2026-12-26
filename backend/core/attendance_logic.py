@@ -1313,12 +1313,100 @@ async def record_late_mark(
     }
 
 
+async def revert_late_mark_for_date(user_id: str, date_to_revert: str) -> dict:
+    """Revert a recorded late mark and refund any associated 0.5 CL deduction when a date is regularized on-time."""
+    ym = date_to_revert[:7]
+    year = int(date_to_revert[:4])
+    tracker = await late_marks_tracker_col.find_one(
+        {"user_id": user_id, "year_month": ym}
+    )
+    if not tracker:
+        return {"reverted": False, "reason": "no_tracker"}
+
+    reverted = False
+    late_dates = list(tracker.get("late_dates") or [])
+    grace_dates = list(tracker.get("grace_dates") or [])
+
+    if date_to_revert in grace_dates:
+        g_was = int(tracker.get("grace_used_count", 1) or 1)
+        await late_marks_tracker_col.update_one(
+            {"user_id": user_id, "year_month": ym},
+            {
+                "$pull": {"grace_dates": date_to_revert},
+                "$set": {"grace_used_count": max(0, g_was - 1)},
+            },
+        )
+        reverted = True
+
+    if date_to_revert in late_dates:
+        count_was = int(tracker.get("late_marks_count", len(late_dates)) or len(late_dates))
+        milestones = list(tracker.get("deducted_milestones") or [])
+        if count_was in milestones:
+            det_req_id = f"late-deduct-{user_id}-{ym}-m{count_was}"
+            hist_doc = await leave_balance_history_col.find_one({"request_id": det_req_id})
+            if hist_doc:
+                bal = await leave_balances_col.find_one({
+                    "user_id": user_id,
+                    "leave_type_key": {"$in": ["casual_leave", "cl"]},
+                    "year": year,
+                })
+                if bal:
+                    await leave_balances_col.update_one(
+                        {"id": bal["id"]},
+                        {
+                            "$inc": {"available": 0.5, "used": -0.5},
+                            "$set": {"updated_at": datetime.now(timezone.utc)},
+                        }
+                    )
+                await leave_balance_history_col.delete_many({"request_id": det_req_id})
+            await lwp_records_col.delete_many({"deduction_ref": det_req_id})
+            await late_marks_tracker_col.update_one(
+                {"user_id": user_id, "year_month": ym},
+                {
+                    "$pull": {"deducted_milestones": count_was},
+                    "$inc": {"deductions_applied": -1, "cl_half_days_deducted": -1},
+                },
+            )
+
+        new_count = max(0, count_was - 1)
+        await late_marks_tracker_col.update_one(
+            {"user_id": user_id, "year_month": ym},
+            {
+                "$pull": {"late_dates": date_to_revert},
+                "$set": {"late_marks_count": new_count},
+            },
+        )
+        reverted = True
+
+    return {"reverted": reverted}
+
+
 async def get_late_marks_count(user_id: str, year_month: Optional[str] = None) -> dict:
     """Returns grace-period usage, applicable late count, and half-day CL/LWP deductions."""
     ym = year_month or year_month_str()
     doc = await late_marks_tracker_col.find_one(
         {"user_id": user_id, "year_month": ym}, {"_id": 0}
     )
+    if doc and doc.get("late_dates"):
+        late_dates = list(doc.get("late_dates") or [])
+        # Auto-reconcile: check if any date marked late has been regularized or marked is_late=False
+        not_late_logs = await attendance_logs_col.find(
+            {
+                "user_id": user_id,
+                "date": {"$in": late_dates},
+                "is_late": False,
+            },
+            {"_id": 0, "date": 1}
+        ).to_list(length=len(late_dates))
+        if not_late_logs:
+            for r in not_late_logs:
+                r_date = r.get("date")
+                if r_date and r_date in late_dates:
+                    await revert_late_mark_for_date(user_id, r_date)
+            doc = await late_marks_tracker_col.find_one(
+                {"user_id": user_id, "year_month": ym}, {"_id": 0}
+            )
+
     settings = await get_settings()
     allowed_grace = int(settings.get("allowed_late_marks_per_month", 3))
     every_n = max(1, int(settings.get("late_deduction_every_n_arrivals", 3)))
