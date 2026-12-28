@@ -2,6 +2,12 @@
 {% set sa = snap.skills_assessment %}
 {% set client = snap.client or {} %}
 {% set occ = snap.occupation or {} %}
+{% set why = sa.why_we_chose or occ.why_we_chose or {} %}
+{% set tot_exp_calc = (why.total_experience if why.total_experience is defined and why.total_experience is not none and why.total_experience|float > 0 else (sa.total_experience_years if sa.total_experience_years is defined and sa.total_experience_years is not none and sa.total_experience_years|float > 0 else (client.raw_years_experience_total or client.work_exp_years or client.years_experience_total or 0.0)))|float %}
+{% set ded_exp_calc = (sa.deducted_years or 0.0)|float %}
+{% set claimable_exp_calc = (sa.points_claimable_years if (sa.points_claimable_years is defined and sa.points_claimable_years is not none and sa.points_claimable_years|float > 0) else ([tot_exp_calc - ded_exp_calc, 0.0]|max))|float %}
+{% set claimable_pts_calc = (sa.points_claimable_points if (sa.points_claimable_points is defined and sa.points_claimable_points is not none and sa.points_claimable_points|int > 0) else (15 if claimable_exp_calc >= 8.0 else (10 if claimable_exp_calc >= 5.0 else (5 if claimable_exp_calc >= 3.0 else 0))))|int %}
+{% set points_desc_calc = sa.points_description if (sa.points_claimable_years is defined and sa.points_claimable_years is not none and sa.points_claimable_years|float > 0 and sa.points_description and 'LESS THAN 3' not in sa.points_description) else (claimable_pts_calc|string ~ " GSM Points") %}
 {% if sa %}
 <div class="page" style="page-break-inside:avoid;break-inside:avoid;">
   <div class="section-header" style="margin-bottom:8pt;">
@@ -58,9 +64,9 @@
         <tr>
           <td style="color:var(--slate-500);padding:4pt 6pt;font-weight:600;">Points-Claimable Work Experience</td>
           <td style="padding:4pt 6pt;">
-            <b style="color:#047857;font-size:9pt;">{{ "%.1f"|format(sa.points_claimable_years or 0) }} years</b>
+            <b style="color:#047857;font-size:9pt;">{{ "%.1f"|format(claimable_exp_calc) }} years</b>
             &nbsp;·&nbsp;
-            <span class="pill" style="background:#e0e7ff;color:#3730a3;font-size:7pt;padding:1.5pt 5pt;">{{ sa.points_description or ((sa.points_claimable_points|string ~ " GSM Points") if sa.points_claimable_points is not none else "Eligible for GSM points") }}</span>
+            <span class="pill" style="background:#e0e7ff;color:#3730a3;font-size:7pt;padding:1.5pt 5pt;">{{ points_desc_calc }}</span>
           </td>
         </tr>
         {% if sa.rpl_required and sa.rpl_details %}
@@ -126,9 +132,9 @@
           {{ why.deduction_explanation or ("Assessing authority: " ~ (sa.authority_name or occ.assessing_body or "ACS") ~ ". " ~ ("%.1f"|format(sa.deducted_years or 0)) ~ " yr(s) deducted as the qualifying period (Requirement Met Date) to satisfy skills suitability.") }}
         </p>
         <div style="background:#f8fafc;border-radius:4pt;padding:4pt 6pt;margin-top:4pt;font-size:7pt;color:#1e293b;line-height:1.4;">
-          <div><b>Total Experience:</b> {{ "%.1f"|format(why.total_experience or (sa.points_claimable_years + sa.deducted_years if (sa.points_claimable_years and sa.deducted_years) else (client.raw_years_experience_total or client.work_exp_years or client.years_experience_total or 0))) }} yrs</div>
-          <div><b>Qualifying Deduction:</b> -{{ "%.1f"|format(sa.deducted_years or 0) }} yrs</div>
-          <div style="color:#047857;font-weight:700;"><b>Net Claimable Experience:</b> {{ "%.1f"|format(sa.points_claimable_years or 0) }} yrs &rarr; +{{ sa.points_claimable_points or 0 }} GSM Points</div>
+          <div><b>Total Experience:</b> {{ "%.1f"|format(tot_exp_calc) }} yrs</div>
+          <div><b>Qualifying Deduction:</b> -{{ "%.1f"|format(ded_exp_calc) }} yrs</div>
+          <div style="color:#047857;font-weight:700;"><b>Net Claimable Experience:</b> {{ "%.1f"|format(claimable_exp_calc) }} yrs &rarr; +{{ claimable_pts_calc }} GSM Points</div>
           {% if why.eligible_visas_text %}
           <div style="color:#1d4ed8;margin-top:2pt;"><b>Eligible Visas:</b> {{ why.eligible_visas_text }}</div>
           {% endif %}

@@ -406,9 +406,28 @@ def _profile_from_parsed(p: Dict[str, Any]) -> Dict[str, Any]:
     spouse_override = p.get("spouse_override")
     if spouse_override is None and p.get("marital_status") in ("married", "de_facto"):
         spouse_override = _spouse_from_partner_skill("english_only")
+    exp_tot = float(p.get("experience_total") or 0.0)
+    exp_au = float(p.get("experience_au") or 0.0)
+    occ_code = str(p.get("anzsco_code") or "").strip()
+    occ_title = p.get("occupation_title") or ""
+    assessing_body = "CPA Australia / CA ANZ / IPA" if occ_code.startswith("1322") or occ_code in ("132211", "221111", "221112", "221113", "221213", "221214") else None
+
     return {
         "client_name": p["name"],
         "marital_status": p["marital_status"],
+        "years_experience_total": exp_tot,
+        "work_exp_years": exp_tot,
+        "experience_total": exp_tot,
+        "years_experience_australia": exp_au,
+        "experience_au": exp_au,
+        "occupation_code": occ_code,
+        "occupation_title": occ_title,
+        "occupation": {
+            "country_code": "AU",
+            "code": occ_code,
+            "title": occ_title,
+            "assessing_body": assessing_body,
+        } if occ_code else None,
         "primary_applicant": {
             "personal": {"age": p["age"]},
             "professional": {
@@ -1560,6 +1579,11 @@ async def _generate_row(row: Dict[str, Any], batch: Dict[str, Any], user: Dict[s
         "best_total": best.get("total") if best else None,
         "resume_link": p.get("resume_link"),
         "gender": p.get("gender"),
+        "age": p.get("age"),
+        "qualification": p.get("qualification"),
+        "years_experience_total": float(p.get("experience_total") or 0.0),
+        "raw_years_experience_total": float(p.get("experience_total") or 0.0),
+        "work_exp_years": float(p.get("experience_total") or 0.0),
         "source_batch_id": batch["id"],
         "created_by": user["id"],
         "created_by_name": user.get("name"),

@@ -896,7 +896,22 @@ async def _build_snapshot(
                 "roles_and_responsibilities": assessment.get("roles_and_responsibilities") or (prim_app.get("professional", {}).get("roles_and_responsibilities")) or prof_snap.get("roles_and_responsibilities"),
                 "employer_name": assessment.get("employer_name") or (prim_app.get("professional", {}).get("employer_name")) or prof_snap.get("employer_name"),
                 "employer_nature": assessment.get("employer_nature") or (prim_app.get("professional", {}).get("employer_nature")) or prof_snap.get("employer_nature"),
+                "years_experience_total": float(exp_val),
                 "work_exp_years": float(exp_val),
+                "primary_applicant": {
+                    "personal": {"age": assessment.get("age") or (prim_app.get("personal", {}).get("age"))},
+                    "education": {
+                        "highest_qualification": assessment.get("qualification") or (prim_app.get("education", {}).get("highest_qualification")),
+                        "field_of_study": assessment.get("field_of_study") or (prim_app.get("education", {}).get("field_of_study")) or prof_snap.get("field_of_study"),
+                    },
+                    "professional": {
+                        "years_experience_total": float(exp_val),
+                        "work_exp_years": float(exp_val),
+                        "current_profession": assessment.get("current_profession") or (prim_app.get("professional", {}).get("current_profession")) or prof_snap.get("current_profession"),
+                        "employer_name": assessment.get("employer_name") or (prim_app.get("professional", {}).get("employer_name")) or prof_snap.get("employer_name"),
+                        "employer_nature": assessment.get("employer_nature") or (prim_app.get("professional", {}).get("employer_nature")) or prof_snap.get("employer_nature"),
+                    },
+                },
             }
             skills_assessment = evaluate_skills_assessment(occ_obj, cand_profile)
         except Exception as sa_err:
@@ -915,9 +930,18 @@ async def _build_snapshot(
             or 0.0
         )
         ded_exp = float(skills_assessment.get("deducted_years") or 0.0)
-        if skills_assessment.get("points_claimable_years") is None:
-            skills_assessment["points_claimable_years"] = max(0.0, tot_exp - ded_exp)
         claimable_exp = float(skills_assessment.get("points_claimable_years") or 0.0)
+        if (claimable_exp <= 0.0 or float(skills_assessment.get("total_experience_years") or 0.0) <= 0.0) and tot_exp > ded_exp:
+            claimable_exp = max(0.0, tot_exp - ded_exp)
+            skills_assessment["total_experience_years"] = tot_exp
+            skills_assessment["points_claimable_years"] = claimable_exp
+            from core.skills_assessment_engine import calculate_gsm_experience_points
+            pts, desc = calculate_gsm_experience_points(claimable_exp, in_australia=False)
+            skills_assessment["points_claimable_points"] = pts
+            skills_assessment["points_description"] = desc
+        elif tot_exp > 0 and float(skills_assessment.get("total_experience_years") or 0.0) <= 0.0:
+            skills_assessment["total_experience_years"] = tot_exp
+
         if tot_exp < claimable_exp:
             tot_exp = claimable_exp + ded_exp
 

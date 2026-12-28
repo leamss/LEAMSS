@@ -1531,14 +1531,24 @@ def evaluate_skills_assessment(
     # Extract total & AU experience
     total_exp = _to_float(
         professional.get("years_experience_total")
+        or professional.get("work_exp_years")
+        or professional.get("experience_total")
         or profile.get("years_experience_total")
+        or profile.get("work_exp_years")
+        or profile.get("experience_total")
+        or profile.get("total_experience")
+        or profile.get("total_experience_years")
         or (default_client or {}).get("work_exp_years")
+        or (default_client or {}).get("experience_total")
         or profile.get("work_experience")
         or 0.0
     )
     au_exp = _to_float(
         professional.get("years_experience_australia")
+        or professional.get("experience_au")
         or profile.get("years_experience_australia")
+        or profile.get("experience_au")
+        or (default_client or {}).get("experience_au")
         or 0.0
     )
 
