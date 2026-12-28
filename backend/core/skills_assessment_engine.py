@@ -1583,6 +1583,8 @@ def evaluate_skills_assessment(
         or "ACCOUNTANT" in raw_name
         or code.startswith("2211")
         or code.startswith("2212")
+        or code in ("132211", "1322")
+        or code.startswith("1322")
     ):
         return evaluate_accounting(occ, profile, qual_level, field_of_study, total_exp, au_exp)
 
