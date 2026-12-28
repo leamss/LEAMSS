@@ -476,7 +476,7 @@ async def punch_in(
         sessions = list(existing.get("sessions") or [])
         if not sessions:
             s1_in = existing.get("punch_in_at")
-            s1_out = existing.get("punch_out_at")
+            s1_out = existing.get("punch_out_at") or existing.get("last_punch_out_at") or now_local.isoformat()
             s1_gross = existing.get("gross_minutes")
             if s1_gross is None and s1_in and s1_out:
                 try:
@@ -496,6 +496,9 @@ async def punch_in(
                 "punch_out_ip": existing.get("punch_out_ip"),
                 "punch_out_location": existing.get("punch_out_location"),
             })
+        else:
+            if not sessions[-1].get("punch_out_at"):
+                sessions[-1]["punch_out_at"] = existing.get("punch_out_at") or existing.get("last_punch_out_at") or now_local.isoformat()
 
         session_num = len(sessions) + 1
         sessions.append({
@@ -1651,7 +1654,7 @@ async def change_activity(
             p_in = p_in.replace(tzinfo=IST_TIMEZONE)
         extra_req = int(summary.get("extra_work_required_minutes", 0) or 0)
         update_activity_fields["expected_clock_out_at"] = (
-            p_in + timedelta(minutes=int(round(daily_hrs * 60)) + configured_meal + extra_req)
+            p_in + timedelta(minutes=int(round(daily_hrs * 60)) + extra_req)
         ).isoformat()
     except Exception:
         pass
@@ -1829,7 +1832,7 @@ async def _apply_activity_adjustment(
         if p_in.tzinfo is None:
             p_in = p_in.replace(tzinfo=IST_TIMEZONE)
         set_fields["expected_clock_out_at"] = (
-            p_in + timedelta(minutes=int(round(daily_target * 60)) + configured_meal + extra_req)
+            p_in + timedelta(minutes=int(round(daily_target * 60)) + extra_req)
         ).isoformat()
     except Exception:
         pass

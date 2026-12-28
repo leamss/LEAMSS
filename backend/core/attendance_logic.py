@@ -782,11 +782,13 @@ def classify_attendance_status(
 def compute_multi_session_gross_minutes(log: dict, now_dt: datetime) -> int:
     """Compute total gross minutes across all punch-in/punch-out sessions for a day.
     Backwards-compatible with single-session logs that have no `sessions` array.
+    Ensures historical sessions never run open or overlap with subsequent sessions.
     """
     sessions = log.get("sessions")
     if isinstance(sessions, list) and len(sessions) > 0:
         parsed_spans = []
-        for sess in sessions:
+        n_sess = len(sessions)
+        for i, sess in enumerate(sessions):
             s_in_raw = sess.get("punch_in_at")
             if not s_in_raw:
                 continue
@@ -803,24 +805,83 @@ def compute_multi_session_gross_minutes(log: dict, now_dt: datetime) -> int:
                     if s_out.tzinfo is None:
                         s_out = s_out.replace(tzinfo=IST_TIMEZONE)
                 except Exception:
-                    s_out = now_dt
+                    s_out = None
             else:
-                s_out = now_dt
-            parsed_spans.append((s_in, max(s_in, s_out)))
+                s_out = None
+
+            if s_out is None:
+                # Historical session without punch_out_at: cap at start of next session
+                if i < n_sess - 1:
+                    next_sess = sessions[i + 1]
+                    next_in_raw = next_sess.get("punch_in_at")
+                    if next_in_raw:
+                        try:
+                            s_out = datetime.fromisoformat(next_in_raw)
+                            if s_out.tzinfo is None:
+                                s_out = s_out.replace(tzinfo=IST_TIMEZONE)
+                        except Exception:
+                            pass
+                    if s_out is None and log.get("last_punch_out_at"):
+                        try:
+                            s_out = datetime.fromisoformat(log["last_punch_out_at"])
+                            if s_out.tzinfo is None:
+                                s_out = s_out.replace(tzinfo=IST_TIMEZONE)
+                        except Exception:
+                            pass
+                    if s_out is None:
+                        s_out = s_in
+                else:
+                    # Current / active session
+                    if log.get("punch_out_at"):
+                        try:
+                            s_out = datetime.fromisoformat(log["punch_out_at"])
+                            if s_out.tzinfo is None:
+                                s_out = s_out.replace(tzinfo=IST_TIMEZONE)
+                        except Exception:
+                            s_out = now_dt
+                    else:
+                        s_out = now_dt
+
+            # Ensure historical session does not overshoot next session's punch_in
+            if i < n_sess - 1 and s_out is not None:
+                next_sess = sessions[i + 1]
+                next_in_raw = next_sess.get("punch_in_at")
+                if next_in_raw:
+                    try:
+                        n_in = datetime.fromisoformat(next_in_raw)
+                        if n_in.tzinfo is None:
+                            n_in = n_in.replace(tzinfo=IST_TIMEZONE)
+                        if s_out > n_in:
+                            s_out = n_in
+                    except Exception:
+                        pass
+
+            s_out = max(s_in, s_out) if s_out else s_in
+            parsed_spans.append((s_in, s_out))
 
         if not parsed_spans:
             return 0
-        total = 0
-        prev_out = None
+
+        # Sort spans by punch_in
+        parsed_spans.sort(key=lambda span: span[0])
+
+        # Merge overlapping intervals & bridge <= 45m gaps
+        merged_spans = []
         for s_in, s_out in parsed_spans:
-            if prev_out is not None:
-                gap_mins = max(0, int((s_in - prev_out).total_seconds() // 60))
-                # Auto-bridge short WiFi / accidental punch-out gaps (<= 45 mins)
-                if 0 < gap_mins <= 45:
-                    total += gap_mins
-            total += max(0, int((s_out - s_in).total_seconds() // 60))
-            prev_out = s_out
-        return total
+            if not merged_spans:
+                merged_spans.append([s_in, s_out])
+            else:
+                last_in, last_out = merged_spans[-1]
+                if s_in <= last_out:
+                    merged_spans[-1][1] = max(last_out, s_out)
+                else:
+                    gap_mins = max(0, int((s_in - last_out).total_seconds() // 60))
+                    if 0 < gap_mins <= 45:
+                        merged_spans[-1][1] = s_out
+                    else:
+                        merged_spans.append([s_in, s_out])
+
+        return sum(max(0, int((out_dt - in_dt).total_seconds() // 60)) for in_dt, out_dt in merged_spans)
 
     p_in_raw = log.get("current_session_punch_in_at") or log.get("punch_in_at")
     if not p_in_raw:
