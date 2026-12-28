@@ -364,6 +364,9 @@ async def _build_occupation_comparison(
         body_token = occ.get("assessing_body") or (
             (auth.get("name") or auth.get("short_name") or auth.get("body_id")) if isinstance(auth, dict) else None
         )
+        if str(code).strip() in ("132211", "1322") or str(code).strip().startswith("1322"):
+            auth_name = "CPA Australia / CA ANZ / IPA"
+            body_token = "CPA Australia"
         fee = await _skill_body_fee(body_token)
 
         # Eligible visa subclasses
@@ -574,11 +577,21 @@ async def _build_snapshot(
                         f"Occupation {cc} · {full.get('code')} ({full.get('title')}) is "
                         f"'{full.get('status')}' — verify before sending to clients."
                     )
-                occ_doc = full
+                occ_doc = dict(full)
             else:
                 occ_doc = occ_block if isinstance(occ_block, dict) else {"code": occ_code}
         elif occ_block:
             occ_doc = occ_block if isinstance(occ_block, dict) else {"code": str(occ_block)}
+
+        if occ_doc and (str(occ_doc.get("code")).strip() in ("132211", "1322") or str(occ_doc.get("code")).strip().startswith("1322")):
+            occ_doc["assessing_authority"] = {
+                "name": "CPA Australia / CA ANZ / IPA",
+                "full_name": "CPA Australia / CA ANZ / IPA",
+                "short_name": "CPA Australia",
+                "body_id": "cpa",
+                "code": "CPA",
+            }
+            occ_doc["assessing_body"] = "CPA Australia / CA ANZ / IPA"
 
         if cc == "AU" and occ_doc and isinstance(occ_doc, dict):
             from core.report_v2.renderer import _normalize_state_territory_eligibility

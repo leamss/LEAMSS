@@ -1318,12 +1318,15 @@ async def _resolve_skill_lines(anzsco_code: Optional[str], batch_defaults: Optio
         fee_map = await _fee_master_map()
     name, key = "Assessing Authority", "unknown"
     if anzsco_code:
-        occ = await OCCUPATION_MASTER.find_one(
-            {"country_code": "AU", "code": anzsco_code}, {"_id": 0, "assessing_authority": 1},
-        )
-        auth = (occ or {}).get("assessing_authority")
-        if auth:
-            key, name = _canon_auth_key(auth), _auth_display_name(auth)
+        if str(anzsco_code).strip() in ("132211", "1322") or str(anzsco_code).strip().startswith("1322"):
+            key, name = "cpa", "CPA Australia / CA ANZ / IPA"
+        else:
+            occ = await OCCUPATION_MASTER.find_one(
+                {"country_code": "AU", "code": anzsco_code}, {"_id": 0, "assessing_authority": 1},
+            )
+            auth = (occ or {}).get("assessing_authority")
+            if auth:
+                key, name = _canon_auth_key(auth), _auth_display_name(auth)
 
     comps: List[Dict[str, Any]] = []
     disp = name
@@ -1540,7 +1543,8 @@ async def _generate_row(row: Dict[str, Any], batch: Dict[str, Any], user: Dict[s
         "profile_snapshot": profile,
         "occupation": {
             "country_code": "AU", "code": p["anzsco_code"], "title": p.get("occupation_title"),
-            "assessing_body": None, "pathway": None,
+            "assessing_body": "CPA Australia / CA ANZ / IPA" if str(p.get("anzsco_code")).strip() in ("132211", "1322") or str(p.get("anzsco_code")).strip().startswith("1322") else None,
+            "pathway": None,
         } if p.get("anzsco_code") else None,
         "additional_occupations": additional_occupations,
         "ai_occupation_match": ({

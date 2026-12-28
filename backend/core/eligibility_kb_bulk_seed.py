@@ -131,7 +131,7 @@ AU_EXPANSION: List[Dict[str, Any]] = [
     _occ("131112", "Sales and Marketing Manager", "Advertising, Public Relations and Sales Managers", "131", 1, "AIM", "STSOL", ["190","491","482"], [], {"NSW":"medium"}),
     _occ("131113", "Public Relations Manager", "Advertising, Public Relations and Sales Managers", "131", 1, "AIM", "STSOL", ["190","491","482"], [], {"NSW":"medium"}),
     _occ("131114", "Advertising Manager", "Advertising, Public Relations and Sales Managers", "131", 1, "AIM", "STSOL", ["190","491","482"], ["Marketing Director"], {"NSW":"medium"}),
-    _occ("132211", "Finance Manager", "Finance Managers", "132", 1, "AIM", "STSOL", ["190","491","482"], [], {"NSW":"medium"}),
+    _occ("132211", "Finance Manager", "Finance Managers", "132", 1, "CPA", "STSOL", ["190","491","482"], [], {"NSW":"medium"}),
     _occ("132311", "Human Resource Manager", "HR Managers", "132", 1, "AIM", "STSOL", ["190","491","482"], ["HR Manager"], {"NSW":"medium","VIC":"medium"}),
     _occ("132411", "Policy and Planning Manager", "Policy and Planning Managers", "132", 1, "AIM", "STSOL", ["190","491","482"], [], {"NSW":"medium"}),
     _occ("133211", "Engineering Manager", "Engineering Managers", "133", 1, "AIM", "MLTSSL", ["189","190","491","482","186"], [], {"VIC":"high","WA":"high"}),
