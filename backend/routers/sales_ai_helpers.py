@@ -480,12 +480,17 @@ async def suggest_occupation(
         cc = occ.get("country_code", "AU")
         code_str = str(occ.get("code", ""))
 
+        assessing_body = aa.get("name")
+        if code_str in ("132211", "1322") or code_str.startswith("1322"):
+            if not assessing_body or assessing_body in ("IML", "Institute of Managers and Leaders", "Institute of Managers & Leaders"):
+                assessing_body = "CPA Australia / CA ANZ / IPA"
+
         item = {
             "country_code": cc,
             "code": code_str,
             "title": occ.get("title"),
             "group": hierarchy.get("unit_group_name"),
-            "assessing_body": aa.get("name"),
+            "assessing_body": assessing_body,
             "pathway": pathway_lists[0] if pathway_lists else None,
             "alternative_titles": occ.get("alternative_titles") or [],
             "vetassess_group": occ.get("vetassess_group"),

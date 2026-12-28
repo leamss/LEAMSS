@@ -355,7 +355,7 @@ ALL_AU_OCCUPATIONS: List[Dict[str, Any]] = [
     occ("222312", "Financial Investment Manager", "STSOL", "VETASSESS", 1, "222312"),
     occ("224711", "Management Consultant", "MLTSSL", "VETASSESS", 1, "224711", ["Business Consultant", "Strategy Analyst"]),
     occ("224712", "Organisation and Methods Analyst", "STSOL", "VETASSESS", 1, "224712"),
-    occ("132211", "Finance Manager", "STSOL", "IML", 1, "132211", ["CFO", "Financial Controller"]),
+    occ("132211", "Finance Manager", "STSOL", "CPA", 1, "132211", ["CFO", "Financial Controller"]),
     occ("132311", "Human Resource Manager", "STSOL", "IML", 1, "132311", ["HR Director"]),
     occ("223111", "Human Resource Adviser", "STSOL", "VETASSESS", 1, "223111"),
     occ("223112", "Recruitment Consultant", "STSOL", "VETASSESS", 1, "223112"),
