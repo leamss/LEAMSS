@@ -410,7 +410,7 @@ async def _build_occupation_comparison(
             "visa_subclasses": subclasses,
             "pathway": occ.get("pathway"),
             "min_invitation_points": min_points,
-            "skillselect_tier": full.get("skillselect_tier"),
+            "skillselect_tier": (full.get("skillselect_tier").get("tier") or full.get("skillselect_tier").get("tier_label")) if isinstance(full.get("skillselect_tier"), dict) else full.get("skillselect_tier"),
             "points": points,
             "pass_mark": pass_mark,
             "eligible": eligible,
