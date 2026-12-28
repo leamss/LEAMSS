@@ -79,7 +79,9 @@
       <tr>
         <td class="feat-col">SkillSelect Tier</td>
         {% for o in occs %}
-          <td class="{{ 'occ-hi' if o.is_primary }}">{% if o.skillselect_tier %}{{ o.skillselect_tier|replace('_',' ')|title }}{% else %}—{% endif %}</td>
+          {% set raw_t = o.skillselect_tier %}
+          {% set t = (raw_t.tier or raw_t.tier_label) if raw_t is mapping else raw_t %}
+          <td class="{{ 'occ-hi' if o.is_primary }}">{% if t %}{{ t|replace('_',' ')|title }}{% else %}—{% endif %}</td>
         {% endfor %}
       </tr>
       {% endif %}
