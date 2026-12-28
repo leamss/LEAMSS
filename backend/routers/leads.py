@@ -413,6 +413,7 @@ async def process_capture_lead(
                 upd["gender"] = gender_val
             if dob_val:
                 upd["date_of_birth"] = dob_val
+                upd["dob"] = dob_val
             qual_v = str(data.get("latest_qualification") or data.get("qualification") or data.get("education") or "").strip()
             if qual_v:
                 upd["qualification"] = qual_v
@@ -499,6 +500,7 @@ async def process_capture_lead(
         "partner_id": partner_id,
         "partner_name": partner_name,
         "date_of_birth": dob_val,
+        "dob": dob_val,
         "occupation": str(data.get("occupation") or data.get("job_title") or data.get("designation") or "").strip(),
         "total_work_experience": str(data.get("total_work_experience") or data.get("experience") or data.get("work_experience") or data.get("work_exp") or "").strip(),
         "work_experience": str(data.get("work_experience") or data.get("total_work_experience") or data.get("work_exp") or "").strip(),
@@ -1943,6 +1945,11 @@ async def update_lead(lead_id: str, data: dict = Body(...), current_user: dict =
     data.pop("_id", None)
     data["updated_at"] = datetime.now(timezone.utc)
 
+    if "date_of_birth" in data or "dob" in data:
+        dob_resolved = str(data.get("date_of_birth") or data.get("dob") or "").strip()
+        data["date_of_birth"] = dob_resolved
+        data["dob"] = dob_resolved
+
     # Recalculate score if profile fields updated
     merged = {**lead, **data}
     score, category = calculate_lead_score(merged)
@@ -2614,7 +2621,10 @@ async def convert_lead_to_client(lead_id: str, data: dict = Body(default={}), cu
     resume_fname = lead.get("resume_filename")
     resume_u = lead.get("resume_url") or lead.get("resume_path") or (f"/cockpit/resume/{resume_fid}" if resume_fid else None)
 
-    extra_fields = {}
+    extra_fields = {
+        "date_of_birth": lead.get("date_of_birth") or lead.get("dob") or "",
+        "dob": lead.get("date_of_birth") or lead.get("dob") or "",
+    }
     if resume_fid or resume_u:
         extra_fields = {
             "resume_file_id": resume_fid,

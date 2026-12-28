@@ -3055,6 +3055,7 @@ export default function MyCRM() {
       phone: target.phone || '',
       email: target.email || '',
       whatsapp_number: target.whatsapp_number || target.phone || '',
+      date_of_birth: target.date_of_birth || target.dob || '',
       occupation: target.occupation || '',
       total_work_experience: target.total_work_experience || target.experience || '',
       latest_qualification: target.latest_qualification || target.qualification || '',
@@ -3093,6 +3094,9 @@ export default function MyCRM() {
       const payload = { ...editLeadForm };
       delete payload.id;
       delete payload._id;
+      if (payload.date_of_birth) {
+        payload.dob = payload.date_of_birth;
+      }
 
       const res = await axios.put(`${API}/leads/${targetId}`, payload, getAuthHeader());
       let updatedResumeFields = {};
@@ -9653,9 +9657,7 @@ _Forwarded via LEAMSS CRM_`;
                         {selectedLead.gender && (
                           <p><span className="font-semibold text-slate-800">Gender:</span> <span className="capitalize">{selectedLead.gender}</span></p>
                         )}
-                        {selectedLead.date_of_birth && (
-                          <p><span className="font-semibold text-slate-800">Date of Birth:</span> {selectedLead.date_of_birth}</p>
-                        )}
+                        <p><span className="font-semibold text-slate-800">Date of Birth:</span> {selectedLead.date_of_birth || selectedLead.dob || '—'}</p>
                         <p><span className="font-semibold text-slate-800">Occupation:</span> {selectedLead.occupation || '—'}</p>
                         <p><span className="font-semibold text-slate-800">Experience:</span> {selectedLead.total_work_experience || selectedLead.experience || '—'}</p>
                         <p><span className="font-semibold text-slate-800">Qualification:</span> {selectedLead.latest_qualification || selectedLead.qualification || '—'}</p>
@@ -14674,6 +14676,15 @@ _Forwarded via LEAMSS CRM_`;
                   />
                 </div>
                 <div>
+                  <label className="font-semibold text-slate-700">Date of Birth</label>
+                  <Input
+                    type="date"
+                    value={newLead.date_of_birth || ''}
+                    onChange={(e) => setNewLead(p => ({ ...p, date_of_birth: e.target.value, dob: e.target.value }))}
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div>
                   <label className="font-semibold text-slate-700">Occupation / Job Title</label>
                   <Input
                     placeholder="e.g. Senior Software Engineer / Nurse"
@@ -14919,6 +14930,15 @@ _Forwarded via LEAMSS CRM_`;
                     placeholder="WhatsApp Number"
                     value={editLeadForm.whatsapp_number || ''}
                     onChange={(e) => setEditLeadForm(p => ({ ...p, whatsapp_number: e.target.value }))}
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700">Date of Birth</label>
+                  <Input
+                    type="date"
+                    value={editLeadForm.date_of_birth || ''}
+                    onChange={(e) => setEditLeadForm(p => ({ ...p, date_of_birth: e.target.value, dob: e.target.value }))}
                     className="h-8 text-xs"
                   />
                 </div>
