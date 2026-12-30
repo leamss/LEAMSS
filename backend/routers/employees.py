@@ -117,6 +117,7 @@ class EmployeeUpdate(BaseModel):
     employment_type: Optional[str] = None
     employment_status: Optional[str] = None
     status: Optional[str] = None
+    user_type: Optional[str] = None
     address: Optional[str] = None
     pan_number: Optional[str] = None
     uan_number: Optional[str] = None
@@ -1142,6 +1143,11 @@ async def update_employee(
             if not dept:
                 raise HTTPException(status_code=400, detail=f"Department '{raw_d}' not found")
             updates["department"] = raw_d
+
+    # Validate user_type if being changed
+    if "user_type" in updates:
+        if updates["user_type"] not in ("internal", "external"):
+            raise HTTPException(status_code=400, detail="User type must be either 'internal' or 'external'")
 
     # Handle Role change (rbac_role / role) cleanly right from employee CRUD update
     requested_role = updates.pop("rbac_role", None) or updates.pop("role", None)

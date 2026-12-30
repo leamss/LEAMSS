@@ -129,6 +129,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
         work_mode: empData.work_mode || 'onsite',
         work_location: empData.work_location || '',
         employment_status: empData.employment_status || empData.status || 'active',
+        user_type: empData.user_type || 'internal',
         date_of_birth: empData.date_of_birth ? String(empData.date_of_birth).slice(0, 10) : '',
         gender: empData.gender || '',
         pan_number: empData.pan_number || '',
@@ -205,6 +206,7 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
         work_mode: editForm.work_mode || undefined,
         work_location: editForm.work_location || '',
         employment_status: isProtectedAdminTarget ? undefined : (editForm.employment_status || undefined),
+        user_type: editForm.user_type || undefined,
         date_of_birth: editForm.date_of_birth || undefined,
         gender: editForm.gender || undefined,
         pan_number: editForm.pan_number || undefined,
@@ -592,6 +594,19 @@ export default function EmployeeDetailModal({ employeeId, onClose, onUpdated }) 
                         <SelectItem value="active">Active</SelectItem>
                         <SelectItem value="on_leave">On Leave</SelectItem>
                         <SelectItem value="inactive">Inactive</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>User Type</Label>
+                    <Select
+                      value={editForm.user_type || 'internal'}
+                      onValueChange={v => setEditForm({ ...editForm, user_type: v })}
+                    >
+                      <SelectTrigger data-testid="edit-user-type"><SelectValue placeholder="Select user type" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="internal">Internal (Employee)</SelectItem>
+                        <SelectItem value="external">External (Vendor / Partner / External CM)</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
