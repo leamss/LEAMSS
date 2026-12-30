@@ -35,9 +35,11 @@ const ROLE_LABELS = {
   sales_executive: 'Sales Executive',
   sr_sales_executive: 'Sr. Sales Executive',
   sales_manager: 'Sales Manager',
+  branch_manager: 'Branch Manager',
   sales_head: 'Sales Head',
   admin_owner: 'Admin Owner',
   admin: 'Admin',
+  super_admin: 'Super Admin',
   partner: 'External Partner',
 };
 

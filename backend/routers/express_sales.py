@@ -54,7 +54,7 @@ class UserLimitOverrideRequest(BaseModel):
 
 
 def _is_admin(u: dict) -> bool:
-    return u.get("role") in ("admin", "admin_owner") or u.get("rbac_role") in ("admin", "admin_owner")
+    return u.get("role") in ("admin", "admin_owner", "super_admin") or u.get("rbac_role") in ("admin", "admin_owner", "super_admin")
 
 
 def _can_approve_express(u: dict) -> bool:
@@ -206,7 +206,7 @@ async def searchable_users(
 
     eligible_roles = [
         "partner", "sales_executive", "sr_sales_executive",
-        "sales_manager", "sales_head", "admin", "admin_owner",
+        "sales_manager", "branch_manager", "sales_head", "admin", "admin_owner", "super_admin",
     ]
     query: Dict[str, Any] = {
         "$or": [

@@ -22,9 +22,11 @@ DEFAULT_EXPRESS_SETTINGS = {
         "sales_executive": 5,
         "sr_sales_executive": 8,
         "sales_manager": 15,
+        "branch_manager": 15,
         "sales_head": None,      # unlimited
         "admin_owner": None,
         "admin": None,
+        "super_admin": None,
         "partner": 3,             # External partners — small limit
     },
     # Per-user overrides — { user_id: limit }. Value rules:
@@ -33,7 +35,7 @@ DEFAULT_EXPRESS_SETTINGS = {
     #   -1           → UNLIMITED (no monthly cap) for this user
     # Absence in this dict → fall back to role-based limit.
     "express_user_limit_overrides": {},
-    "express_auto_approve_for_roles": ["sales_head", "admin_owner", "admin"],
+    "express_auto_approve_for_roles": ["sales_head", "branch_manager", "admin_owner", "admin", "super_admin"],
     "express_max_value": 5000000,  # ₹50L cap on express PA proposal_fee
     "express_min_justification_chars": 30,
 }

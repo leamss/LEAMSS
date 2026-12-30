@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/pre-assessment", tags=["Pre-Assessment"])
 
-PA_CREATOR_ROLES = ("partner", "admin", "admin_owner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head", "case_manager")
-OWN_SCOPED_ROLES = ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head")  # see their own / assigned PAs
+PA_CREATOR_ROLES = ("partner", "admin", "admin_owner", "super_admin", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head", "case_manager", "branch_manager")
+OWN_SCOPED_ROLES = ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head", "branch_manager")  # see their own / assigned PAs
 
 def _assert_pa_owner(pa: dict, current_user: dict):
     """Raise 403 if current_user is not allowed to access the given PA.
@@ -35,7 +35,7 @@ def _assert_pa_owner(pa: dict, current_user: dict):
     """
     role = (current_user.get("role") or "").lower()
     rbac_role = (current_user.get("rbac_role") or "").lower()
-    if role in ("admin", "admin_owner", "case_manager") or rbac_role in ("admin", "admin_owner", "case_manager") or "*" in (current_user.get("permissions") or []):
+    if role in ("admin", "admin_owner", "super_admin", "case_manager") or rbac_role in ("admin", "admin_owner", "super_admin", "case_manager") or "*" in (current_user.get("permissions") or []):
         return
     user_id = current_user.get("id")
     user_email = (current_user.get("email") or "").lower()
@@ -209,7 +209,9 @@ async def create_pre_assessment(data: CreatePreAssessment, http_request: Request
     Phase 4B Part 2: Supports sale_type="express" — skips PA fees collection,
     requires admin approval before proposal generation. Standard path is unchanged.
     """
-    if current_user["role"] not in PA_CREATOR_ROLES:
+    caller_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    legacy_role = (current_user.get("role") or "").lower()
+    if caller_role not in PA_CREATOR_ROLES and legacy_role not in PA_CREATOR_ROLES:
         raise HTTPException(status_code=403, detail="You don't have permission to create pre-assessments")
 
     sale_type = (data.sale_type or "standard").lower()
@@ -362,7 +364,7 @@ async def create_pre_assessment(data: CreatePreAssessment, http_request: Request
         "partner_name": current_user.get("name", ""),
         # Phase 4A — Internal sales tracking
         "created_by_user_id": current_user["id"],
-        "created_by_role": current_user["role"],
+        "created_by_role": current_user.get("rbac_role") or current_user.get("role"),
         "created_by_user_type": current_user.get("user_type", "external"),
         "lead_source": data.lead_source,
         "lead_source_detail": data.lead_source_detail,
@@ -3016,7 +3018,7 @@ async def get_my_assessments(
     """Partner gets all their pre-assessments. Admin sees all. Optional ?stage= filter."""
     role = current_user.get("role") or ""
     rbac_role = current_user.get("rbac_role") or ""
-    is_admin = role in ("admin", "admin_owner") or rbac_role in ("admin", "admin_owner") or "*" in (current_user.get("permissions") or [])
+    is_admin = role in ("admin", "admin_owner", "super_admin") or rbac_role in ("admin", "admin_owner", "super_admin") or "*" in (current_user.get("permissions") or [])
     
     if is_admin:
         query = {}
@@ -3127,8 +3129,9 @@ async def get_stats(current_user: dict = Depends(get_current_user)):
     """Get pre-assessment statistics (runs all counts in parallel for speed)."""
     import asyncio
     query = {}
-    if current_user["role"] in OWN_SCOPED_ROLES:
-        query = {"partner_id": current_user["id"]}
+    user_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if user_role in OWN_SCOPED_ROLES:
+        query = {"$or": [{"partner_id": current_user["id"]}, {"created_by_user_id": current_user["id"]}]}
 
     stages = [
         ("total", {}),

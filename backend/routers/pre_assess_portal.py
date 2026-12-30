@@ -555,10 +555,10 @@ async def partner_preview_magic(pa_id: str, current_user: dict = Depends(get_cur
     """Partner-only: generate a short-lived magic link to preview the client portal/MiniPortal.
     Useful for demos / support. Works only on PAs where client has paid.
     """
-    # Phase 4A-aligned: admin OR ownership (partner_id/created_by_user_id)
-    is_admin = (current_user.get("role") in ("admin", "admin_owner") or current_user.get("rbac_role") in ("admin", "admin_owner"))
+    is_admin = (current_user.get("role") in ("admin", "admin_owner", "super_admin") or current_user.get("rbac_role") in ("admin", "admin_owner", "super_admin"))
     is_owner = (pa_id is not None)  # ownership check happens below after PA fetch
-    if not is_admin and current_user.get("role") not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head"):
+    user_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if not is_admin and user_role not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "branch_manager", "sales_head"):
         raise HTTPException(status_code=403, detail="Sales / partners / admins only")
 
     pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
@@ -1192,8 +1192,9 @@ class PartnerForwardRequest(BaseModel):
 @router.post("/partner/forward-to-admin/{pa_id}")
 async def partner_forward_to_admin(pa_id: str, data: PartnerForwardRequest, current_user: dict = Depends(get_current_user)):
     """Partner reviews client's uploaded documents and forwards to Admin for 1st approval."""
-    is_admin = (current_user.get("role") in ("admin", "admin_owner") or current_user.get("rbac_role") in ("admin", "admin_owner"))
-    if not is_admin and current_user.get("role") not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head"):
+    is_admin = (current_user.get("role") in ("admin", "admin_owner", "super_admin") or current_user.get("rbac_role") in ("admin", "admin_owner", "super_admin"))
+    user_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if not is_admin and user_role not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "branch_manager", "sales_head"):
         raise HTTPException(status_code=403, detail="Sales / partners / admins only")
 
     pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
@@ -1243,15 +1244,17 @@ async def partner_resend_approval(
     """Partner resubmits a rejected Pre-Assessment / Express Sale for approval."""
 
     is_admin = (
-        current_user.get("role") in ("admin", "admin_owner")
-        or current_user.get("rbac_role") in ("admin", "admin_owner")
+        current_user.get("role") in ("admin", "admin_owner", "super_admin")
+        or current_user.get("rbac_role") in ("admin", "admin_owner", "super_admin")
     )
 
-    if not is_admin and current_user.get("role") not in (
+    user_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if not is_admin and user_role not in (
         "partner",
         "sales_executive",
         "sr_sales_executive",
         "sales_manager",
+        "branch_manager",
         "sales_head",
     ):
         raise HTTPException(status_code=403, detail="Not authorized")
@@ -1834,8 +1837,9 @@ async def partner_confirm_proposal_installment(pa_id: str, current_user: dict = 
     """Partner confirms a client's claimed international wire-transfer installment.
     Marks that part 'paid' — mirrors client_mock_pay_proposal's part-completion logic
     so sales sync / notifications / stage transitions stay consistent."""
-    is_admin = (current_user.get("role") in ("admin", "admin_owner") or current_user.get("rbac_role") in ("admin", "admin_owner"))
-    if not is_admin and current_user.get("role") not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head"):
+    is_admin = (current_user.get("role") in ("admin", "admin_owner", "super_admin") or current_user.get("rbac_role") in ("admin", "admin_owner", "super_admin"))
+    user_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if not is_admin and user_role not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "branch_manager", "sales_head"):
         raise HTTPException(status_code=403, detail="Sales / partners / admins only")
 
     pa = await pre_assessments_col.find_one({"id": pa_id}, {"_id": 0})
@@ -2117,8 +2121,9 @@ class PartnerSubmitFinalRequest(BaseModel):
 async def partner_submit_final(pa_id: str, data: PartnerSubmitFinalRequest, current_user: dict = Depends(get_current_user)):
     """Partner uploads payment receipt/agreement (via regular document upload endpoint), then
     submits the PA to Admin for final 2nd approval. Transitions proposal_paid → awaiting_final_approval."""
-    is_admin = (current_user.get("role") in ("admin", "admin_owner") or current_user.get("rbac_role") in ("admin", "admin_owner"))
-    if not is_admin and current_user.get("role") not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head"):
+    is_admin = (current_user.get("role") in ("admin", "admin_owner", "super_admin") or current_user.get("rbac_role") in ("admin", "admin_owner", "super_admin"))
+    user_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    if not is_admin and user_role not in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "branch_manager", "sales_head"):
         raise HTTPException(status_code=403, detail="Sales / partners / admins only")
 
     pa = await pre_assessments_col.find_one({"$or": [{"id": pa_id}, {"pa_number": pa_id}]}, {"_id": 0})
