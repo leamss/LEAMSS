@@ -34,6 +34,7 @@ const DEPT_THEMES = {
 // Maps a ui_module key to a friendly label + icon.
 const MODULE_META = {
   // Self-service (everyone)
+  partner_portal:       { label: 'Partner Portal',      icon: Building2 },
   attendance_self:      { label: 'My Attendance',       icon: Clock },
   leave_self:           { label: 'My Leave',            icon: Calendar },
   profile_self:         { label: 'My Profile',          icon: User },
@@ -450,6 +451,10 @@ export default function PortalWelcome() {
   }
   if (isComplianceDept && !modules.includes('case_manager_portal')) {
     modules.push('case_manager_portal');
+  }
+  const isManagerOrPartner = ['branch_manager', 'sales_manager', 'sales_head', 'admin', 'admin_owner', 'super_admin', 'partner'].includes(user.rbac_role || user.role);
+  if (isManagerOrPartner && !modules.includes('partner_portal')) {
+    modules.push('partner_portal');
   }
   const EXCLUDED_MODULES = new Set(['my_incentives', 'call_log', 'portal', '/portal', '/portal/welcome']);
   const displayModules = modules
