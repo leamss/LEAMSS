@@ -157,8 +157,9 @@ const PartnerDashboard = ({ mode = "partner" }) => {
     const SALES_ROLES = ['sales_executive', 'sr_sales_executive', 'sales_manager', 'sales_head'];
     const allowedRoles = mode === 'sales'
       ? SALES_ROLES
-      : ['partner'];
-    if (!userData || !allowedRoles.includes(userData.rbac_role || userData.role)) {
+      : ['partner', 'admin_owner', 'admin', 'super_admin', 'sales_manager', 'sales_head', 'branch_manager'];
+    const userRole = userData?.rbac_role || userData?.role || '';
+    if (!userData || (!allowedRoles.includes(userRole) && !SALES_ROLES.includes(userRole))) {
       navigate('/');
       return;
     }

@@ -380,6 +380,7 @@ function App() {
           <Route path="/portal/my-reimbursements" element={<Reimbursements view="me" />} />
           <Route path="/admin/reimbursements/pending" element={<Reimbursements view="team" />} />
           <Route path="/admin/reimbursements/all" element={<Reimbursements view="all" />} />
+          <Route path="/portal" element={<Navigate to="/portal/welcome" replace />} />
           <Route path="/portal/welcome" element={<PortalWelcome />} />
           <Route path="/portal/attendance" element={<MyAttendance />} />
           <Route path="/admin/workforce-report" element={

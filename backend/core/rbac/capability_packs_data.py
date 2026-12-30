@@ -138,7 +138,7 @@ def _feat(fid: str, name: str, category: str, packs: List[str],
 
 FEATURE_CATALOG: List[Dict[str, Any]] = [
     # ───── Category 1: Baseline Employee (15) ─────
-    _feat("baseline.hub_home", "Hub Home Dashboard", "baseline", ["baseline_employee"], [], ["/admin/employees", "/portal"]),
+    _feat("baseline.hub_home", "Hub Home Dashboard", "baseline", ["baseline_employee"], [], ["/admin/employees", "/portal/welcome"]),
     _feat("baseline.profile", "My Profile", "baseline", ["baseline_employee"], [], ["/portal/my-profile"]),
     _feat("baseline.attendance", "My Attendance", "baseline", ["baseline_employee"], ["attendance.view.own"], ["/portal/attendance"]),
     _feat("baseline.leaves", "My Leaves", "baseline", ["baseline_employee"], ["leave.view.own", "leave.create.own"], ["/portal/leaves"]),

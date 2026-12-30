@@ -367,10 +367,18 @@ export default function PortalWelcome() {
       return;
     }
     if (typeof moduleKey === 'string' && moduleKey.startsWith('/')) {
+      if (moduleKey === '/portal') {
+        navigate('/portal/welcome');
+        return;
+      }
       navigate(moduleKey);
       return;
     }
     const routes = {
+      portal: '/portal/welcome',
+      partner: '/partner',
+      partner_portal: '/partner',
+      client_portal: '/client',
       pa_pipeline_own: '/sales/dashboard?tab=lead-pipeline',
       attendance_self: '/portal/attendance',
       attendance_view: '/portal/attendance',
@@ -443,8 +451,9 @@ export default function PortalWelcome() {
   if (isComplianceDept && !modules.includes('case_manager_portal')) {
     modules.push('case_manager_portal');
   }
+  const EXCLUDED_MODULES = new Set(['my_incentives', 'call_log', 'portal', '/portal', '/portal/welcome']);
   const displayModules = modules
-    .filter((m) => m !== 'my_incentives' && m !== 'call_log' && (isComplianceDept || m !== 'case_manager_portal'))
+    .filter((m) => !EXCLUDED_MODULES.has(m) && (isComplianceDept || m !== 'case_manager_portal'))
     .concat(modules.includes('my_crm') ? [] : ['my_crm']);
 
   return (
