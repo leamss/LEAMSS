@@ -294,20 +294,23 @@ async def generate_public_link(
 
     # Phase 4A-aligned auth: admin OR (owner with share permission / sales-partner role).
     # Ownership = partner_id (legacy / sales-exec PAs use this) OR created_by_user_id (Phase 4A field).
-    is_admin = (
-        current_user.get("role") in ("admin", "admin_owner")
-        or current_user.get("rbac_role") in ("admin", "admin_owner")
-    )
+    user_role = (current_user.get("rbac_role") or current_user.get("role") or "").lower()
+    is_admin = user_role in ("admin", "admin_owner", "super_admin")
     is_owner = (
         pa.get("partner_id") == current_user["id"]
         or pa.get("created_by_user_id") == current_user["id"]
     )
     user_perms = current_user.get("permissions")
     has_share_perm = (
-        user_perms is None
+        not user_perms
         or "pa.share.own" in user_perms
+        or "pa.share.all" in user_perms
         or "*" in user_perms
-        or current_user.get("role") in ("partner", "sales_executive", "sr_sales_executive", "sales_manager", "sales_head")
+        or user_role in (
+            "partner", "branch_manager", "sales_executive", "sr_sales_executive",
+            "sales_manager", "sales_head", "consultant", "case_manager",
+            "admin", "admin_owner", "super_admin",
+        )
     )
     if not is_admin and not (is_owner and has_share_perm):
         creator_msg = ""
