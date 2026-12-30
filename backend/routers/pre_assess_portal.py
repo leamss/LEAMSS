@@ -186,8 +186,8 @@ async def _create_spouse_case(pa: dict, spouse_cm_id: Optional[str]) -> tuple:
         else:
             spouse_cm_id = None
 
-    spouse_count = await cases_col.count_documents({})
-    spouse_case_code = f"LEAMSS-{datetime.now(timezone.utc).year}-{(spouse_count + 1):04d}"
+    from core.case_code_generator import generate_unique_case_code
+    spouse_case_code = await generate_unique_case_code(cases_col)
     spouse_case_id = str(uuid.uuid4())
     spouse_case = {
         "id": spouse_case_id, "case_id": spouse_case_code,
@@ -2258,9 +2258,9 @@ async def admin_approve_final(pa_id: str, data: Optional[AdminApproveFinalReques
     case_steps_col = db["case_steps"]
     workflow_steps_col = db["workflow_steps"]
 
-    # Generate case_id
-    count = await cases_col.count_documents({})
-    case_code = f"LEAMSS-{datetime.now(timezone.utc).year}-{(count + 1):04d}"
+    # Generate unique case_id (safe against duplicate key collisions)
+    from core.case_code_generator import generate_unique_case_code
+    case_code = await generate_unique_case_code(cases_col)
 
     # Find client user
     client_user = await users_col.find_one(

@@ -2876,8 +2876,8 @@ async def approve_installment_and_activate_case(
         case_steps_col = db["case_steps"]
         workflow_steps_col = db["workflow_steps"]
 
-        count = await cases_col.count_documents({})
-        case_code = f"LEAMSS-{now.year}-{(count + 1):04d}"
+        from core.case_code_generator import generate_unique_case_code
+        case_code = await generate_unique_case_code(cases_col, now.year)
 
         client_user = await users_col.find_one(
             {"$or": [{"id": pa.get("client_user_id")}, {"email": (pa.get("client_email") or "").lower()}]},
