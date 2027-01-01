@@ -2,12 +2,16 @@
 import uuid
 import re
 from datetime import datetime, timezone
+import time
+import logging
 from typing import Optional, List, Dict, Any, Set
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Depends, Query, Body, Request
 from core.database import db
 from core.auth import get_current_user
 from core.services import create_notification, log_activity
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/crm/website-leads", tags=["CRM Website Leads"])
 
@@ -166,6 +170,8 @@ def normalize_country(raw_country: Any, page_url: str = "", atlas_code: str = ""
         return "United States"
     if "/nz" in url_lower or "new-zealand" in url_lower:
         return "New Zealand"
+    if "/de" in url_lower or "germany" in url_lower or "chancenkarte" in url_lower or "deutschland" in url_lower:
+        return "Germany"
 
     return "Other"
 
@@ -243,7 +249,7 @@ FAMILY_KEYWORDS = [
 GENERAL_KEYWORDS = [
     "general", "assessment", "skill assessment", "eligibility", "calculator", "points",
     "score", "consultation", "advisory", "pre-assessment", "evaluation", "profile", "advice",
-    "pre_score"
+    "pre_score", "opportunity card", "chancenkarte", "germany opportunity", "germany", "general enquiry"
 ]
 
 ATLAS_KEYWORDS = [
@@ -3586,6 +3592,91 @@ PAGE_METADATA_MAP = {
         None,
         CATEGORY_GENERAL,
     ),
+
+    # --- GERMANY VISA & OPPORTUNITY CARD (CHANCENKARTE) ---
+    "germany-opportunity-card": (
+        "Germany Opportunity Card from India",
+        "https://leamss.com/germany/visa/germany-opportunity-card",
+        "Germany",
+        CATEGORY_GENERAL,
+    ),
+    "germany germany opportunity card (chancenkarte)": (
+        "Germany Opportunity Card from India",
+        "https://leamss.com/germany/visa/germany-opportunity-card",
+        "Germany",
+        CATEGORY_GENERAL,
+    ),
+    "germany opportunity card (chancenkarte)": (
+        "Germany Opportunity Card from India",
+        "https://leamss.com/germany/visa/germany-opportunity-card",
+        "Germany",
+        CATEGORY_GENERAL,
+    ),
+    "germany opportunity card": (
+        "Germany Opportunity Card from India",
+        "https://leamss.com/germany/visa/germany-opportunity-card",
+        "Germany",
+        CATEGORY_GENERAL,
+    ),
+    "chancenkarte": (
+        "Germany Opportunity Card from India",
+        "https://leamss.com/germany/visa/germany-opportunity-card",
+        "Germany",
+        CATEGORY_GENERAL,
+    ),
+    "germany-job-seeker-visa": (
+        "Germany Job Seeker Visa for Indians 2026 | Requirements & Process",
+        "https://leamss.com/germany/visa/germany-job-seeker-visa",
+        "Germany",
+        CATEGORY_WORK,
+    ),
+    "germany job seeker visa": (
+        "Germany Job Seeker Visa for Indians 2026 | Requirements & Process",
+        "https://leamss.com/germany/visa/germany-job-seeker-visa",
+        "Germany",
+        CATEGORY_WORK,
+    ),
+    "germany-blue-card": (
+        "EU Blue Card Germany for Indians 2026 | Eligibility & Salary Threshold",
+        "https://leamss.com/germany/visa/germany-blue-card",
+        "Germany",
+        CATEGORY_WORK,
+    ),
+    "germany blue card": (
+        "EU Blue Card Germany for Indians 2026 | Eligibility & Salary Threshold",
+        "https://leamss.com/germany/visa/germany-blue-card",
+        "Germany",
+        CATEGORY_WORK,
+    ),
+    "germany-student-visa": (
+        "Study in Germany for Indian Students 2026 | Free Universities Guide",
+        "https://leamss.com/germany/visa/germany-student-visa",
+        "Germany",
+        CATEGORY_STUDY,
+    ),
+    "germany student visa": (
+        "Study in Germany for Indian Students 2026 | Free Universities Guide",
+        "https://leamss.com/germany/visa/germany-student-visa",
+        "Germany",
+        CATEGORY_STUDY,
+    ),
+    "germany visa": (
+        "Germany Visa for Indians 2026 | Requirements & Process",
+        "https://leamss.com/germany-visa",
+        "Germany",
+        CATEGORY_GENERAL,
+    ),
+    "germany-visa": (
+        "Germany Visa for Indians 2026 | Requirements & Process",
+        "https://leamss.com/germany-visa",
+        "Germany",
+        CATEGORY_GENERAL,
+    ),
+}
+
+# Precomputed URL-to-metadata lookup for O(1) instantaneous page resolution
+_URL_TO_METADATA_MAP: Dict[str, tuple] = {
+    v[1].rstrip("/").lower(): v for k, v in PAGE_METADATA_MAP.items() if len(v) >= 2 and v[1]
 }
 
 
@@ -3683,14 +3774,12 @@ def resolve_page_details(doc: Dict[str, Any]) -> tuple[str, str, str]:
                     matched_entry = PAGE_METADATA_MAP[stripped]
                     break
 
-    # 2. Check if page_url matches any URL in PAGE_METADATA_MAP
+    # 2. Check if page_url matches any URL in PAGE_METADATA_MAP (O(1) lookup)
     if not mapped_url and page_url:
         page_url_clean = page_url.rstrip("/").lower()
-        for k, v in PAGE_METADATA_MAP.items():
-            if v[1].rstrip("/").lower() == page_url_clean:
-                mapped_title, mapped_url = v[0], v[1]
-                matched_entry = v
-                break
+        if page_url_clean in _URL_TO_METADATA_MAP:
+            matched_entry = _URL_TO_METADATA_MAP[page_url_clean]
+            mapped_title, mapped_url = matched_entry[0], matched_entry[1]
 
     # 3. Smart Keyword Fallback if still not matched and enq_raw is specific
     if not mapped_url and enq_raw and enq_raw not in ("website popup", "general enquiry", "website enquiry", "migrate"):
@@ -3981,6 +4070,49 @@ def _project_website_lead(doc: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_WEBSITE_LEADS_CACHE: Dict[str, Any] = {
+    "projected_leads": None,
+    "timestamp": 0.0,
+    "overview": None,
+    "overview_timestamp": 0.0,
+}
+
+def invalidate_website_leads_cache():
+    """Invalidates the in-memory cache so next call fetches freshly from MongoDB."""
+    _WEBSITE_LEADS_CACHE["projected_leads"] = None
+    _WEBSITE_LEADS_CACHE["timestamp"] = 0.0
+    _WEBSITE_LEADS_CACHE["overview"] = None
+    _WEBSITE_LEADS_CACHE["overview_timestamp"] = 0.0
+
+async def _get_cached_projected_leads() -> List[Dict[str, Any]]:
+    """Returns projected website leads with 20s TTL cache for instantaneous filtering."""
+    now = time.time()
+    if _WEBSITE_LEADS_CACHE["projected_leads"] is not None and (now - _WEBSITE_LEADS_CACHE["timestamp"]) < 20.0:
+        return _WEBSITE_LEADS_CACHE["projected_leads"]
+
+    leads_cursor = leads_col.find(
+        {"$or": WEBSITE_LEAD_CONDITIONS},
+        {"_id": 0}
+    ).sort("created_at", -1)
+
+    all_raw_leads = await leads_cursor.to_list(2000)
+    projected = []
+    for raw in all_raw_leads:
+        try:
+            proj = _project_website_lead(raw)
+            cats = {c.upper() for c in get_lead_categories(raw)}
+            if proj.get("category"):
+                cats.add(proj["category"].upper())
+            proj["_matched_categories"] = cats
+            projected.append(proj)
+        except Exception as err:
+            logger.warning(f"Error projecting website lead {raw.get('id')}: {err}")
+
+    _WEBSITE_LEADS_CACHE["projected_leads"] = projected
+    _WEBSITE_LEADS_CACHE["timestamp"] = now
+    return projected
+
+
 @router.post("/capture")
 async def capture_crm_website_lead(request: Request):
     """
@@ -3988,7 +4120,9 @@ async def capture_crm_website_lead(request: Request):
     Accepts full website form payload (JSON or multipart/form-data with resume file), automatically classifies category, normalizes country, and records unassigned lead.
     """
     from routers.leads import capture_lead
-    return await capture_lead(request=request, current_user=None)
+    res = await capture_lead(request=request, current_user=None)
+    invalidate_website_leads_cache()
+    return res
 
 
 @router.get("/overview")
@@ -4004,14 +4138,13 @@ async def get_website_leads_overview(current_user: dict = Depends(get_current_us
     if not _is_admin(current_user):
         raise HTTPException(status_code=403, detail="Access denied. Only administrators can access website leads.")
 
-    leads_cursor = leads_col.find(
-        {"$or": WEBSITE_LEAD_CONDITIONS},
-        {"_id": 0}
-    ).sort("created_at", -1)
+    now = time.time()
+    if _WEBSITE_LEADS_CACHE["overview"] is not None and (now - _WEBSITE_LEADS_CACHE["overview_timestamp"]) < 20.0:
+        return _WEBSITE_LEADS_CACHE["overview"]
 
-    all_raw_leads = await leads_cursor.to_list(2000)
+    all_projected = await _get_cached_projected_leads()
 
-    total_count = len(all_raw_leads)
+    total_count = len(all_projected)
     unassigned_count = 0
 
     category_buckets: Dict[str, Dict[str, Any]] = {
@@ -4026,8 +4159,7 @@ async def get_website_leads_overview(current_user: dict = Depends(get_current_us
 
     all_countries: Dict[str, Dict[str, Any]] = {}
 
-    for raw in all_raw_leads:
-        proj = _project_website_lead(raw)
+    for proj in all_projected:
         country = proj["country"]
         is_unassigned = proj["is_unassigned"]
 
@@ -4040,12 +4172,9 @@ async def get_website_leads_overview(current_user: dict = Depends(get_current_us
         if is_unassigned:
             all_countries[country]["unassigned_count"] += 1
 
-        matched_cats = get_lead_categories(raw)
-        if proj.get("category"):
-            matched_cats.add(proj["category"])
-
-        for cat in matched_cats:
-            if cat in category_buckets:
+        matched_cats = proj.get("_matched_categories", set())
+        for cat in ALL_CATEGORIES:
+            if cat.upper() in matched_cats:
                 bucket = category_buckets[cat]
                 bucket["count"] += 1
                 if is_unassigned:
@@ -4065,12 +4194,15 @@ async def get_website_leads_overview(current_user: dict = Depends(get_current_us
 
     all_countries_list = sorted(all_countries.values(), key=lambda x: x["count"], reverse=True)
 
-    return {
+    overview_res = {
         "total_website_leads": total_count,
         "unassigned_count": unassigned_count,
         "categories": category_buckets,
         "all_countries_list": all_countries_list,
     }
+    _WEBSITE_LEADS_CACHE["overview"] = overview_res
+    _WEBSITE_LEADS_CACHE["overview_timestamp"] = now
+    return overview_res
 
 
 @router.get("/list")
@@ -4090,12 +4222,7 @@ async def list_website_leads(
     if not _is_admin(current_user):
         raise HTTPException(status_code=403, detail="Access denied. Only administrators can access website leads.")
 
-    leads_cursor = leads_col.find(
-        {"$or": WEBSITE_LEAD_CONDITIONS},
-        {"_id": 0}
-    ).sort("created_at", -1)
-
-    all_raw_leads = await leads_cursor.to_list(2000)
+    all_projected = await _get_cached_projected_leads()
     filtered = []
 
     cat_filter = (category if isinstance(category, str) else "all").strip().upper()
@@ -4103,15 +4230,10 @@ async def list_website_leads(
     assign_filter = (assignment if isinstance(assignment, str) else "all").strip().lower()
     search_term = (search if isinstance(search, str) else "").strip().lower()
 
-    for raw in all_raw_leads:
-        proj = _project_website_lead(raw)
-
+    for proj in all_projected:
         # 1. Category Filter
         if cat_filter != "ALL":
-            lead_cats = {c.upper() for c in get_lead_categories(raw)}
-            if proj.get("category"):
-                lead_cats.add(proj["category"].upper())
-            if cat_filter not in lead_cats:
+            if cat_filter not in proj.get("_matched_categories", set()):
                 continue
 
         # 2. Country Filter
@@ -4313,6 +4435,7 @@ async def bulk_assign_website_leads(
         details=f"Assigned {assigned_count} website leads to {sales_rep['name']}"
     )
 
+    invalidate_website_leads_cache()
     return {
         "success": True,
         "assigned_count": assigned_count,
@@ -4419,6 +4542,7 @@ async def round_robin_assign_website_leads(
         details=f"Distributed {len(ordered_leads)} website leads via Round-Robin ({', '.join(summary_parts)})"
     )
 
+    invalidate_website_leads_cache()
     return {
         "success": True,
         "assigned_count": len(ordered_leads),
@@ -4486,6 +4610,7 @@ async def assign_website_lead(
         details=f"Assigned website lead {lead.get('name')} to {sales_rep['name']} ({sales_rep['id']})"
     )
 
+    invalidate_website_leads_cache()
     return {
         "success": True,
         "message": f"Lead '{lead.get('name')}' successfully assigned to {sales_rep['name']}.",
@@ -4511,6 +4636,7 @@ async def delete_website_lead(
         raise HTTPException(status_code=404, detail="Lead not found")
 
     await leads_col.delete_one({"id": lead_id})
+    invalidate_website_leads_cache()
 
     await log_activity(
         user_id=current_user.get("id", "admin"),
@@ -4557,6 +4683,7 @@ async def sync_mysql_endpoint(
             database=database,
             port=port
         )
+        invalidate_website_leads_cache()
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to sync with MySQL: {str(e)}")
@@ -4583,6 +4710,7 @@ async def import_enquiry_rows_endpoint(
     try:
         from services.website_mysql_sync import import_enquiry_rows_batch
         result = await import_enquiry_rows_batch(rows=rows, table_type=table_type)
+        invalidate_website_leads_cache()
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to import rows: {str(e)}")
@@ -4606,12 +4734,23 @@ async def sync_url_endpoint(
 
     import httpx
     try:
-        headers = {"User-Agent": "curl/8.7.1", "Accept": "*/*"}
-        async with httpx.AsyncClient(timeout=30.0, verify=False, headers=headers) as client:
+        headers = {"User-Agent": "curl/8.7.1", "Accept": "application/json"}
+        async with httpx.AsyncClient(timeout=30.0, verify=False, headers=headers, follow_redirects=True) as client:
             resp = await client.get(url)
+            if resp.status_code in (401, 403) or "login" in str(resp.url).lower():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Website route ({url}) is blocked by authentication (redirected to /login). Ensure Route::get('/api/crm-website-leads-export') in routes/web.php or routes/api.php on leamss.com is outside auth/admin middleware."
+                )
             if resp.status_code != 200:
-                raise HTTPException(status_code=400, detail=f"Website returned status {resp.status_code}")
-            data = resp.json()
+                raise HTTPException(status_code=400, detail=f"Website returned status {resp.status_code}: {resp.text[:120]}")
+            try:
+                data = resp.json()
+            except Exception:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Website returned non-JSON response. Please verify the /api/crm-website-leads-export route returns JSON data."
+                )
 
         from services.website_mysql_sync import import_enquiry_rows_batch
         gen_rows = data.get("general") if isinstance(data, dict) else (data if isinstance(data, list) else [])
@@ -4659,6 +4798,7 @@ async def sync_url_endpoint(
             pass
 
         total = gen_res["new_leads_inserted"] + pop_res["new_leads_inserted"] + user_res["new_leads_inserted"] + sheet_inserted
+        invalidate_website_leads_cache()
         return {
             "success": True,
             "general_inserted": gen_res["new_leads_inserted"],

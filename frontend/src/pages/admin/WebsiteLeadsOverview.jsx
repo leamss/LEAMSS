@@ -359,8 +359,16 @@ export default function WebsiteLeadsOverview({
     }
   }, []);
 
+  const leadsAbortRef = useRef(null);
+
   // Fetch Leads List
   const fetchLeads = useCallback(async () => {
+    if (leadsAbortRef.current) {
+      leadsAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    leadsAbortRef.current = controller;
+
     setListLoading(true);
     try {
       const params = new URLSearchParams();
@@ -370,7 +378,10 @@ export default function WebsiteLeadsOverview({
       if (searchQuery.trim()) params.append('search', searchQuery.trim());
       params.append('limit', '500'); // fetch batch for client-side pagination / export
 
-      const res = await axios.get(`${API}/crm/website-leads/list?${params.toString()}`, getAuthHeader());
+      const res = await axios.get(`${API}/crm/website-leads/list?${params.toString()}`, {
+        ...getAuthHeader(),
+        signal: controller.signal
+      });
       const nextLeads = res.data?.leads || [];
       setLeads(nextLeads);
       const validIds = new Set(nextLeads.map((l) => l.id).filter(Boolean));
@@ -380,10 +391,15 @@ export default function WebsiteLeadsOverview({
         return pruned.size === prev.size ? prev : pruned;
       });
     } catch (err) {
+      if (axios.isCancel(err) || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+        return; // gracefully ignore superseded in-flight requests
+      }
       console.error('Error fetching website leads list:', err);
       toast.error('Failed to load website leads list');
     } finally {
-      setListLoading(false);
+      if (leadsAbortRef.current === controller) {
+        setListLoading(false);
+      }
     }
   }, [activeCategory, activeCountry, assignmentFilter, searchQuery]);
 
@@ -675,9 +691,32 @@ export default function WebsiteLeadsOverview({
       try {
         parsed = JSON.parse(jsonRowsText.trim());
       } catch (e) {
-        toast.error('Invalid JSON. Please paste a valid JSON array exported from phpMyAdmin.');
-        setIsSyncing(false);
-        return;
+        // Fallback: parse copied table text (space or tab separated)
+        const lines = jsonRowsText.trim().split('\n').map(l => l.trim()).filter(Boolean);
+        const parsedRows = [];
+        for (const line of lines) {
+          const parts = line.split(/\t+|\s{2,}/).map(p => p.trim()).filter(Boolean);
+          const email = parts.find(p => p.includes('@')) || '';
+          const phone = parts.find(p => /(?:^\+?\d[\d\s-]{7,}$)/.test(p.replace(/\s+/g, ''))) || '';
+          const name = parts[0] && parts[0] !== email ? parts[0] : 'Website User';
+          const remaining = parts.filter(p => p !== name && p !== email && p !== phone && !p.match(/\b(19|20)\d{2}\b/));
+          parsedRows.push({
+            name,
+            email,
+            phone,
+            services: remaining[0] || 'PR Australia',
+            service: remaining[0] || 'PR Australia',
+            country: remaining[1] || 'Australia',
+            created_at: new Date().toISOString()
+          });
+        }
+        if (parsedRows.length > 0) {
+          parsed = parsedRows;
+        } else {
+          toast.error('Invalid format. Please paste a valid JSON array or copy table rows.');
+          setIsSyncing(false);
+          return;
+        }
       }
       const rows = Array.isArray(parsed) ? parsed : (parsed.data || parsed.rows || [parsed]);
       const res = await axios.post(

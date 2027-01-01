@@ -219,6 +219,11 @@ async def init_db():
         await db["integration_sync_logs"].create_index([("company_id", 1), ("timestamp", -1)])
         await leads_col.create_index([("company_id", 1), ("phone", 1)])
         await leads_col.create_index([("company_id", 1), ("email", 1)])
+        await leads_col.create_index([("created_at", -1)])
+        await leads_col.create_index("source")
+        await leads_col.create_index("tags")
+        await leads_col.create_index("lead_category")
+        await leads_col.create_index("id", unique=True, sparse=True)
     except Exception as e:
         print(f"[Index creation WARN] {e}")
 

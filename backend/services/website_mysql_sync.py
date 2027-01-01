@@ -77,7 +77,7 @@ async def sync_mysql_general_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]
 
     # Check deduplication & update outdated fields if exists
     existing = await leads_col.find_one(
-        {"$or": [{"id": row_id}, {"tags": dedup_tag}]} if row_id else {"tags": dedup_tag},
+        {"tags": dedup_tag},
         {"_id": 1, "website_page_title": 1, "website_page_url": 1}
     )
     if existing:
@@ -516,9 +516,19 @@ async def import_enquiry_rows_batch(rows: List[Dict[str, Any]], table_type: str 
 async def sync_live_website_export(url: str = "https://leamss.com/api/crm-website-leads-export") -> Dict[str, Any]:
     """Fetches general, popup enquiries, and registered users from https://leamss.com/api/crm-website-leads-export and imports into MongoDB leads collection."""
     import httpx
-    headers = {"User-Agent": "curl/8.7.1", "Accept": "*/*"}
-    async with httpx.AsyncClient(timeout=30.0, verify=False, headers=headers) as client:
+    headers = {"User-Agent": "curl/8.7.1", "Accept": "application/json"}
+    async with httpx.AsyncClient(timeout=30.0, verify=False, headers=headers, follow_redirects=True) as client:
         resp = await client.get(url)
+        if resp.status_code in (401, 403) or "login" in str(resp.url).lower():
+            return {
+                "success": False,
+                "error": f"Website export route ({url}) is blocked by authentication (redirected to /login).",
+                "general_inserted": 0,
+                "popup_inserted": 0,
+                "users_inserted": 0,
+                "total_new_leads": 0,
+                "message": f"Website export route ({url}) redirected to /login. Ensure Route::get('/api/crm-website-leads-export') is placed outside auth/admin middleware in routes/web.php or routes/api.php."
+            }
         if resp.status_code != 200:
             return {
                 "success": False,
@@ -529,7 +539,18 @@ async def sync_live_website_export(url: str = "https://leamss.com/api/crm-websit
                 "total_new_leads": 0,
                 "message": f"Failed to fetch leads from {url}: status {resp.status_code}"
             }
-        data = resp.json()
+        try:
+            data = resp.json()
+        except Exception:
+            return {
+                "success": False,
+                "error": "Non-JSON response received from website",
+                "general_inserted": 0,
+                "popup_inserted": 0,
+                "users_inserted": 0,
+                "total_new_leads": 0,
+                "message": f"Failed to parse JSON response from {url}"
+            }
 
     gen_rows = data.get("general") if isinstance(data, dict) else (data if isinstance(data, list) else [])
     pop_rows = data.get("popups", []) if isinstance(data, dict) else []
